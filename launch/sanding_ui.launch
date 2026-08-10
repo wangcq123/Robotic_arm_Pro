@@ -1,0 +1,11 @@
+<launch>
+  <!-- 免示教打磨软件界面启动文件 -->
+  <node name="sanding_ui" pkg="sanding_ui" type="sanding_ui" output="screen" />
+
+  <!-- 可选：同时启动 ROS 核心节点 -->
+  <!--
+  <include file="$(find rvc_camera_driver)/launch/camera.launch" />
+  <include file="$(find sanding_perception)/launch/perception.launch" />
+  <include file="$(find sanding_motion_planning)/launch/motion.launch" />
+  -->
+</launch>

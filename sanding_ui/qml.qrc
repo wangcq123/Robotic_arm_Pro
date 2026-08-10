@@ -1,0 +1,41 @@
+<RCC>
+    <qresource prefix="/">
+        <file>qml/App.qml</file>
+        <file>qml/components/DeviceIndicator.qml</file>
+        <file>qml/components/TopStatusBar.qml</file>
+        <file>qml/components/SideNavigation.qml</file>
+        <file>qml/components/AlarmBar.qml</file>
+        <file>qml/components/DeviceStatusCard.qml</file>
+        <file>qml/components/MetricCard.qml</file>
+        <file>qml/components/ParameterInput.qml</file>
+        <file>qml/components/ProcessStepBar.qml</file>
+        <file>qml/components/ForceChart.qml</file>
+        <file>qml/components/ConfirmDialog.qml</file>
+        <file>qml/components/TechGlow.qml</file>
+        <file>qml/components/TechCard.qml</file>
+        <file>qml/components/PageHeader.qml</file>
+        <file>qml/components/TechButton.qml</file>
+        <file>qml/components/Robot3DView.qml</file>
+        <file>qml/pages/DashboardPage.qml</file>
+        <file>qml/pages/CalibrationPage.qml</file>
+        <file>qml/pages/ScanPage.qml</file>
+        <file>qml/pages/RegionPlanningPage.qml</file>
+        <file>qml/pages/SimulationPage.qml</file>
+        <file>qml/pages/ExecutionPage.qml</file>
+        <file>qml/pages/RecordPage.qml</file>
+        <file>qml/pages/SettingsPage.qml</file>
+        <file>qml/dialogs/AlarmDialog.qml</file>
+        <file>qml/dialogs/RecipeDialog.qml</file>
+        <file>qml/dialogs/TaskDialog.qml</file>
+        <file>qml/dialogs/NumericKeyboard.qml</file>
+        <file>images/robot_arm_holo.png</file>
+        <file>images/robot_arm_logo.png</file>
+        <file>images/company_logo.png</file>
+        <file>images/icon_robot.png</file>
+        <file>images/icon_camera.png</file>
+        <file>images/icon_force.png</file>
+        <file>images/icon_spindle.png</file>
+        <file>images/icon_door.png</file>
+        <file>images/icon_estop.png</file>
+    </qresource>
+</RCC>

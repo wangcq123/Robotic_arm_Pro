@@ -1,0 +1,63 @@
+import QtQuick 2.12
+import QtQuick.Controls 2.5
+import QtQuick.Layouts 1.12
+import "../components"
+
+Dialog {
+    id: confirmDialog
+    modal: true
+
+    property string dialogTitle: "确认操作"
+    property string message: "是否执行此操作？"
+
+    standardButtons: Dialog.Yes | Dialog.No
+
+    x: (parent.width - width) / 2
+    y: (parent.height - height) / 2
+    width: 380 * UiMetrics.uiScale
+
+    background: Rectangle {
+        color: "transparent"
+        radius: UiMetrics.scaled(Theme.radiusMedium) + 2
+
+        // 霓虹光晕边框
+        Rectangle {
+            anchors.fill: parent
+            radius: parent.radius
+            color: "transparent"
+            border.color: Theme.accent
+            border.width: 3 * UiMetrics.uiScale
+            opacity: 0.28
+        }
+        // 渐变主体
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: 2
+            radius: UiMetrics.scaled(Theme.radiusMedium)
+            gradient: Gradient {
+                GradientStop { position: 0.0; color: "#0A2844" }
+                GradientStop { position: 1.0; color: "#041024" }
+            }
+            border.color: Theme.divider
+            border.width: 1
+        }
+    }
+
+    header: Text {
+        text: dialogTitle
+        color: Theme.textPrimary
+        font.pixelSize: UiMetrics.scaled(Theme.fontSizeCardTitle)
+        font.bold: true
+        padding: 16 * UiMetrics.uiScale
+        style: Text.Sunken
+        styleColor: "#4D00C8FF"
+    }
+
+    contentItem: Text {
+        text: message
+        color: Theme.textSecondary
+        font.pixelSize: UiMetrics.scaled(Theme.fontSizeNormal)
+        wrapMode: Text.WordWrap
+        padding: 16 * UiMetrics.uiScale
+    }
+}

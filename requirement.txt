@@ -1,0 +1,41 @@
+# Robotic_arm_Pro 图形界面与 3D/STP 显示依赖
+# 适用环境：Ubuntu 20.04、Qt 5.12
+# 本文件记录系统 APT 依赖，不是 Python pip requirements 文件。
+
+# 更新软件包索引
+sudo apt-get update
+
+# Qt 5 / QML 基础开发环境
+sudo apt-get install -y \
+  qtbase5-dev \
+  qtdeclarative5-dev \
+  qml-module-qtquick-controls2 \
+  qml-module-qtquick-layouts \
+  qml-module-qtquick-window2 \
+  qml-module-qtquick-templates2
+
+# Qt3D 开发库及 QML 场景模块
+sudo apt-get install -y \
+  qt3d5-dev \
+  qml-module-qt3d \
+  qml-module-qtquick-scene3d
+
+# Qt3D 网格和场景加载插件
+sudo apt-get install -y \
+  qt3d-assimpsceneimport-plugin \
+  qt3d-defaultgeometryloader-plugin \
+  qt3d-gltfsceneio-plugin \
+  qt3d-scene2d-plugin
+
+# OpenCASCADE：程序运行时直接读取 STEP/STP 并进行内存三角化
+sudo apt-get install -y \
+  libocct-foundation-dev \
+  libocct-modeling-data-dev \
+  libocct-modeling-algorithms-dev \
+  libocct-data-exchange-dev \
+  libocct-ocaf-dev \
+  libocct-visualization-dev
+
+# 当前已验证安装的主要版本：
+# Qt / Qt3D                         5.12.8
+# OpenCASCADE development packages 7.3.3

@@ -1,0 +1,13 @@
+<package format="2">
+  <name>sanding_ui</name>
+  <version>1.0.0</version>
+  <description>机械臂免示教打磨软件操作界面 (Qt/QML)</description>
+  <maintainer email="dev@sanding.local">Sanding Team</maintainer>
+  <license>Proprietary</license>
+  <buildtool_depend>cmake</buildtool_depend>
+  <depend>roscpp</depend>
+  <depend>std_msgs</depend>
+  <export>
+    <build_type>cmake</build_type>
+  </export>
+</package>

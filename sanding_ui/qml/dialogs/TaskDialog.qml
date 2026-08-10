@@ -1,0 +1,99 @@
+import QtQuick 2.12
+import QtQuick.Controls 2.5
+import QtQuick.Layouts 1.12
+import "../components"
+
+Dialog {
+    id: taskDialog
+    modal: true
+    title: "新建任务"
+
+    x: (parent.width - width) / 2
+    y: (parent.height - height) / 2
+    width: 380 * UiMetrics.uiScale
+
+    background: Rectangle {
+        color: "transparent"
+        radius: UiMetrics.scaled(Theme.radiusMedium) + 2
+
+        // 霓虹光晕边框
+        Rectangle {
+            anchors.fill: parent
+            radius: parent.radius
+            color: "transparent"
+            border.color: Theme.accent
+            border.width: 3 * UiMetrics.uiScale
+            opacity: 0.28
+        }
+        // 渐变主体
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: 2
+            radius: UiMetrics.scaled(Theme.radiusMedium)
+            gradient: Gradient {
+                GradientStop { position: 0.0; color: "#0A2844" }
+                GradientStop { position: 1.0; color: "#041024" }
+            }
+            border.color: Theme.divider
+            border.width: 1
+        }
+    }
+
+    header: Text {
+        text: taskDialog.title
+        color: Theme.textPrimary
+        font.pixelSize: UiMetrics.scaled(Theme.fontSizeCardTitle)
+        font.bold: true
+        padding: 16 * UiMetrics.uiScale
+        style: Text.Sunken
+        styleColor: "#4D00C8FF"
+    }
+
+    contentItem: ColumnLayout {
+        spacing: 10 * UiMetrics.uiScale
+
+        TextField {
+            id: workpieceField
+            Layout.fillWidth: true
+            placeholderText: "工件型号"
+            color: Theme.textPrimary
+            background: Rectangle {
+                id: wfBg
+                color: Theme.bgPanel2; radius: 4; border.color: workpieceField.activeFocus ? Theme.accent : Theme.divider
+                Rectangle {
+                    visible: workpieceField.activeFocus
+                    anchors.fill: parent; anchors.margins: -2
+                    radius: 6; color: "transparent"
+                    border.color: Theme.accent; border.width: 2; opacity: 0.35
+                }
+            }
+        }
+        TextField {
+            id: operatorField
+            Layout.fillWidth: true
+            placeholderText: "操作人员"
+            color: Theme.textPrimary
+            background: Rectangle {
+                id: opBg
+                color: Theme.bgPanel2; radius: 4; border.color: operatorField.activeFocus ? Theme.accent : Theme.divider
+                Rectangle {
+                    visible: operatorField.activeFocus
+                    anchors.fill: parent; anchors.margins: -2
+                    radius: 6; color: "transparent"
+                    border.color: Theme.accent; border.width: 2; opacity: 0.35
+                }
+            }
+        }
+
+        RowLayout {
+            TechButton {
+                text: "创建"
+                onClicked: {
+                    TaskManager.newTask(workpieceField.text, operatorField.text)
+                    taskDialog.close()
+                }
+            }
+            TechButton { text: "取消"; buttonColor: "#2E6DA4"; buttonColor2: "#1B4A78"; onClicked: taskDialog.close() }
+        }
+    }
+}
