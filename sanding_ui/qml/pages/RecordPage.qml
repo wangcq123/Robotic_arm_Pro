@@ -1,9 +1,17 @@
-import QtQuick 2.12
-import QtQuick.Controls 2.5
-import QtQuick.Layouts 1.12
+import QtQuick 2.15
+import QtQuick.Controls 2.15
+import QtQuick.Layouts 1.15
 import "../components"
 
 Item {
+    FilePickerDialog {
+        id: resultDialog
+        dialogTitle: "保存演示结果"
+        selectExisting: false
+        nameFilters: ["*.json"]
+        startFolder: (typeof AppDataDir === "string") ? AppDataDir : ""
+        onFileAccepted: WorkflowController.saveResult(fileUrl)
+    }
     ColumnLayout {
         anchors.fill: parent
         spacing: 12 * UiMetrics.uiScale
@@ -15,7 +23,7 @@ Item {
             Layout.fillWidth: true
             height: 40 * UiMetrics.uiScale
             color: "transparent"
-            radius: UiMetrics.scaled(Theme.radiusMedium)
+            radius: ((Theme.radiusMedium) * UiMetrics.uiScale)
 
             Rectangle {
                 anchors.fill: parent
@@ -50,7 +58,7 @@ Item {
                 cardColorBottom: "#051428"
                 Text {
                     anchors.centerIn: parent; text: "作业记录列表"
-                    color: Theme.textDisabled; font.pixelSize: UiMetrics.scaled(Theme.fontSizeNormal)
+                    color: Theme.textDisabled; font.pixelSize: ((Theme.fontSizeNormal) * UiMetrics.uiScale)
                 }
             }
             TechCard {
@@ -58,7 +66,7 @@ Item {
                 cardColorBottom: "#051428"
                 ColumnLayout {
                     anchors.centerIn: parent
-                    Text { text: "工艺配方列表"; color: Theme.textDisabled; font.pixelSize: UiMetrics.scaled(Theme.fontSizeNormal) }
+                    Text { text: "工艺配方列表"; color: Theme.textDisabled; font.pixelSize: ((Theme.fontSizeNormal) * UiMetrics.uiScale) }
                     TechButton {
                         text: "刷新配方"
                         onClicked: RecipeManager.refreshList()
@@ -70,14 +78,14 @@ Item {
                 cardColorBottom: "#051428"
                 Text {
                     anchors.centerIn: parent; text: "报警记录列表"
-                    color: Theme.textDisabled; font.pixelSize: UiMetrics.scaled(Theme.fontSizeNormal)
+                    color: Theme.textDisabled; font.pixelSize: ((Theme.fontSizeNormal) * UiMetrics.uiScale)
                 }
             }
         }
 
         RowLayout {
             spacing: 8 * UiMetrics.uiScale
-            TechButton { text: "导出CSV"; Layout.preferredHeight: 36 * UiMetrics.uiScale }
+            TechButton { text: "保存演示结果"; enabled: WorkflowController.currentStep === 6 && !WorkflowController.busy; onClicked: resultDialog.open(); Layout.preferredHeight: 36 * UiMetrics.uiScale }
             TechButton { text: "导出YAML"; Layout.preferredHeight: 36 * UiMetrics.uiScale }
             Item { Layout.fillWidth: true }
         }

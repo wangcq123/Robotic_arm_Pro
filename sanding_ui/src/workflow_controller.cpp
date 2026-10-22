@@ -1,0 +1,352 @@
+#include "sanding_ui/workflow_controller.h"
+#include "sanding_ui/camera_controller.h"
+#include "sanding_ui/perception_controller.h"
+#include "sanding_ui/planning_controller.h"
+#include "sanding_ui/execution_controller.h"
+#include "sanding_ui/safety_controller.h"
+#include "sanding_ui/task_manager.h"
+#include <QDateTime>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
+#include <QUrl>
+#include <QScopedValueRollback>
+
+namespace sanding_ui
+{
+    namespace
+    {
+        const QStringList kNames = {"设备检查", "工件扫描", "区域确认", "轨迹生成",
+                                    "仿真预检", "打磨执行", "保存结果"};
+        const std::array<int, 7> kPages = {{0, 2, 3, 3, 4, 5, 6}};
+    }
+    WorkflowController::WorkflowController(CameraController *camera, PerceptionController *perception,
+                                           PlanningController *planning, ExecutionController *execution,
+                                           SafetyController *safety, TaskManager *task, QObject *parent)
+        : QObject(parent), m_camera(camera), m_perception(perception), m_planning(planning),
+          m_execution(execution), m_safety(safety), m_task(task)
+    {
+        execution->setSafetyController(safety);
+        connect(camera, &CameraController::captureCompleted, this, &WorkflowController::scanCompleted);
+        connect(camera, &CameraController::cameraStateChanged, this, &WorkflowController::stateChanged);
+        connect(camera, &CameraController::connectedChanged, this, [this]
+                {
+        if (!m_camera->isConnected() && !m_camera->isPointCloudView()) {
+            invalidateFrom(0);
+            setMessage("相机已断开，请重新检查设备或加载离线点云。");
+        } });
+        connect(camera, &CameraController::cameraError, this, [this](const QString &code, const QString &)
+                {
+        if (code == "CAMERA_BUSY" || code == "INVALID_EXPOSURE" || code == "INVALID_GAIN") {
+            setMessage("相机请求未执行，请检查参数或等待操作完成。"); return;
+        }
+        if (code == "DATA_DIR_FAILED" || code == "POINT_CLOUD_SAVE_FAILED" || code == "NO_POINT_CLOUD") {
+            setMessage("点云保存失败，请检查工件扫描页面；流程确认保持不变。");
+            return;
+        }
+        invalidateFrom(1);
+        setMessage("相机操作失败，请在工件扫描页面检查错误后重试。"); });
+        connect(perception, &PerceptionController::processingCompleted, this, [this]
+                {
+        if (!m_regionPending || currentStep() != 2) return;
+        m_regionPending = false;
+        m_done[2] = m_perception->isWorkpieceLocated();
+        setMessage(m_done[2] ? "区域已确认（演示），请生成轨迹。" : "区域确认失败，请重试。"); });
+        connect(perception, &PerceptionController::processingError, this, [this](const QString &, const QString &)
+                {
+        invalidateFrom(2);
+        setMessage("区域处理失败，请重试。"); });
+        connect(planning, &PlanningController::trajectoryGenerated, this, [this]
+                {
+        if (!m_trajectoryPending || currentStep() != 3) return;
+        m_trajectoryPending = false;
+        m_done[3] = m_planning->trajectoryPoints() > 0;
+        setMessage(m_done[3] ? "演示轨迹已生成，请进入仿真预检。" : "轨迹为空，请重新生成。"); });
+        connect(planning, &PlanningController::planningError, this, [this](const QString &, const QString &)
+                {
+        invalidateFrom(3);
+        setMessage("轨迹生成失败，请重试。"); });
+        connect(planning, &PlanningController::trajectoryPointsChanged, this, [this]
+                {
+        if (!m_updating && m_done[3] && m_planning->trajectoryPoints() == 0) {
+            invalidateFrom(3);
+            setMessage("轨迹已清除，请重新生成。");
+        } });
+        // 任一工艺参数变化都使轨迹和后续确认失效。
+        const auto parametersChanged = [this]
+        {
+            if (!m_updating)
+            {
+                invalidateFrom(3);
+                setMessage("工艺参数已变化，请重新生成轨迹并确认预检。");
+            }
+        };
+        connect(planning, &PlanningController::pathTypeChanged, this, parametersChanged);
+        connect(planning, &PlanningController::toolDiameterChanged, this, parametersChanged);
+        connect(planning, &PlanningController::overlapRatioChanged, this, parametersChanged);
+        connect(planning, &PlanningController::pathSpacingChanged, this, parametersChanged);
+        connect(planning, &PlanningController::targetForceChanged, this, parametersChanged);
+        connect(planning, &PlanningController::maxForceChanged, this, parametersChanged);
+        connect(planning, &PlanningController::sandingSpeedChanged, this, parametersChanged);
+        connect(planning, &PlanningController::spindleSpeedChanged, this, parametersChanged);
+        connect(planning, &PlanningController::toolTiltAngleChanged, this, parametersChanged);
+        connect(planning, &PlanningController::normalOffsetChanged, this, parametersChanged);
+        connect(execution, &ExecutionController::executionStateChanged, this, [this]
+                {
+        if (m_updating) return;
+        const QString state = m_execution->executionState();
+        if (state == "ESTOP") {
+            invalidateFrom(4);
+            setMessage("执行已急停，请排查原因并重新确认预检。");
+        } else if (state == "IDLE" && m_done[4] && !m_done[5]) {
+            setMessage("演示已停止，执行步骤尚未完成，可重新开始。");
+        } else {
+            emit stateChanged();
+        } });
+        connect(execution, &ExecutionController::executionCompleted, this, [this]
+                {
+        if (currentStep() != 5 || !safetyReady()) return;
+        m_done[5] = true;
+        setMessage("执行演示已结束，请保存演示结果。"); });
+        connect(execution, &ExecutionController::executionError, this, [this](const QString &, const QString &)
+                {
+        invalidateFrom(4);
+        setMessage("执行异常，请检查后重新确认预检。"); });
+        connect(safety, &SafetyController::safetyDoorClosedChanged, this, &WorkflowController::refreshSafety);
+        connect(safety, &SafetyController::estopReleasedChanged, this, &WorkflowController::refreshSafety);
+        connect(safety, &SafetyController::teachModeActiveChanged, this, &WorkflowController::refreshSafety);
+        connect(safety, &SafetyController::safetyLevelChanged, this, &WorkflowController::refreshSafety);
+        connect(task, &TaskManager::taskIdChanged, this, [this]
+                {
+        invalidateFrom(0);
+        setMessage("任务已切换，请重新检查设备并采集或加载点云。"); });
+    }
+    int WorkflowController::currentStep() const
+    {
+        for (int i = 0; i < 7; ++i)
+            if (!m_done[i])
+                return i;
+        return 7;
+    }
+    bool WorkflowController::busy() const
+    {
+        const QString state = m_execution->executionState();
+        const QString camera = m_camera->cameraState();
+        return state == "RUNNING" || state == "PAUSED" || state == "RETRACTING" || m_camera->busy() || camera == "CONNECTING" || camera == "CAPTURING" || camera == "CONTINUOUS" || m_regionPending || m_trajectoryPending;
+    }
+    bool WorkflowController::safetyReady() const
+    {
+        return m_safety->executionAllowed();
+    }
+    QVariantList WorkflowController::steps() const
+    {
+        QVariantList result;
+        const int current = currentStep();
+        for (int i = 0; i < 7; ++i)
+        {
+            QString status = m_done[i] ? (i >= 2 && i <= 5 ? "演示已完成" : "已完成")
+                                       : (i == current ? "待操作" : "待前序完成");
+            if (i == current && busy())
+                status = "进行中";
+            if (i == 5 && m_execution->executionState() == "PAUSED")
+                status = "已暂停";
+            result.append(QVariantMap{{"name", kNames[i]}, {"status", status}, {"done", m_done[i]}, {"active", i == current}, {"available", i <= current}});
+        }
+        return result;
+    }
+    void WorkflowController::setMessage(const QString &message)
+    {
+        m_message = message;
+        emit stateChanged();
+    }
+    void WorkflowController::invalidateFrom(int step)
+    {
+        if (m_updating)
+            return;
+        QScopedValueRollback<bool> guard(m_updating, true);
+        if (step <= 4) m_execution->setDemoPrepared(false);
+        for (int i = step; i < 7; ++i)
+            m_done[i] = false;
+        if (step <= 2)
+        {
+            m_regionPending = false;
+            m_perception->stopProcessing();
+            m_perception->resetResult();
+        }
+        if (step <= 3)
+        {
+            m_trajectoryPending = false;
+            m_planning->clearTrajectory();
+        }
+        // 撤销流程不能抹掉急停状态，须由用户显式重新开始演示。
+        if (step <= 5 && m_execution->executionState() != "ESTOP")
+            m_execution->stopExecution();
+        emit stateChanged();
+    }
+    void WorkflowController::refreshSafety()
+    {
+        if (!safetyReady())
+        {
+            invalidateFrom(0);
+            setMessage("安全状态异常，流程确认已失效；请检查安全门、急停及报警。");
+        }
+        else
+            emit stateChanged();
+    }
+    void WorkflowController::refresh()
+    {
+        if (!safetyReady())
+        {
+            refreshSafety();
+            return;
+        }
+        if (m_execution->executionState() == "ESTOP")
+        {
+            setMessage("执行演示处于急停状态，请排查原因后重新开始流程。");
+            return;
+        }
+        if (m_done[1] && m_camera->pointCloudCount() <= 0)
+            invalidateFrom(1);
+        if (m_done[3] && m_planning->trajectoryPoints() <= 0)
+            invalidateFrom(3);
+        setMessage("状态已刷新（" + QDateTime::currentDateTime().toString("HH:mm:ss") + "）；重新操作请使用回退或重新开始。");
+    }
+    void WorkflowController::openStep(int step)
+    {
+        if (step >= 0 && step < 7 && step <= currentStep())
+            emit pageRequested(kPages[step]);
+    }
+    void WorkflowController::goBack()
+    {
+        if (!canGoBack())
+            return;
+        const int target = currentStep() - 1;
+        invalidateFrom(target);
+        setMessage("已回退至" + kNames[target] + "，本步及后续结果需重新确认。");
+        openStep(target);
+    }
+    void WorkflowController::restart()
+    {
+        if (busy())
+        {
+            setMessage("请先停止采集或执行，再重新开始。");
+            return;
+        }
+        if (!safetyReady())
+        {
+            refreshSafety();
+            return;
+        }
+        if (m_execution->executionState() == "ESTOP")
+            m_execution->resetEmergencyStop();
+        invalidateFrom(0);
+        setMessage("流程已重置，请重新检查设备并采集或加载点云。");
+        openStep(0);
+    }
+    bool WorkflowController::requireStep(int step)
+    {
+        if (!safetyReady())
+        {
+            refreshSafety();
+            return false;
+        }
+        if (m_execution->executionState() == "ESTOP")
+        {
+            setMessage("执行演示处于急停状态，请排查原因后重新开始流程。");
+            return false;
+        }
+        if (busy() || currentStep() != step)
+        {
+            setMessage("请完成当前步骤；需要重做时先回退。");
+            return false;
+        }
+        return true;
+    }
+    void WorkflowController::checkDevices()
+    {
+        if (!requireStep(0))
+            return;
+        // 本版本检查数据准备条件；机械臂、PLC 和力控尚未形成真实硬件闭环。
+        if (!m_camera->isConnected() && m_camera->pointCloudCount() <= 0)
+        {
+            setMessage("相机未连接。请在工件扫描页连接相机，或加载 PLY 进行离线演示。");
+            emit pageRequested(2);
+            return;
+        }
+        m_done[0] = true;
+        setMessage("数据准备检查完成（演示）；请采集或重新加载工件点云。");
+        openStep(1);
+    }
+    void WorkflowController::scanCompleted()
+    {
+        invalidateFrom(1);
+        if (!safetyReady() || m_camera->pointCloudCount() <= 0)
+        {
+            setMessage("未取得有效点云，请检查后重新采集。");
+            return;
+        }
+        // 成功加载离线点云也可完成演示数据准备，不伪造设备连接状态。
+        m_done[0] = true;
+        m_done[1] = true;
+        setMessage("已取得 " + QString::number(m_camera->pointCloudCount()) + " 个点；请确认区域。停止连续预览后可继续。");
+    }
+    void WorkflowController::confirmRegion()
+    {
+        if (!requireStep(2))
+            return;
+        m_regionPending = true;
+        emit stateChanged();
+        m_perception->startProcessing();
+    }
+    void WorkflowController::generateTrajectory()
+    {
+        if (!requireStep(3))
+            return;
+        m_trajectoryPending = true;
+        emit stateChanged();
+        m_planning->generateTrajectory();
+    }
+    void WorkflowController::confirmPreview()
+    {
+        if (!requireStep(4) || m_planning->trajectoryPoints() <= 0)
+            return;
+        m_execution->setDemoPrepared(true);
+        m_done[4] = true;
+        setMessage("演示预览已确认；真实碰撞检测未接入，仅可启动执行演示。");
+        openStep(5);
+    }
+    void WorkflowController::startDemo()
+    {
+        if (!requireStep(5))
+            return;
+        m_execution->startExecution();
+        if (m_execution->executionState() != "RUNNING") return;
+        setMessage("执行演示进行中；可暂停、继续、停止，或手动结束演示。");
+    }
+    void WorkflowController::finishDemo()
+    {
+        if (currentStep() == 5 && safetyReady())
+            m_execution->finishDemoExecution();
+    }
+    void WorkflowController::saveResult(const QString &fileUrl)
+    {
+        if (!requireStep(6))
+            return;
+        const QUrl url(fileUrl);
+        if (!url.isLocalFile() || url.toLocalFile().isEmpty())
+        {
+            setMessage("请选择本地 JSON 文件保存结果。");
+            return;
+        }
+        QJsonObject result{{"mode", "demo"}, {"hardwareValidated", false}, {"savedAt", QDateTime::currentDateTimeUtc().toString(Qt::ISODate)}, {"taskId", m_task->taskId()}, {"pointCount", m_camera->pointCloudCount()}, {"trajectoryPoints", m_planning->trajectoryPoints()}, {"pathLengthM", m_planning->pathLengthM()}};
+        const QByteArray data = QJsonDocument(result).toJson();
+        QSaveFile file(url.toLocalFile());
+        if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
+        {
+            setMessage("保存失败，请检查目标目录和写入权限后重试。");
+            return;
+        }
+        m_done[6] = true;
+        setMessage("七步演示已完成，结果已保存为 JSON（不代表实际打磨报告）。");
+    }
+}

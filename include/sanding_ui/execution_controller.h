@@ -7,6 +7,8 @@
  */
 #include <QObject>
 #include <QString>
+#include <QPointer>
+#include "sanding_ui/safety_controller.h"
 
 namespace sanding_ui {
 
@@ -23,6 +25,7 @@ class ExecutionController : public QObject
 {
     Q_OBJECT
 
+    Q_PROPERTY(QString executionMode READ executionMode CONSTANT)
     Q_PROPERTY(QString executionState   READ executionState   NOTIFY executionStateChanged)
     Q_PROPERTY(int     progressPercent  READ progressPercent  NOTIFY progressPercentChanged)
     Q_PROPERTY(double  elapsedTimeSec   READ elapsedTimeSec   NOTIFY elapsedTimeSecChanged)
@@ -33,6 +36,10 @@ class ExecutionController : public QObject
 
 public:
     explicit ExecutionController(QObject *parent = nullptr);
+    QString executionMode() const { return QStringLiteral("demo"); }
+    void setSafetyController(SafetyController *safety);
+    void setDemoPrepared(bool prepared);
+    void resetEmergencyStop();
 
 /** @brief 获取执行状态 */
     QString executionState() const;
@@ -55,6 +62,8 @@ public:
 public slots:
 /** @brief 启动打磨执行 */
     void startExecution();
+    // 仅结束界面演示，不能作为真实机器人完成反馈。
+    void finishDemoExecution();
 /** @brief 暂停打磨 */
     void pauseExecution();
 /** @brief 继续打磨 */
@@ -78,6 +87,9 @@ signals:
     void executionError(const QString &code, const QString &message);
 
 private:
+    QPointer<SafetyController> m_safety;
+    bool m_demoPrepared = false;
+    bool checkExecutionAllowed();
     QString m_executionState   = "IDLE";
     int     m_progressPercent  = 0;
     double  m_elapsedTimeSec   = 0.0;

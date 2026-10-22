@@ -3,8 +3,11 @@
  * @brief 入口 — 创建控制器、注册QML上下文、加载界面
  */
 #include <QGuiApplication>
+#include <QSurfaceFormat>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QDir>
+#include <QCoreApplication>
 #include <QQuickWindow>
 #include "sanding_ui/machine_controller.h"
 #include "sanding_ui/camera_controller.h"
@@ -19,6 +22,9 @@
 #include "sanding_ui/theme_provider.h"
 #include "sanding_ui/ui_metrics_provider.h"
 #include "sanding_ui/step_geometry.h"
+#include "sanding_ui/workflow_controller.h"
+#include "sanding_ui/calibration_controller.h"
+#include "sanding_ui/rsi_trajectory_controller.h"
 
 using namespace sanding_ui;
 
@@ -30,7 +36,16 @@ using namespace sanding_ui;
  */
 int main(int argc, char *argv[])
 {
+    // Qt 5.15 Scene3D 隐藏/切换时使用 basic 循环，避免渲染线程等待造成画面冻结。
+    if (qEnvironmentVariableIsEmpty("QSG_RENDER_LOOP")) qputenv("QSG_RENDER_LOOP", "basic");
     QCoreApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
+    // Qt3D 的核心着色器需要 OpenGL 3.2，上下文格式必须在创建窗口前指定。
+    QSurfaceFormat format;
+    format.setVersion(3, 2);
+    format.setProfile(QSurfaceFormat::CoreProfile);
+    format.setDepthBufferSize(24);
+    format.setStencilBufferSize(8);
+    QSurfaceFormat::setDefaultFormat(format);
     QGuiApplication app(argc, argv);
     app.setApplicationName("sanding_ui");
     app.setApplicationVersion("1.0.0");
@@ -45,11 +60,19 @@ int main(int argc, char *argv[])
     auto *forceCtrl      = new ForceController(&app);
     auto *executionCtrl  = new ExecutionController(&app);
     auto *safetyCtrl     = new SafetyController(&app);
+    safetyCtrl->setDemoMode(true); // 明确选择离线演示输入；真实执行始终禁止。
     auto *recipeMgr      = new RecipeManager(&app);
     auto *taskMgr        = new TaskManager(&app);
     auto *logger         = new Logger(&app);
     auto *theme          = new ThemeProvider(&app);
     auto *uiMetrics      = new UiMetricsProvider(&app);
+    auto *calibrationCtrl = new CalibrationController(machineCtrl, &app);
+
+    // RSI 连续轨迹协调器：默认为 demo，真实运动默认关闭（无真实输入/许可）。
+    auto *rsiCtrl = new RsiTrajectoryController(machineCtrl, safetyCtrl, &app);
+
+    auto *workflow = new WorkflowController(cameraCtrl, perceptionCtrl, planningCtrl,
+                                             executionCtrl, safetyCtrl, taskMgr, &app);
 
     QQmlApplicationEngine engine;
     engine.addImportPath("qrc:/qml");
@@ -66,9 +89,14 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty("SafetyController",     safetyCtrl);
     engine.rootContext()->setContextProperty("RecipeManager",        recipeMgr);
     engine.rootContext()->setContextProperty("TaskManager",          taskMgr);
+    engine.rootContext()->setContextProperty("WorkflowController", workflow);
+    engine.rootContext()->setContextProperty("CalibrationController", calibrationCtrl);
+    engine.rootContext()->setContextProperty("RsiTrajectoryController", rsiCtrl);
     engine.rootContext()->setContextProperty("Logger",               logger);
     engine.rootContext()->setContextProperty("Theme",                theme);
     engine.rootContext()->setContextProperty("UiMetrics",            uiMetrics);
+    engine.rootContext()->setContextProperty("AppHomeDir",           QDir::homePath());
+    engine.rootContext()->setContextProperty("AppDataDir",           QCoreApplication::applicationDirPath() + QStringLiteral("/data"));
 
     engine.load(QUrl(QStringLiteral("qrc:/qml/App.qml")));
 

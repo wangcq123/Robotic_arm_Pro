@@ -1,6 +1,6 @@
-import QtQuick 2.12
-import QtQuick.Controls 2.5
-import QtQuick.Layouts 1.12
+import QtQuick 2.15
+import QtQuick.Controls 2.15
+import QtQuick.Layouts 1.15
 import "../components"
 
 Item {
@@ -20,7 +20,7 @@ Item {
                 anchors.centerIn: parent
                 text: "机器人仿真显示区域 (MoveIt/Gazebo)"
                 color: Theme.textDisabled
-                font.pixelSize: UiMetrics.scaled(Theme.fontSizeNormal)
+                font.pixelSize: ((Theme.fontSizeNormal) * UiMetrics.uiScale)
             }
         }
 
@@ -32,13 +32,25 @@ Item {
             MetricCard { label: "预计时间"; value: PlanningController.estimatedTimeSec.toFixed(0); unit: "s" }
         }
 
-        RowLayout {
-            spacing: 8 * UiMetrics.uiScale
-            TechButton { text: "⏮"; Layout.preferredHeight: 36 * UiMetrics.uiScale; Layout.preferredWidth: 56 * UiMetrics.uiScale }
-            TechButton { text: "▶";  Layout.preferredHeight: 36 * UiMetrics.uiScale; Layout.preferredWidth: 56 * UiMetrics.uiScale }
-            TechButton { text: "⏸";  Layout.preferredHeight: 36 * UiMetrics.uiScale; Layout.preferredWidth: 56 * UiMetrics.uiScale }
-            TechButton { text: "⏭"; Layout.preferredHeight: 36 * UiMetrics.uiScale; Layout.preferredWidth: 56 * UiMetrics.uiScale }
-            Item { Layout.fillWidth: true }
+        Text {
+            Layout.fillWidth: true
+            text: "当前仅提供演示轨迹统计，尚未接入碰撞检测和运动仿真。"
+            color: Theme.statusWarning
+            wrapMode: Text.Wrap
+            font.pixelSize: ((13) * UiMetrics.uiScale)
         }
+        TechButton {
+            text: "确认演示预览"
+            Layout.preferredWidth: ((180) * UiMetrics.uiScale)
+            enabled: WorkflowController.currentStep === 4 && !WorkflowController.busy
+            onClicked: previewDialog.open()
+        }
+    }
+    ConfirmDialog {
+        id: previewDialog
+        parent: Overlay.overlay
+        dialogTitle: "确认演示预览"
+        message: "本操作仅确认演示轨迹统计，不代表真实碰撞检测通过；后续仅进行界面执行演示。"
+        onAccepted: WorkflowController.confirmPreview()
     }
 }

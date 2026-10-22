@@ -1,0 +1,84 @@
+schema: spec-driven
+
+context: |
+  语言：中文（简体）。所有产出物必须用简体中文撰写。
+  Keep OpenSpec structural headings and SHALL/MUST keywords in English.
+
+  ## 项目
+  机械臂免示教打磨系统（Robotic_arm_Pro）。包含 Qt 5.15.15 + QML 人机界面、
+  KUKA KR210 机械臂控制、RVC 与 ALSON 3D 相机接入、点云处理与打磨区域识别、
+  工艺路径与运动规划、力控、安全联锁、打磨任务执行、OpenCASCADE STEP 解析、
+  Qt3D 可视化，以及 ROS2 foxy 集成。目标平台 Ubuntu 20.04，主要语言 C++17。
+
+  ## 技术栈
+  - 构建：CMake 3.16+，禁止源码根目录原地构建；独立构建目录（build/qt515）。
+  - 界面：Qt 5.15.15 / QtQuick 2.15，QML 仅负责显示、输入与轻量交互。
+  - 第三方：RVC SDK（/opt/RVC）、海康 MVS、ALSON SDK（resources/alson，可选编译）、
+    OpenCASCADE、yaml-cpp、Qt3D。
+  - 控制器继承 QObject，经 main.cpp 的 setContextProperty 暴露给 QML；
+    StepGeometry 用 qmlRegisterType 注册。
+
+  ## 架构边界（不得违反）
+  - 设备通信、状态机和算法不得写在 QML 中，由 C++ Controller 协调。
+  - 相机、机械臂、力传感器通信不得阻塞 UI 线程；STEP 解析、点云处理与
+    轨迹规划必须异步执行（QtConcurrent::run + QFutureWatcher 回主线程）。
+  - 不允许跨模块直接访问内部成员；QML 通过 property、signal、slot 和
+    Q_INVOKABLE 交互。
+  - 优先修改现有模块，不重复创建功能相同的类。
+
+  ## 安全要求（运动安全）
+  - 默认禁止自动执行真实运动；仿真与真实执行必须有明确模式标识。
+  - 急停、安全门、通信状态和力值限制必须参与联锁，不得绕过 SafetyController。
+  - 通信中断时必须进入安全状态；修改速度、加速度、力值或工作空间限制必须说明。
+  - 涉及真实运动的关键路径必须有 SafetyController 参与；未经确认不得自动下发运动指令。
+
+  ## 代码安全
+  - 不得硬编码设备地址、密钥、口令、令牌；可配置参数必须进入 config 或 QSettings，
+    敏感参数加入 .gitignore。
+  - 外部输入（文件路径、网络数据包、用户输入、命令行参数）必须校验后使用，
+    不得拼接到系统命令。
+  - 第三方 SDK 返回值/错误码必须检查，失败时给出可定位错误并进入安全状态。
+  - 反序列化、缓存、点云/网格读取需做大小与合法性校验，防缓冲区越界。
+
+  ## 约定
+  - C++17；类名 PascalCase；函数与变量 lowerCamelCase；常量 kPascalCase。
+  - 头文件放 include/sanding_ui，实现放 sanding_ui/src；QML 组件放 qml/components，
+    页面放 qml/pages，对话框放 qml/dialogs；新增 QML 必须在 qml.qrc 登记。
+  - 中文编写业务注释；不在代码中硬编码设备地址、路径和工艺参数。
+  - 功能变化必须同步更新 README.md、AGENTS.md 及相关文档并登记变更记录。
+
+  ## 当前实现现状（编写规格时区分真实与演示）
+  - 真实实现：相机后端（RVC/ALSON）与异步编排、STEP 几何解析与缓存、
+    TCP 四点法与手眼 Tsai-Lenz 标定数学、七步工作流状态协调。
+  - 骨架/模拟：machine、perception、planning、force、execution、task、logger 等
+    尚无真实 KUKA/力控/运动通信；safety/execution 有演示软件联锁，但无真实 PLC/安全输入。
+  - 演示结果必须明确标记 mode=demo 与 hardwareValidated=false；不得把演示
+    当作真实打磨验收结果。
+  - 已知技术债：RSI/KUKA、PLC/力传感器真实通信未接线；RSI 连续轨迹方案需经
+    独立 OpenSpec change 拆解与实施；配置向 robot/force/spindle/ui/alarm 的贯通不完整。
+    提案中的目标行为不得写成当前已实现事实。
+
+# Per-artifact rules
+rules:
+  proposal:
+    - 明确写出 In scope / Out of scope（非目标），并说明与现有规格的关系
+    - 说明是修复真实行为还是仅演示，涉及真实运动时必须写安全影响
+  specs:
+    - 使用 GIVEN/WHEN/THEN 或 WHEN/THEN 场景，保持可测试
+    - 只描述可观察行为，不写内部类名、函数名和实现步骤
+    - 参考 openspec/specs 下已有能力的组织与命名，不臆造需求
+  design:
+    - 记录与 AGENTS.md 架构边界和安全要求的一致性
+    - 说明线程模型与 QtConcurrent/QFutureWatcher 的使用
+  tasks:
+    - 任务需可在单次会话完成，并包含测试与文档同步项
+
+# Per-operation guidance
+operations:
+  apply:
+    guidance:
+      - 修改后必须运行 cmake 构建与 ctest 验证，至少覆盖 tests/tst_workflow.cpp
+      - 涉及真实运动或安全联锁的改动不得绕过 SafetyController
+  archive:
+    guidance:
+      - 归档前确认 tasks.md 全部勾选且规格增量已合入 openspec/specs

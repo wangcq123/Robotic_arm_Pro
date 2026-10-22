@@ -1,7 +1,6 @@
-import QtQuick 2.12
-import QtQuick.Controls 2.5
-import QtQuick.Layouts 1.12
-import QtQuick.Dialogs 1.2
+import QtQuick 2.15
+import QtQuick.Controls 2.15
+import QtQuick.Layouts 1.15
 import "../components"
 
 Item {
@@ -10,18 +9,18 @@ Item {
 
     Connections {
         target: CameraController
-        onCameraError: scanPage.cameraMessage = message
-        onCaptureCompleted: scanPage.cameraMessage = ""
-        onPointCloudSaved: scanPage.cameraMessage = "点云已保存：" + filePath
+        function onCameraError(code, message) { scanPage.cameraMessage = message }
+        function onCaptureCompleted() { scanPage.cameraMessage = "" }
+        function onPointCloudSaved(filePath) { scanPage.cameraMessage = "点云已保存：" + filePath }
     }
 
-    FileDialog {
+    FilePickerDialog {
         id: pointCloudDialog
-        title: "选择点云文件"
-        nameFilters: ["如本点云文件 (*.ply)", "所有文件 (*)"]
+        dialogTitle: "选择点云文件"
+        nameFilters: ["*.ply", "*"]
         selectExisting: true
-        selectMultiple: false
-        onAccepted: CameraController.loadPointCloud(fileUrl.toString())
+        startFolder: (typeof AppDataDir === "string") ? AppDataDir : ""
+        onFileAccepted: CameraController.loadPointCloud(fileUrl)
     }
 
     ColumnLayout {
@@ -35,8 +34,8 @@ Item {
             spacing: 8 * UiMetrics.uiScale
 
             MetricCard { label: "原始点数"; value: CameraController.pointCloudCount.toString(); unit: "" }
-            MetricCard { label: "覆盖率"; value: "92"; unit: "%" }
-            MetricCard { label: "处理时间"; value: "320"; unit: "ms" }
+            MetricCard { label: "覆盖率"; value: PerceptionController.workpieceLocated ? (PerceptionController.coverageRatio * 100).toFixed(0) : "—"; unit: "%" }
+            MetricCard { label: "处理时间"; value: PerceptionController.workpieceLocated ? PerceptionController.processingTimeMs.toFixed(0) : "—"; unit: "ms" }
         }
 
         TechCard {
@@ -49,7 +48,7 @@ Item {
             Image {
                 id: previewImage
                 anchors.fill: parent
-                anchors.margins: UiMetrics.scaled(12)
+                anchors.margins: ((12) * UiMetrics.uiScale)
                 visible: CameraController.frameSource !== ""
                 source: CameraController.frameSource
                 fillMode: Image.PreserveAspectFit
@@ -84,10 +83,10 @@ Item {
                 visible: CameraController.pointCloudView
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
-                anchors.margins: UiMetrics.scaled(16)
+                anchors.margins: ((16) * UiMetrics.uiScale)
                 text: "按住鼠标滚轮拖动旋转 · 双击滚轮恢复视角"
                 color: Theme.textSecondary
-                font.pixelSize: UiMetrics.scaled(Theme.fontSizeSmall)
+                font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
             }
 
             Text {
@@ -97,7 +96,7 @@ Item {
                       ? scanPage.cameraMessage
                       : (CameraController.connected ? "等待相机采集..." : "请先连接相机")
                 color: Theme.textDisabled
-                font.pixelSize: UiMetrics.scaled(Theme.fontSizeNormal)
+                font.pixelSize: ((Theme.fontSizeNormal) * UiMetrics.uiScale)
                 wrapMode: Text.WordWrap
                 width: parent.width * 0.8
                 horizontalAlignment: Text.AlignHCenter
@@ -107,10 +106,10 @@ Item {
                 visible: CameraController.connected
                 anchors.left: parent.left
                 anchors.top: parent.top
-                anchors.margins: UiMetrics.scaled(12)
-                width: connectionText.implicitWidth + UiMetrics.scaled(16)
-                height: connectionText.implicitHeight + UiMetrics.scaled(8)
-                radius: UiMetrics.scaled(Theme.radiusSmall)
+                anchors.margins: ((12) * UiMetrics.uiScale)
+                width: connectionText.implicitWidth + ((16) * UiMetrics.uiScale)
+                height: connectionText.implicitHeight + ((8) * UiMetrics.uiScale)
+                radius: ((Theme.radiusSmall) * UiMetrics.uiScale)
                 color: "#B319212A"
                 border.color: Theme.accent
                 border.width: 1
@@ -120,39 +119,40 @@ Item {
                     anchors.centerIn: parent
                     text: CameraController.deviceName + "  •  " + CameraController.ipAddress
                     color: Theme.statusNormal
-                    font.pixelSize: UiMetrics.scaled(Theme.fontSizeSmall)
+                    font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
                 }
             }
         }
 
-        RowLayout {
+        Flow {
+            Layout.fillWidth: true
             spacing: 8 * UiMetrics.uiScale
             Text {
-                text: "相机 " + CameraController.ipAddress
+                text: "相机 " + CameraController.ipAddress + (CameraController.parametersApplied ? " · 参数已用于采集" : " · 参数待采集验证")
                 color: Theme.textSecondary
-                font.pixelSize: UiMetrics.scaled(Theme.fontSizeSmall)
+                font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
                 Layout.alignment: Qt.AlignVCenter
             }
             TechButton {
-                text: CameraController.cameraState === "CONNECTING"
-                      ? "连接中..."
-                      : (CameraController.connected ? "断开相机" : "连接相机")
+                text: CameraController.cameraState === "DISCONNECTING" ? "断开中..."
+                      : (CameraController.cameraState === "CONNECTING" ? "取消连接"
+                      : (CameraController.connected ? "断开相机" : "连接相机"))
                 Layout.preferredHeight: 36 * UiMetrics.uiScale
-                enabled: CameraController.cameraState !== "CONNECTING"
-                onClicked: CameraController.connected
+                enabled: CameraController.cameraState !== "DISCONNECTING"
+                onClicked: (CameraController.connected || CameraController.cameraState === "CONNECTING")
                            ? CameraController.disconnectCamera()
                            : CameraController.connectCamera()
             }
             TechButton {
                 text: "触发采集"
                 Layout.preferredHeight: 36 * UiMetrics.uiScale
-                enabled: CameraController.connected
+                enabled: CameraController.connected && !CameraController.busy
                 onClicked: CameraController.triggerCapture()
             }
             TechButton {
                 text: CameraController.cameraState === "CONTINUOUS" ? "停止视频" : "连续预览"
                 Layout.preferredHeight: 36 * UiMetrics.uiScale
-                enabled: CameraController.connected
+                enabled: CameraController.connected && (CameraController.cameraState === "CONTINUOUS" || !CameraController.busy)
                 onClicked: CameraController.cameraState === "CONTINUOUS"
                            ? CameraController.stopContinuousCapture()
                            : CameraController.startContinuousCapture()
@@ -160,17 +160,16 @@ Item {
             TechButton {
                 text: "加载点云"
                 Layout.preferredHeight: 36 * UiMetrics.uiScale
-                enabled: CameraController.cameraState !== "CONNECTING"
+                enabled: !CameraController.busy
                 onClicked: pointCloudDialog.open()
             }
             TechButton {
                 text: "保存点云"
                 Layout.preferredHeight: 36 * UiMetrics.uiScale
                 enabled: CameraController.pointCloudCount > 0
-                         && CameraController.cameraState !== "CAPTURING"
+                         && !CameraController.busy
                 onClicked: CameraController.savePointCloud("")
             }
-            Item { Layout.fillWidth: true }
         }
     }
 }

@@ -1,5 +1,5 @@
-import QtQuick 2.12
-import QtQuick.Controls 2.5
+import QtQuick 2.15
+import QtQuick.Controls 2.15
 
 // 渐变发光按钮：蓝青渐变填充 + 霓虹光晕描边 + 悬停提亮
 Button {
@@ -9,12 +9,14 @@ Button {
     property color buttonColor2: Theme.accentDeep
     property bool glow: true
 
+    opacity: enabled ? 1 : 0.4
+
     implicitHeight: 38 * UiMetrics.uiScale
     implicitWidth: 120 * UiMetrics.uiScale
 
     background: Rectangle {
         id: bg
-        radius: UiMetrics.scaled(Theme.radiusSmall) + 2
+        radius: ((Theme.radiusSmall) * UiMetrics.uiScale) + 2
         color: "transparent"
 
         // 外层霓虹光晕
@@ -32,7 +34,7 @@ Button {
         Rectangle {
             anchors.fill: parent
             anchors.margins: 2 * UiMetrics.uiScale
-            radius: UiMetrics.scaled(Theme.radiusSmall)
+            radius: ((Theme.radiusSmall) * UiMetrics.uiScale)
             gradient: Gradient {
                 GradientStop {
                     position: 0.0
@@ -55,7 +57,7 @@ Button {
     contentItem: Text {
         text: techButton.text
         color: "#FFFFFF"
-        font.pixelSize: UiMetrics.scaled(Theme.fontSizeButton)
+        font.pixelSize: ((Theme.fontSizeButton) * UiMetrics.uiScale)
         font.bold: true
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter

@@ -1,6 +1,6 @@
-import QtQuick 2.12
-import QtQuick.Controls 2.5
-import QtQuick.Layouts 1.12
+import QtQuick 2.15
+import QtQuick.Controls 2.15
+import QtQuick.Layouts 1.15
 import "../components"
 
 Dialog {
@@ -14,7 +14,7 @@ Dialog {
 
     background: Rectangle {
         color: "transparent"
-        radius: UiMetrics.scaled(Theme.radiusMedium) + 2
+        radius: ((Theme.radiusMedium) * UiMetrics.uiScale) + 2
 
         // 霓虹光晕边框
         Rectangle {
@@ -29,7 +29,7 @@ Dialog {
         Rectangle {
             anchors.fill: parent
             anchors.margins: 2
-            radius: UiMetrics.scaled(Theme.radiusMedium)
+            radius: ((Theme.radiusMedium) * UiMetrics.uiScale)
             gradient: Gradient {
                 GradientStop { position: 0.0; color: "#0A2844" }
                 GradientStop { position: 1.0; color: "#041024" }
@@ -42,7 +42,7 @@ Dialog {
     header: Text {
         text: recipeDialog.title
         color: Theme.textPrimary
-        font.pixelSize: UiMetrics.scaled(Theme.fontSizeCardTitle)
+        font.pixelSize: ((Theme.fontSizeCardTitle) * UiMetrics.uiScale)
         font.bold: true
         padding: 16 * UiMetrics.uiScale
         style: Text.Sunken
@@ -58,7 +58,7 @@ Dialog {
             model: RecipeManager.recipeNames
             delegate: ItemDelegate {
                 width: parent.width; height: 36 * UiMetrics.uiScale
-                Text { anchors.centerIn: parent; text: modelData; color: Theme.textPrimary; font.pixelSize: UiMetrics.scaled(Theme.fontSizeNormal) }
+                Text { anchors.centerIn: parent; text: modelData; color: Theme.textPrimary; font.pixelSize: ((Theme.fontSizeNormal) * UiMetrics.uiScale) }
                 onClicked: RecipeManager.loadRecipe(modelData)
             }
         }

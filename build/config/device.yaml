@@ -1,0 +1,72 @@
+# 设备通信配置
+robot:
+  ip: "192.168.1.100"
+  port: 54600
+  protocol: "eki"  # eki / rsi
+camera:
+  vendor: "alson"        # rvc / alson
+  # ALSON 专用配置
+  alson:
+    ip: "192.168.11.10"     # 具体按现场网卡配置
+    port: 0                 # 0 表示使用 discovery 返回的 bindPort
+    heartbeat_ms: 3000
+    log_config: "config/LogConfig-Client.yaml"
+    exposure_mode: "AUTO"   # AUTO / FLASH / IN_SCAN / IMMUTABLE
+    exposure_us: 5000
+    gain: 1.0
+  # 保留 RVC 段（切换回 rvc 时使用）
+  rvc:
+    id: "M2600"
+    ip: "192.168.11.10"
+    exposure_us: 20000
+    gain: 1.0
+force_sensor:
+  ip: "192.168.1.60"
+  port: 63351
+spindle:
+  ip: "192.168.1.70"
+  port: 502
+  protocol: "modbus"
+calibration:
+  tcp:
+    min_samples: 4
+    error_threshold_mm: 0.5
+    tool_load:
+      mass_kg: 0.0
+      cog_x_mm: 0.0
+      cog_y_mm: 0.0
+      cog_z_mm: 0.0
+  hand_eye:
+    mounting: "eye_to_hand"   # eye_in_hand（眼在手上）/ eye_to_hand（眼在手外）
+    min_samples: 10
+    max_samples: 15
+    error_threshold_mm: 1.0
+
+# RSI 连续轨迹设备适配档案（默认关闭）
+# 仓库示例不含现场地址与真实运动限值；缺少必需字段或 limits.axis 时真实执行保持关闭，
+# 仅允许监视会话。现场确认 RSI 版本、修正语义与控制周期后再启用本档案。
+rsi:
+  enabled: false
+  profile_name: ""
+  protocol_version: ""
+  bind_address: "127.0.0.1"
+  bind_port: 0
+  peer_address: ""
+  peer_port: 0
+  cycle_ms: 4
+  feedback_timeout_ms: 100
+  permit_timeout_ms: 500
+  stop_confirm_timeout_ms: 2000
+  max_message_bytes: 65536
+  session_id: 0
+  correction_mode: "relative"   # relative / absolute
+  robot_model: "KR210-R2700-2"
+  profile_hash: ""
+  trajectory:
+    max_points: 20000
+    max_duration_sec: 300
+    start_tolerance: 1.0
+    interpolation_check_samples: 16
+  # limits.axis 留空表示未配置运动限制；启用真实执行前必须填写六轴限制。
+  limits:
+    axis: []

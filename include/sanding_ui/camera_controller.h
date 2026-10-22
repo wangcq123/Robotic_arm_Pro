@@ -4,10 +4,18 @@
 /**
  * @file camera_controller.h
  * @brief 相机控制器 — 3D相机连接、点云采集、曝光控制
+ *
+ * 对 QML 暴露厂商无关的接口。具体相机厂商（RVC / ALSON）由
+ * device.yaml 的 camera.vendor 选择，通过 ICameraBackend 后端实现。
  */
 #include <QObject>
 #include <QString>
+#include <QVariantMap>
+#include <QTimer>
+#include <QFutureWatcher>
 #include <memory>
+#include <functional>
+#include "sanding_ui/camera_backend.h"
 
 namespace sanding_ui
 {
@@ -25,6 +33,8 @@ namespace sanding_ui
     {
         Q_OBJECT
 
+        Q_PROPERTY(bool busy READ busy NOTIFY cameraStateChanged)
+        Q_PROPERTY(bool parametersApplied READ parametersApplied NOTIFY cameraStateChanged)
         Q_PROPERTY(QString cameraState READ cameraState NOTIFY cameraStateChanged)
         Q_PROPERTY(bool connected READ isConnected NOTIFY connectedChanged)
         Q_PROPERTY(QString ipAddress READ ipAddress WRITE setIpAddress NOTIFY ipAddressChanged)
@@ -35,9 +45,15 @@ namespace sanding_ui
         Q_PROPERTY(QString frameSource READ frameSource NOTIFY frameSourceChanged)
         Q_PROPERTY(bool pointCloudView READ isPointCloudView NOTIFY pointCloudViewChanged)
         Q_PROPERTY(QString deviceName READ deviceName NOTIFY deviceNameChanged)
+        Q_PROPERTY(QString vendor READ vendor WRITE setVendor NOTIFY vendorChanged)
 
     public:
+        using BackendFactory = std::function<std::unique_ptr<ICameraBackend>(const QString &)>;
         explicit CameraController(QObject *parent = nullptr);
+        // 可注入无硬件后端，用于验证阻塞、失败与生命周期。
+        CameraController(BackendFactory factory, QStringList vendors, QObject *parent = nullptr);
+        bool busy() const { return m_busy; }
+        bool parametersApplied() const { return m_parametersApplied; }
         ~CameraController() override;
 
         /** @brief 获取相机状态 */
@@ -60,6 +76,12 @@ namespace sanding_ui
         bool isPointCloudView() const;
         /** @brief 获取SDK发现的设备名称 */
         QString deviceName() const;
+        /** @brief 当前相机厂商标识："rvc" / "alson" */
+        QString vendor() const;
+        /** @brief 当前编译可用的相机厂商标识列表 */
+        Q_INVOKABLE QStringList availableVendors() const;
+        /** @brief 厂商标识对应的显示名称 */
+        Q_INVOKABLE QString vendorName(const QString &vendor) const;
 
         /** @brief 设置曝光时间 */
         void setExposureTime(int us);
@@ -67,6 +89,8 @@ namespace sanding_ui
         void setGain(double g);
         /** @brief 设置相机IP地址 */
         void setIpAddress(const QString &ip);
+        /** @brief 切换相机品牌：断开当前相机并重建后端，选择持久化到 QSettings */
+        void setVendor(const QString &vendor);
 
     public slots:
         /** @brief 连接相机设备 */
@@ -100,15 +124,47 @@ namespace sanding_ui
         void frameSourceChanged();
         void pointCloudViewChanged();
         void deviceNameChanged();
+        void vendorChanged();
         void pointCloudSaved(const QString &filePath);
         void cameraError(const QString &code, const QString &message);
 
     private:
-        void connectCameraBlocking();
+        enum class Operation { Connect, Capture, Load, Save, Disconnect };
+        struct OperationResult {
+            bool ok = false;
+            QString error;
+            QString deviceName;
+            BackendImage image;
+            BackendPointCloud cloud;
+        };
+        using ConnectResult = OperationResult;
+        using CaptureResult = OperationResult;
+        using LoadResult = OperationResult;
+        using SaveResult = OperationResult;
+        bool requireIdle();
+        void runOperation(Operation operation, const QString &state,
+                          std::function<OperationResult()> work);
+        void finishOperation();
+        void beginDisconnect();
+        void clearCloud();
+
+        void loadDeviceConfig();
+        /** @brief 读取指定厂商的配置段并刷新后端配置 */
+        void loadVendorSection(const QString &vendor);
+        /** @brief 依据厂商标识重建后端，成功返回 true */
+        bool buildBackend(const QString &vendor);
+        void applyConnectResult(const ConnectResult &r);
+        void applyCaptureResult(const CaptureResult &r);
+        void applyLoadResult(const LoadResult &r);
+        void applySaveResult(const SaveResult &r, const QString &path);
         void renderPointCloudPreview();
+        void setFrameSourceFromImage(const BackendImage &img);
+
         QString m_cameraState = "IDLE";
         bool m_connected = false;
+        QString m_vendor = "rvc";
         QString m_ipAddress = "192.168.11.10";
+        int m_port = 0;
         int m_exposureTime = 20000;
         double m_gain = 1.0;
         int m_pointCloudCount = 0;
@@ -118,8 +174,22 @@ namespace sanding_ui
         double m_pointCloudYaw = 0.0;
         double m_pointCloudPitch = 0.0;
         QString m_deviceName;
-        struct CameraBackend;
-        std::unique_ptr<CameraBackend> m_backend;
+        QString m_pendingLoadName;     ///< 加载点云时待显示的文件名
+        QString m_pendingSavePath;    ///< 保存点云时待发射的目标路径
+        QVariantMap m_vendorConfig;   ///< 厂商相关配置（heartbeat/log/exposure_mode 等）
+
+        std::unique_ptr<ICameraBackend> m_backend;
+        BackendPointCloud m_lastPointCloud;   ///< 最近一次采集/加载的点云（用于预览与保存）
+        QTimer m_captureTimer;
+
+        BackendFactory m_backendFactory;
+        QStringList m_availableVendors;
+        QFutureWatcher<OperationResult> m_operationWatcher;
+        Operation m_operation = Operation::Disconnect;
+        bool m_busy = false;
+        bool m_disconnectRequested = false;
+        bool m_parametersApplied = false;
+        QString m_pendingVendor;
     };
 
 } // namespace sanding_ui

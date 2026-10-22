@@ -1,11 +1,11 @@
-import QtQuick 2.12
+import QtQuick 2.15
 
 // 科技感面板容器：渐变填充 + 霓虹发光边框 + 顶部高光线 + 角标
 // 子元素直接声明在 TechCard 内部，会显示在面板之上
 Rectangle {
     id: techCard
     color: "transparent"
-    radius: UiMetrics.scaled(Theme.radiusMedium)
+    radius: ((Theme.radiusMedium) * UiMetrics.uiScale)
 
     property color cardColorTop: "#0A2440"
     property color cardColorBottom: "#051428"

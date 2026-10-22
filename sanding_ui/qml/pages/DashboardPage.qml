@@ -1,6 +1,6 @@
-import QtQuick 2.12
-import QtQuick.Controls 2.5
-import QtQuick.Layouts 1.12
+import QtQuick 2.15
+import QtQuick.Controls 2.15
+import QtQuick.Layouts 1.15
 import "../components"
 
 Item {
@@ -68,12 +68,6 @@ Item {
             }
         }
 
-        // ── Process step bar ───────────
-        ProcessStepBar {
-            Layout.fillWidth: true
-            currentStep: 1
-        }
-
         // ── Quick actions ──────────────
         RowLayout {
             Layout.fillWidth: true
@@ -83,11 +77,14 @@ Item {
                 text: "＋  新建打磨任务"
                 Layout.preferredWidth: 200 * UiMetrics.uiScale
                 Layout.preferredHeight: 44 * UiMetrics.uiScale
+                enabled: !WorkflowController.busy
                 onClicked: TaskManager.newTask("工件-001", "操作员")
             }
 
             TechButton {
                 text: "⌁  设备自检"
+                enabled: WorkflowController.currentStep === 0 && !WorkflowController.busy
+                onClicked: WorkflowController.checkDevices()
                 buttonColor: "#2E6DA4"
                 buttonColor2: "#1B4A78"
                 Layout.preferredWidth: 150 * UiMetrics.uiScale
@@ -112,18 +109,18 @@ Item {
                 Text {
                     text: "当前任务"
                     color: Theme.textSecondary
-                    font.pixelSize: UiMetrics.scaled(Theme.fontSizeSmall)
+                    font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
                 }
                 Text {
                     text: TaskManager.taskId || "无"
                     color: Theme.textPrimary
-                    font.pixelSize: UiMetrics.scaled(Theme.fontSizeNormal)
+                    font.pixelSize: ((Theme.fontSizeNormal) * UiMetrics.uiScale)
                     font.bold: true
                 }
                 Text {
                     text: "状态：" + (TaskManager.taskState || "空闲")
                     color: Theme.textSecondary
-                    font.pixelSize: UiMetrics.scaled(Theme.fontSizeSmall)
+                    font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
                 }
             }
         }

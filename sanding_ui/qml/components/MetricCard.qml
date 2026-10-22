@@ -1,10 +1,10 @@
-import QtQuick 2.12
-import QtQuick.Layouts 1.12
+import QtQuick 2.15
+import QtQuick.Layouts 1.15
 
 Rectangle {
     id: metricCard
     color: "transparent"
-    radius: UiMetrics.scaled(Theme.radiusMedium)
+    radius: ((Theme.radiusMedium) * UiMetrics.uiScale)
 
     property string label: ""
     property string value: ""
@@ -42,7 +42,7 @@ Rectangle {
         Text {
             text: label
             color: Theme.textSecondary
-            font.pixelSize: UiMetrics.scaled(Theme.fontSizeSmall)
+            font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
             Layout.alignment: Qt.AlignHCenter
         }
         RowLayout {
@@ -51,7 +51,7 @@ Rectangle {
             Text {
                 text: value
                 color: Theme.textPrimary
-                font.pixelSize: UiMetrics.scaled(Theme.fontSizeLargeData)
+                font.pixelSize: ((Theme.fontSizeLargeData) * UiMetrics.uiScale)
                 font.bold: true
                 style: Text.Sunken
                 styleColor: "#4D00C8FF"
@@ -60,7 +60,7 @@ Rectangle {
                 visible: unit !== ""
                 text: unit
                 color: Theme.textSecondary
-                font.pixelSize: UiMetrics.scaled(Theme.fontSizeSmall)
+                font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
                 Layout.alignment: Qt.AlignBaseline
             }
         }

@@ -1,11 +1,27 @@
-import QtQuick 2.12
-import QtQuick.Controls 2.5
-import QtQuick.Layouts 1.12
+import QtQuick 2.15
+import QtQuick.Controls 2.15
+import QtQuick.Layouts 1.15
 import "../components"
+import "../dialogs"
 
+// 设备标定页：相机标定 / 机械臂标定 / 机械臂控制 / 参数面板 四个独立标签。
+// 切换标签只切换展示，不连接设备、不采样、不发起运动。QML 不直接操作硬件。
 Item {
     id: calibrationPage
     property bool sceneActivated: false
+
+    // RSI 视为已同步：以真实连接状态为准，绑定成功不等于就绪。
+    readonly property bool rsiSynchronized: MachineController.connectionState === "CONNECTED"
+    readonly property bool motionPermitted: SafetyController.realMotionAllowed
+    readonly property string motionReason: {
+        if (!rsiSynchronized && RsiTrajectoryController.sessionState !== "SYNCHRONIZED")
+            return "尚未与机器人建立有效会话"
+        if (!SafetyController.hasFreshRealInputs)
+            return "缺少新鲜真实安全输入"
+        if (!SafetyController.realMotionAllowed)
+            return "未授予真实运动许可"
+        return "EKI 步进通道尚未实现，禁止真实运动"
+    }
 
     Component.onCompleted: {
         if (visible)
@@ -16,43 +32,473 @@ Item {
             sceneActivated = true
     }
 
+    function openCalibration(kind) {
+        calibrationDialog.openFor(kind)
+    }
+    function mm(v) { return Number(v).toFixed(2) }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: 12 * UiMetrics.uiScale
 
         PageHeader { title: "设备标定"; subtitle: "CALIBRATION" }
 
-        Flow {
+        TabBar {
+            id: calibrationTabs
+            objectName: "calibrationTabs"
             Layout.fillWidth: true
-            spacing: 8 * UiMetrics.uiScale
-            MetricCard { label: "手眼标定"; value: "0.32"; unit: "mm" }
-            MetricCard { label: "TCP标定"; value: "0.15"; unit: "mm" }
-            MetricCard { label: "力传感器"; value: "已清零"; unit: "" }
+            TabButton { text: "相机标定" }
+            TabButton { text: "机械臂标定" }
+            TabButton { text: "机械臂控制" }
+            TabButton { text: "参数面板" }
         }
 
-        TechCard {
+        StackLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            cardColorTop: "#0A2440"
-            cardColorBottom: "#051428"
-            clip: true
+            currentIndex: calibrationTabs.currentIndex
 
-            Loader {
-                anchors.fill: parent
-                anchors.margins: 2
-                // 首次进入页面后保持 Scene3D 实例，避免 Qt 5.12 在页面切换时
-                // 销毁 OpenGL 资源却无法重新取得上下文。
-                active: calibrationPage.sceneActivated && width > 1 && height > 1
-                asynchronous: false
-                sourceComponent: Component { Robot3DView { } }
+            // ── 0 相机标定（相机采集准备 + 手眼标定）────────────
+            ScrollView {
+                id: cameraScroll
+                clip: true
+                contentWidth: availableWidth
+                ColumnLayout {
+                    width: cameraScroll.availableWidth
+                    spacing: 10 * UiMetrics.uiScale
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8 * UiMetrics.uiScale
+                        MetricCard {
+                            label: "手眼样本"
+                            value: CalibrationController.handEyeSampleCount
+                            unit: "组"
+                        }
+                        MetricCard {
+                            label: "手眼误差"
+                            value: CalibrationController.handEyeApplied
+                                   ? calibrationPage.mm(CalibrationController.handEyeErrorMm) : "--"
+                            unit: "mm"
+                        }
+                        MetricCard {
+                            label: "相机"
+                            value: CameraController.vendorName(CameraController.vendor)
+                                   + (CameraController.connected ? " 已连接" : " 未连接")
+                            unit: ""
+                        }
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: "手眼安装方式："
+                              + (CalibrationController.mounting === "eye_in_hand"
+                                 ? "眼在手上（相机随法兰）" : "眼在手外（相机固定）")
+                        color: Theme.textSecondary
+                        wrapMode: Text.Wrap
+                        font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        visible: CalibrationController.handEyeInvalidReason.length > 0
+                        text: "手眼结果已失效：" + CalibrationController.handEyeInvalidReason
+                        color: Theme.statusWarning
+                        wrapMode: Text.Wrap
+                        font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8 * UiMetrics.uiScale
+                        Text {
+                            text: "相机品牌"
+                            color: Theme.textSecondary
+                            font.pixelSize: ((Theme.fontSizeNormal) * UiMetrics.uiScale)
+                        }
+                        Repeater {
+                            model: CameraController.availableVendors()
+                            delegate: TechButton {
+                                text: CameraController.vendorName(modelData)
+                                implicitWidth: 90 * UiMetrics.uiScale
+                                implicitHeight: 32 * UiMetrics.uiScale
+                                buttonColor: CameraController.vendor === modelData ? Theme.accent : "#2E6DA4"
+                                buttonColor2: CameraController.vendor === modelData ? Theme.accentDeep : "#1B4A78"
+                                onClicked: {
+                                    if (CameraController.vendor !== modelData) {
+                                        vendorConfirm.pendingVendor = modelData
+                                        vendorConfirm.open()
+                                    }
+                                }
+                            }
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+
+                    TechCard {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 240 * UiMetrics.uiScale
+                        cardColorTop: "#0A2440"
+                        cardColorBottom: "#051428"
+                        clip: true
+
+                        Loader {
+                            anchors.fill: parent
+                            anchors.margins: 2
+                            // 首次进入后保持 Scene3D 实例，避免切换标签或页面时
+                            // 销毁 OpenGL 资源却无法重新取得上下文。
+                            active: calibrationPage.sceneActivated
+                            asynchronous: false
+                            sourceComponent: Component { Robot3DView { } }
+                        }
+                    }
+
+                    RowLayout {
+                        spacing: 8 * UiMetrics.uiScale
+                        TechButton {
+                            text: "手眼标定"
+                            Layout.preferredWidth: 120 * UiMetrics.uiScale
+                            Layout.preferredHeight: 36 * UiMetrics.uiScale
+                            onClicked: calibrationPage.openCalibration("handeye")
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: CalibrationController.handEyeResultReady
+                              ? "手眼结果：" + CalibrationController.handEyeResultSummary
+                              : "手眼标定：尚无结果，请打开对话框采集并计算。"
+                        color: Theme.textSecondary
+                        wrapMode: Text.Wrap
+                        font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
+                    }
+                }
+            }
+
+            // ── 1 机械臂标定（TCP + 工具负载）─────────────────
+            ScrollView {
+                id: robotScroll
+                clip: true
+                contentWidth: availableWidth
+                ColumnLayout {
+                    width: robotScroll.availableWidth
+                    spacing: 10 * UiMetrics.uiScale
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8 * UiMetrics.uiScale
+                        MetricCard {
+                            label: "TCP 样本"
+                            value: CalibrationController.tcpSampleCount
+                            unit: "组"
+                        }
+                        MetricCard {
+                            label: "TCP 误差"
+                            value: CalibrationController.tcpApplied
+                                   ? calibrationPage.mm(CalibrationController.tcpErrorMm) : "--"
+                            unit: "mm"
+                        }
+                        MetricCard {
+                            label: "机器人"
+                            value: MachineController.connected ? "已连接" : "未连接"
+                            unit: ""
+                        }
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        visible: CalibrationController.tcpInvalidReason.length > 0
+                        text: "TCP 结果已失效：" + CalibrationController.tcpInvalidReason
+                        color: Theme.statusWarning
+                        wrapMode: Text.Wrap
+                        font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: robotPose.implicitHeight + 16 * UiMetrics.uiScale
+                        color: "#061326"
+                        border.color: Theme.divider
+                        radius: ((Theme.radiusSmall) * UiMetrics.uiScale)
+                        Text {
+                            id: robotPose
+                            anchors.fill: parent
+                            anchors.margins: 8 * UiMetrics.uiScale
+                            wrapMode: Text.Wrap
+                            text: MachineController.flangePose.valid
+                                  ? "法兰位姿  X " + calibrationPage.mm(MachineController.flangePose.x)
+                                    + "  Y " + calibrationPage.mm(MachineController.flangePose.y)
+                                    + "  Z " + calibrationPage.mm(MachineController.flangePose.z)
+                                    + "  A " + calibrationPage.mm(MachineController.flangePose.a)
+                                    + "  B " + calibrationPage.mm(MachineController.flangePose.b)
+                                    + "  C " + calibrationPage.mm(MachineController.flangePose.c)
+                                  : "法兰位姿：无有效反馈"
+                            color: MachineController.flangePose.valid ? Theme.textPrimary : Theme.textDisabled
+                            font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
+                        }
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: "工具负载  质量 " + CalibrationController.toolMass.toFixed(1) + " kg   质心 X "
+                              + CalibrationController.toolCogX.toFixed(1) + " / Y "
+                              + CalibrationController.toolCogY.toFixed(1) + " / Z "
+                              + CalibrationController.toolCogZ.toFixed(1) + " mm"
+                        color: Theme.textSecondary
+                        wrapMode: Text.Wrap
+                        font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: "TCP 与工具负载标定；此处不进行机器人本体几何标定。"
+                        color: Theme.textDisabled
+                        wrapMode: Text.Wrap
+                        font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
+                    }
+
+                    RowLayout {
+                        spacing: 8 * UiMetrics.uiScale
+                        TechButton {
+                            text: "TCP标定"
+                            Layout.preferredWidth: 120 * UiMetrics.uiScale
+                            Layout.preferredHeight: 36 * UiMetrics.uiScale
+                            onClicked: calibrationPage.openCalibration("tcp")
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: CalibrationController.tcpResultReady
+                              ? "TCP 结果：" + CalibrationController.tcpResultSummary
+                              : "TCP 标定：尚无结果，请打开对话框采集并计算。"
+                        color: Theme.textSecondary
+                        wrapMode: Text.Wrap
+                        font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
+                    }
+                }
+            }
+
+            // ── 2 机械臂控制（RSI / EKI 连接卡 + 有界步进）────
+            ScrollView {
+                id: controlScroll
+                clip: true
+                contentWidth: availableWidth
+                ColumnLayout {
+                    width: controlScroll.availableWidth
+                    spacing: 10 * UiMetrics.uiScale
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8 * UiMetrics.uiScale
+
+                        RobotConnectionCard {
+                            Layout.fillWidth: true
+                            protocol: "RSI"
+                            connected: calibrationPage.rsiSynchronized
+                            stateText: RsiTrajectoryController.sessionState + " / "
+                                       + RsiTrajectoryController.runtimeState
+                            feedbackText: MachineController.feedbackValid
+                                          ? "反馈源 " + MachineController.feedbackSource
+                                            + "，年龄 " + MachineController.feedbackAgeMs + " ms"
+                                          : "反馈：无有效六轴反馈"
+                            capabilityText: "档案 " + RsiTrajectoryController.profileName
+                                            + (RsiTrajectoryController.profileEnabled ? "（已启用）" : "（未启用）")
+                            actionText: "连接"
+                            actionEnabled: false
+                            reason: "连接仅开放监视；真实运动需现场档案与安全许可"
+                        }
+
+                        RobotConnectionCard {
+                            Layout.fillWidth: true
+                            protocol: "EKI"
+                            connected: false
+                            stateText: "未实现"
+                            feedbackText: "反馈：无（EKI 后端尚未接入）"
+                            capabilityText: "能力：未提供（缺少机器人端工程档案）"
+                            actionText: "连接"
+                            actionEnabled: false
+                            reason: "缺少 EKI 后端与现场档案，禁止操作"
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: controlState.implicitHeight + 16 * UiMetrics.uiScale
+                        color: "#061326"
+                        border.color: Theme.divider
+                        radius: ((Theme.radiusSmall) * UiMetrics.uiScale)
+                        Text {
+                            id: controlState
+                            anchors.fill: parent
+                            anchors.margins: 8 * UiMetrics.uiScale
+                            wrapMode: Text.Wrap
+                            text: "模式 " + RsiTrajectoryController.mode
+                                  + "    机器人状态 " + MachineController.robotState
+                                  + "    RSI许可 " + (RsiTrajectoryController.permitActive ? "有效" : "无")
+                                  + "\n安全实时输入 " + (SafetyController.hasFreshRealInputs ? "新鲜" : "缺失")
+                                  + "    真实运动许可 " + (SafetyController.realMotionAllowed ? "已授予" : "未授予")
+                            color: Theme.textSecondary
+                            font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
+                        }
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: "关节有界步进（A1–A6，单次点击一次操作，不连发、不排队）"
+                        color: Theme.textSecondary
+                        font.pixelSize: ((Theme.fontSizeNormal) * UiMetrics.uiScale)
+                    }
+
+                    GridLayout {
+                        Layout.fillWidth: true
+                        columns: 2
+                        columnSpacing: 10 * UiMetrics.uiScale
+                        rowSpacing: 6 * UiMetrics.uiScale
+
+                        Repeater {
+                            model: 6
+                            delegate: RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6 * UiMetrics.uiScale
+                                Text {
+                                    Layout.preferredWidth: 34 * UiMetrics.uiScale
+                                    text: "A" + (index + 1)
+                                    color: Theme.textSecondary
+                                    font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
+                                }
+                                TechButton {
+                                    text: "−"
+                                    enabled: false
+                                    implicitWidth: 64 * UiMetrics.uiScale
+                                    implicitHeight: 30 * UiMetrics.uiScale
+                                }
+                                TechButton {
+                                    text: "+"
+                                    enabled: false
+                                    implicitWidth: 64 * UiMetrics.uiScale
+                                    implicitHeight: 30 * UiMetrics.uiScale
+                                }
+                            }
+                        }
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: "运动禁止：" + calibrationPage.motionReason
+                        color: Theme.statusWarning
+                        wrapMode: Text.Wrap
+                        font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8 * UiMetrics.uiScale
+                        TechButton {
+                            text: "停止"
+                            Layout.fillWidth: true
+                            enabled: RsiTrajectoryController.running
+                            onClicked: RsiTrajectoryController.stopTrajectory()
+                        }
+                        TechButton {
+                            text: "复位故障"
+                            Layout.fillWidth: true
+                            enabled: RsiTrajectoryController.errorMessage.length > 0
+                            onClicked: RsiTrajectoryController.resetFault()
+                        }
+                        TechButton {
+                            text: "请求使能"
+                            Layout.fillWidth: true
+                            enabled: false
+                        }
+                        TechButton {
+                            text: "请求禁用"
+                            Layout.fillWidth: true
+                            enabled: false
+                        }
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: "使能/禁用按能力矩阵提供：当前 RSI 档案未声明远程使能，EKI 通道尚未接入，"
+                              + "故按钮禁用；实际状态不随点击伪造。停止为软件请求，物理急停由安全回路承担。"
+                        color: Theme.textDisabled
+                        wrapMode: Text.Wrap
+                        font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
+                    }
+                }
+            }
+
+            // ── 3 参数面板（只读）──────────────────────────
+            ScrollView {
+                id: parameterScroll
+                clip: true
+                contentWidth: availableWidth
+                ColumnLayout {
+                    width: parameterScroll.availableWidth
+                    spacing: 10 * UiMetrics.uiScale
+                    Text {
+                        Layout.fillWidth: true
+                        text: "系统参数 · 当前控制器值（只读）"
+                        color: Theme.textPrimary
+                        font.pixelSize: (17 * UiMetrics.uiScale)
+                        wrapMode: Text.Wrap
+                    }
+                    Repeater {
+                        model: [
+                            ["速度倍率", (ExecutionController.speedScale * 100).toFixed(0) + " %"],
+                            ["力控阈值", PlanningController.maxForce.toFixed(1) + " N"],
+                            ["主轴转速", PlanningController.spindleSpeed.toFixed(0) + " RPM"],
+                            ["进给速率", PlanningController.sandingSpeed.toFixed(1) + " mm/s"],
+                            ["打磨压力", PlanningController.targetForce.toFixed(1) + " N"]
+                        ]
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: (52 * UiMetrics.uiScale)
+                            color: Theme.bgPanel1
+                            border.color: Theme.divider
+                            radius: (5 * UiMetrics.uiScale)
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.margins: (12 * UiMetrics.uiScale)
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: modelData[0]
+                                    color: Theme.textSecondary
+                                    font.pixelSize: (15 * UiMetrics.uiScale)
+                                }
+                                Text {
+                                    text: modelData[1]
+                                    color: Theme.textPrimary
+                                    font.pixelSize: (15 * UiMetrics.uiScale)
+                                }
+                            }
+                        }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: "参数来自现有控制器；当前未连接真实工艺执行。"
+                        color: Theme.textSecondary
+                        wrapMode: Text.Wrap
+                        font.pixelSize: (12 * UiMetrics.uiScale)
+                    }
+                }
             }
         }
+    }
 
-        RowLayout {
-            spacing: 8 * UiMetrics.uiScale
-            TechButton { text: "手眼标定"; Layout.preferredWidth: 110 * UiMetrics.uiScale; Layout.preferredHeight: 36 * UiMetrics.uiScale }
-            TechButton { text: "TCP标定"; Layout.preferredWidth: 110 * UiMetrics.uiScale; Layout.preferredHeight: 36 * UiMetrics.uiScale }
-            Item { Layout.fillWidth: true }
-        }
+    CalibrationDialog {
+        id: calibrationDialog
+    }
+
+    ConfirmDialog {
+        id: vendorConfirm
+        property string pendingVendor: ""
+        dialogTitle: "切换相机品牌"
+        message: "将断开当前相机并切换为 "
+                 + CameraController.vendorName(pendingVendor) + "，是否继续？"
+        onAccepted: CameraController.vendor = pendingVendor
     }
 }

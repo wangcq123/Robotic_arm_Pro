@@ -1,13 +1,15 @@
-import QtQuick 2.12
-import QtQuick.Layouts 1.12
+import QtQuick 2.15
+import QtQuick.Layouts 1.15
 
 Rectangle {
     color: "#020D1A"
     border.color: Theme.divider
     border.width: 1
 
-    property string alarmText: "正常：设备连接完成，当前无报警"
-    property int alarmLevel: 0 // 0=normal, 1=warn, 2=fault
+    property string alarmText: SafetyController.executionAllowed
+                               ? "演示模式：安全输入为模拟，未进行硬件验收"
+                               : "执行已禁止：请检查安全输入、通信、力值和报警"
+    property int alarmLevel: SafetyController.executionAllowed ? 1 : 2 // 演示提示 / 联锁阻断
 
     readonly property color levelColor: alarmLevel === 2 ? Theme.statusFault :
                                         alarmLevel === 1 ? Theme.statusWarning : Theme.statusNormal
@@ -49,7 +51,7 @@ Rectangle {
         Text {
             text: alarmText
             color: levelColor
-            font.pixelSize: UiMetrics.scaled(Theme.fontSizeSmall)
+            font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
             Layout.fillWidth: true
             Layout.alignment: Qt.AlignVCenter
             elide: Text.ElideRight
@@ -63,29 +65,29 @@ Rectangle {
             // 网络
             RowLayout {
                 spacing: 6 * UiMetrics.uiScale
-                Text { text: "网络"; color: Theme.textSecondary; font.pixelSize: UiMetrics.scaled(12) }
+                Text { text: "网络"; color: Theme.textSecondary; font.pixelSize: ((12) * UiMetrics.uiScale) }
                 Text {
                     text: "▂▄▆"
                     color: Theme.statusNormal
-                    font.pixelSize: UiMetrics.scaled(12)
+                    font.pixelSize: ((12) * UiMetrics.uiScale)
                     style: Text.Sunken; styleColor: "#6627E59A"
                 }
             }
             // 存储
             RowLayout {
                 spacing: 6 * UiMetrics.uiScale
-                Text { text: "存储"; color: Theme.textSecondary; font.pixelSize: UiMetrics.scaled(12) }
+                Text { text: "存储"; color: Theme.textSecondary; font.pixelSize: ((12) * UiMetrics.uiScale) }
                 Rectangle {
                     width: 10 * UiMetrics.uiScale; height: 10 * UiMetrics.uiScale
                     radius: 2 * UiMetrics.uiScale; color: Theme.statusNormal
                     Layout.alignment: Qt.AlignVCenter
                 }
-                Text { text: "98%"; color: Theme.textSecondary; font.pixelSize: UiMetrics.scaled(12) }
+                Text { text: "98%"; color: Theme.textSecondary; font.pixelSize: ((12) * UiMetrics.uiScale) }
             }
             // PLC
             RowLayout {
                 spacing: 6 * UiMetrics.uiScale
-                Text { text: "PLC"; color: Theme.textSecondary; font.pixelSize: UiMetrics.scaled(12) }
+                Text { text: "PLC"; color: Theme.textSecondary; font.pixelSize: ((12) * UiMetrics.uiScale) }
                 Rectangle {
                     width: 9 * UiMetrics.uiScale; height: 9 * UiMetrics.uiScale
                     radius: width / 2; color: Theme.statusNormal
@@ -95,14 +97,14 @@ Rectangle {
             // 安全等级
             RowLayout {
                 spacing: 6 * UiMetrics.uiScale
-                Text { text: "安全等级"; color: Theme.textSecondary; font.pixelSize: UiMetrics.scaled(12) }
+                Text { text: "安全等级"; color: Theme.textSecondary; font.pixelSize: ((12) * UiMetrics.uiScale) }
                 Text {
                     text: "⛨"
                     color: Theme.statusWarning
-                    font.pixelSize: UiMetrics.scaled(13)
+                    font.pixelSize: ((13) * UiMetrics.uiScale)
                     style: Text.Sunken; styleColor: "#66F2B84B"
                 }
-                Text { text: "SIL 2"; color: Theme.textSecondary; font.pixelSize: UiMetrics.scaled(12) }
+                Text { text: SafetyController.demoMode ? "演示" : "未验收"; color: Theme.textSecondary; font.pixelSize: ((12) * UiMetrics.uiScale) }
             }
         }
     }

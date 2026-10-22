@@ -1,6 +1,6 @@
-import QtQuick 2.12
-import QtQuick.Controls 2.5
-import QtQuick.Layouts 1.12
+import QtQuick 2.15
+import QtQuick.Controls 2.15
+import QtQuick.Layouts 1.15
 import "../components"
 
 Item {
@@ -21,7 +21,7 @@ Item {
                 anchors.centerIn: parent
                 text: "实时机器人姿态"
                 color: Theme.textDisabled
-                font.pixelSize: UiMetrics.scaled(Theme.fontSizeNormal)
+                font.pixelSize: ((Theme.fontSizeNormal) * UiMetrics.uiScale)
             }
         }
 
@@ -44,22 +44,27 @@ Item {
             Layout.preferredHeight: 120 * UiMetrics.uiScale
         }
 
-        RowLayout {
+        Flow {
+            Layout.fillWidth: true
             spacing: 8 * UiMetrics.uiScale
             TechButton {
-                text: "开始打磨"
+                text: "开始演示"
+                enabled: WorkflowController.currentStep === 5 && !WorkflowController.busy
                 Layout.preferredHeight: 40 * UiMetrics.uiScale
-                onClicked: ExecutionController.startExecution()
+                onClicked: startDialog.open()
             }
             TechButton {
-                text: "暂停"
+                text: ExecutionController.executionState === "PAUSED" ? "继续" : "暂停"
+                enabled: ExecutionController.executionState === "RUNNING" || ExecutionController.executionState === "PAUSED"
                 buttonColor: "#2E6DA4"
                 buttonColor2: "#1B4A78"
                 Layout.preferredHeight: 40 * UiMetrics.uiScale
-                onClicked: ExecutionController.pauseExecution()
+                onClicked: ExecutionController.executionState === "PAUSED"
+                           ? ExecutionController.resumeExecution() : ExecutionController.pauseExecution()
             }
             TechButton {
-                text: "安全退刀"
+                text: "退刀演示"
+                enabled: ExecutionController.executionState === "RUNNING" || ExecutionController.executionState === "PAUSED"
                 buttonColor: Theme.statusWarning
                 buttonColor2: "#B8860B"
                 Layout.preferredHeight: 40 * UiMetrics.uiScale
@@ -67,12 +72,114 @@ Item {
             }
             TechButton {
                 text: "停止"
+                enabled: ExecutionController.executionState === "RUNNING" || ExecutionController.executionState === "PAUSED"
                 buttonColor: Theme.statusFault
                 buttonColor2: "#B03030"
                 Layout.preferredHeight: 40 * UiMetrics.uiScale
                 onClicked: ExecutionController.stopExecution()
             }
-            Item { Layout.fillWidth: true }
+            TechButton {
+                text: "结束演示"
+                enabled: ExecutionController.executionState === "RUNNING" || ExecutionController.executionState === "PAUSED"
+                onClicked: WorkflowController.finishDemo()
+            }
         }
+
+        // 真实轨迹（RSI）——默认关闭；无真实输入/许可时禁止真实运动。
+        Flow {
+            Layout.fillWidth: true
+            spacing: 8 * UiMetrics.uiScale
+            visible: RsiTrajectoryController.available
+
+            TechButton {
+                text: RsiTrajectoryController.mode === "demo" ? "进入监视" : "退出监视"
+                enabled: RsiTrajectoryController.mode !== "rsi_trajectory"
+                Layout.preferredHeight: 36 * UiMetrics.uiScale
+                onClicked: RsiTrajectoryController.setMode(RsiTrajectoryController.mode === "demo" ? "monitor" : "demo")
+            }
+            TechButton {
+                text: "真实轨迹模式"
+                enabled: RsiTrajectoryController.profileEnabled && RsiTrajectoryController.mode !== "rsi_trajectory"
+                Layout.preferredHeight: 36 * UiMetrics.uiScale
+                onClicked: RsiTrajectoryController.setMode("rsi_trajectory")
+            }
+            TechButton {
+                text: "加载轨迹"
+                enabled: RsiTrajectoryController.mode === "rsi_trajectory"
+                Layout.preferredHeight: 36 * UiMetrics.uiScale
+                onClicked: rsiTrajectoryDialog.open()
+            }
+            TechButton {
+                text: "准备"
+                enabled: RsiTrajectoryController.trajectoryLoaded
+                Layout.preferredHeight: 36 * UiMetrics.uiScale
+                onClicked: RsiTrajectoryController.prepareTrajectory()
+            }
+            TechButton {
+                text: "启动真实轨迹"
+                enabled: RsiTrajectoryController.prepared
+                buttonColor: Theme.statusFault
+                buttonColor2: "#B03030"
+                Layout.preferredHeight: 36 * UiMetrics.uiScale
+                onClicked: rsiStartDialog.open()
+            }
+            TechButton {
+                text: "暂停"
+                enabled: RsiTrajectoryController.running
+                buttonColor: "#2E6DA4"
+                buttonColor2: "#1B4A78"
+                Layout.preferredHeight: 36 * UiMetrics.uiScale
+                onClicked: RsiTrajectoryController.pauseTrajectory()
+            }
+            TechButton {
+                text: "停止"
+                enabled: RsiTrajectoryController.running
+                buttonColor: Theme.statusFault
+                buttonColor2: "#B03030"
+                Layout.preferredHeight: 36 * UiMetrics.uiScale
+                onClicked: RsiTrajectoryController.stopTrajectory()
+            }
+            TechButton {
+                text: "复位故障"
+                visible: RsiTrajectoryController.runtimeState === "FAULT"
+                Layout.preferredHeight: 36 * UiMetrics.uiScale
+                onClicked: RsiTrajectoryController.resetFault()
+            }
+        }
+
+        Text {
+            Layout.fillWidth: true
+            visible: RsiTrajectoryController.available
+            text: "RSI " + RsiTrajectoryController.mode
+                  + " · 会话 " + RsiTrajectoryController.sessionState
+                  + " · 运行 " + RsiTrajectoryController.runtimeState
+                  + (RsiTrajectoryController.permitActive ? " · 许可有效" : " · 无真实许可")
+                  + (RsiTrajectoryController.errorMessage.length > 0 ? " · " + RsiTrajectoryController.errorMessage : "")
+            color: RsiTrajectoryController.errorMessage.length > 0 ? Theme.statusFault : Theme.textDisabled
+            font.pixelSize: 12 * UiMetrics.uiScale
+            elide: Text.ElideRight
+        }
+    }
+    FilePickerDialog {
+        id: rsiTrajectoryDialog
+        dialogTitle: "选择关节轨迹文件"
+        nameFilters: ["*.json", "*"]
+        selectExisting: true
+        startFolder: (typeof AppDataDir === "string") ? AppDataDir : ""
+        onFileAccepted: RsiTrajectoryController.loadTrajectory(fileUrl)
+    }
+    ConfirmDialog {
+        id: rsiStartDialog
+        parent: Overlay.overlay
+        dialogTitle: "启动真实轨迹"
+        message: "该操作将在满足全部真实联锁与许可后驱动机械臂；当前上位机默认禁止真实运动。是否继续？"
+        onAccepted: RsiTrajectoryController.startTrajectory()
+    }
+    ConfirmDialog {
+        id: startDialog
+        parent: Overlay.overlay
+        dialogTitle: "开始执行演示"
+        message: "仅运行界面状态演示，不下发机械臂运动指令。是否继续？"
+        onAccepted: WorkflowController.startDemo()
     }
 }

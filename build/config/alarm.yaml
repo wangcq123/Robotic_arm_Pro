@@ -1,0 +1,24 @@
+# 报警配置
+levels:
+  - INFO
+  - HINT
+  - WARNING
+  - SEVERE
+  - EMERGENCY
+
+alarms:
+  - code: "E-ROBOT-001"
+    level: "SEVERE"
+    title: "机器人通信中断"
+    detail: "KUKA控制器连接丢失"
+    suggestion: "检查以太网连接和KUKA控制器状态"
+  - code: "E-FORCE-003"
+    level: "SEVERE"
+    title: "法向力超限"
+    detail: "法向力超过最大允许值"
+    suggestion: "检查工件装夹、工具状态和力传感器零点"
+  - code: "W-CAMERA-001"
+    level: "WARNING"
+    title: "点云覆盖率不足"
+    detail: "当前扫描覆盖率低于阈值"
+    suggestion: "调整相机位置或扫描角度"

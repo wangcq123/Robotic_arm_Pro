@@ -1,4 +1,4 @@
-import QtQuick 2.12
+import QtQuick 2.15
 
 Row {
     spacing: 6 * UiMetrics.uiScale
@@ -49,7 +49,7 @@ Row {
     Text {
         text: label
         color: Theme.textSecondary
-        font.pixelSize: UiMetrics.scaled(Theme.fontSizeSmall - 1)
+        font.pixelSize: ((Theme.fontSizeSmall - 1) * UiMetrics.uiScale)
         anchors.verticalCenter: parent.verticalCenter
     }
 }

@@ -168,7 +168,7 @@ static StepLoadResult loadStepInWorker(const QString &path)
 
 StepGeometry::StepGeometry(Qt3DCore::QNode *parent)
     : Qt3DRender::QGeometry(parent),
-      vertexBuffer_(new Qt3DRender::QBuffer(Qt3DRender::QBuffer::VertexBuffer, this)),
+      vertexBuffer_(new Qt3DRender::QBuffer(this)),
       positionAttribute_(new Qt3DRender::QAttribute(this)),
       normalAttribute_(new Qt3DRender::QAttribute(this)),
       loadWatcher_(new QFutureWatcher<StepLoadResult>(this))

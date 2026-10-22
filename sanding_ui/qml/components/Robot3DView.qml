@@ -1,4 +1,4 @@
-import QtQuick 2.12
+import QtQuick 2.15
 import QtQuick.Scene3D 2.0
 import Qt3D.Core 2.12
 import Qt3D.Render 2.12
@@ -120,12 +120,12 @@ Item {
         anchors.top: parent.top
         anchors.margins: 18 * UiMetrics.uiScale
         spacing: 4 * UiMetrics.uiScale
-        Text { text: "KUKA  KR 210 R2700-2"; color: Theme.textPrimary; font.pixelSize: UiMetrics.scaled(Theme.fontSizeLargeData); font.bold: true }
-        Text { text: "STEP CAD MODEL  ·  DIRECT RUNTIME LOAD"; color: Theme.accent; font.pixelSize: UiMetrics.scaled(Theme.fontSizeSmall) }
+        Text { text: "KUKA  KR 210 R2700-2"; color: Theme.textPrimary; font.pixelSize: ((Theme.fontSizeLargeData) * UiMetrics.uiScale); font.bold: true }
+        Text { text: "STEP CAD MODEL  ·  DIRECT RUNTIME LOAD"; color: Theme.accent; font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale) }
         Text {
             text: robotGeometry.ready ? ("已加载  ·  " + robotGeometry.triangleCount + " triangles") : (robotGeometry.errorString.length ? robotGeometry.errorString : "后台优化并加载 STEP 模型…")
             color: robotGeometry.ready ? "#2BCB7A" : "#F2B84B"
-            font.pixelSize: UiMetrics.scaled(Theme.fontSizeSmall)
+            font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
         }
     }
 
@@ -138,6 +138,6 @@ Item {
         radius: 4 * UiMetrics.uiScale
         color: "#102D3D"
         border.color: "#2BCB7A"
-        Text { id: hint; anchors.centerIn: parent; text: "拖动旋转  ·  滚轮缩放"; color: "#A9D8EE"; font.pixelSize: UiMetrics.scaled(Theme.fontSizeSmall) }
+        Text { id: hint; anchors.centerIn: parent; text: "拖动旋转  ·  滚轮缩放"; color: "#A9D8EE"; font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale) }
     }
 }

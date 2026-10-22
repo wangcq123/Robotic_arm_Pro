@@ -1,9 +1,9 @@
-import QtQuick 2.12
+import QtQuick 2.15
 
 Rectangle {
     id: chartCard
     color: "transparent"
-    radius: UiMetrics.scaled(Theme.radiusMedium)
+    radius: ((Theme.radiusMedium) * UiMetrics.uiScale)
 
     property string chartTitle: "力控曲线"
 
@@ -35,7 +35,7 @@ Rectangle {
     Text {
         text: chartTitle
         color: Theme.textSecondary
-        font.pixelSize: UiMetrics.scaled(Theme.fontSizeSmall)
+        font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
         anchors.left: parent.left
         anchors.top: parent.top
         anchors.margins: 8 * UiMetrics.uiScale

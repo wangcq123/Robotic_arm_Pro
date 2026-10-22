@@ -1,0 +1,20 @@
+# 界面配置
+theme: "dark"
+language: "zh_CN"
+fontFamily: "Noto Sans CJK SC"
+designWidth: 1280
+designHeight: 800
+minWidth: 1024
+minHeight: 640
+autoFullscreen: false
+rememberWindowSize: true
+
+# 三维显示
+pointCloudPointSize: 2.0
+trajectoryLineWidth: 2.0
+curveRefreshHz: 20
+renderQuality: "medium"
+
+# 启动
+startPage: "dashboard"
+autoConnectDevices: false

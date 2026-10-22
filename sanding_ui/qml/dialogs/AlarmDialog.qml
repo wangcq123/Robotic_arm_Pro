@@ -1,6 +1,6 @@
-import QtQuick 2.12
-import QtQuick.Controls 2.5
-import QtQuick.Layouts 1.12
+import QtQuick 2.15
+import QtQuick.Controls 2.15
+import QtQuick.Layouts 1.15
 import "../components"
 
 Dialog {
@@ -20,7 +20,7 @@ Dialog {
 
     background: Rectangle {
         color: "transparent"
-        radius: UiMetrics.scaled(Theme.radiusMedium) + 2
+        radius: ((Theme.radiusMedium) * UiMetrics.uiScale) + 2
 
         // 霓虹光晕边框
         Rectangle {
@@ -36,7 +36,7 @@ Dialog {
         Rectangle {
             anchors.fill: parent
             anchors.margins: 2
-            radius: UiMetrics.scaled(Theme.radiusMedium)
+            radius: ((Theme.radiusMedium) * UiMetrics.uiScale)
             gradient: Gradient {
                 GradientStop { position: 0.0; color: "#0A2844" }
                 GradientStop { position: 1.0; color: "#041024" }
@@ -49,7 +49,7 @@ Dialog {
     header: Text {
         text: alarmDialog.title
         color: Theme.textPrimary
-        font.pixelSize: UiMetrics.scaled(Theme.fontSizeCardTitle)
+        font.pixelSize: ((Theme.fontSizeCardTitle) * UiMetrics.uiScale)
         font.bold: true
         padding: 16 * UiMetrics.uiScale
         style: Text.Sunken
@@ -78,9 +78,9 @@ Dialog {
                        alarmLevel === "WARNING" ? Theme.statusWarning : Theme.statusNormal
             }
         }
-        Text { text: "代码：" + alarmCode; color: Theme.textPrimary; font.pixelSize: UiMetrics.scaled(Theme.fontSizeNormal); font.bold: true }
-        Text { text: "内容：" + alarmDetail; color: Theme.textSecondary; font.pixelSize: UiMetrics.scaled(Theme.fontSizeSmall); wrapMode: Text.WordWrap; Layout.fillWidth: true }
-        Text { text: "建议：" + alarmSuggestion; color: Theme.textSecondary; font.pixelSize: UiMetrics.scaled(Theme.fontSizeSmall); wrapMode: Text.WordWrap; Layout.fillWidth: true }
+        Text { text: "代码：" + alarmCode; color: Theme.textPrimary; font.pixelSize: ((Theme.fontSizeNormal) * UiMetrics.uiScale); font.bold: true }
+        Text { text: "内容：" + alarmDetail; color: Theme.textSecondary; font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale); wrapMode: Text.WordWrap; Layout.fillWidth: true }
+        Text { text: "建议：" + alarmSuggestion; color: Theme.textSecondary; font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale); wrapMode: Text.WordWrap; Layout.fillWidth: true }
 
         TechButton {
             text: "确认"

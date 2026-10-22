@@ -1,0 +1,126 @@
+# 机械臂免示教打磨系统 — 任务清单
+
+> 版本 V1.0　|　日期 2026-08-10
+
+> 新功能通过 `AGENTS.md` 规定的 OpenSpec change 拆分 proposal、design、行为规格和任务；提出需求后直接按该结构继续开发，除非用户明确要求先确认或只写文档。RSI 开发项已拆在 [add-kuka-rsi-trajectory-control/tasks.md](openspec/changes/add-kuka-rsi-trajectory-control/tasks.md)，目前因用户要求先确认方案而保持待办。
+
+## 1. 已完成
+
+| 模块 | 内容 |
+|------|------|
+| 界面框架 | 8 页面 + 导航、顶部状态栏、右侧七步操作流程、底部报警栏 |
+| 控制器骨架 | machine/execution/planning/perception/force/recipe/task/logger/safety 状态与信号 |
+| 视觉闭环 | CameraController（RVC SDK：枚举、开关、曝光、采集、PLY、预览） |
+| 相机后端抽象 | ICameraBackend + RVC/ALSON 双后端（方案B），camera.vendor 配置切换，点云统一 BackendPointCloud；ALSON 后端在 SDK 找到时启用 |
+| CAD 可视化 | StepGeometry + Robot3DView（异步解析、QBuffer、二进制缓存） |
+| 响应式 | Theme / UiMetrics 单例，1280×800 基准缩放 |
+| 构建集成 | CMake + AUTOMOC/AUTORCC + RVC/OCCT/海康链接 + ROS launch/package |
+
+## 2. 待办（按优先级）
+
+### P0 安全性（须在真实运动前完成）
+- [ ] 按 OpenSpec 分阶段完成 KUKA RSI 通信、连续关节轨迹、安全联锁、机器人端适配与验收（见 change tasks）
+- [ ] 通信中断进入安全状态；心跳超时处理
+- [ ] 急停、安全门 PLC I/O 接入与互锁（SafetyController 后端）
+- [ ] 力控安全：力值上限、异常进入安全态
+
+### P1 硬件闭环
+- [ ] 相机目标硬件验证（网卡配置、现场数据、固件匹配）；ALSON SDK 部署到 /opt/Alson 并实测单位/坐标系
+- [ ] 点云感知：滤波、工件定位、区域识别算法
+- [ ] 运动规划：工艺路径生成、碰撞检测、轨迹仿真
+- [ ] 力传感器实时采样与力控算法
+- [ ] 执行反馈：状态、进度、暂停恢复、安全退刀
+
+### P2 数据与追溯
+- [ ] 配置贯通：machine/force 等控制器改为从 `build/config/*.yaml` 读取
+- [ ] 任务持久化与完整报告生成（TaskManager）
+- [ ] 工艺配方 CRUD 完善（RecipeManager）
+- [ ] 报警分级与记录导出（Logger / AlarmBar）
+
+### P3 打磨质量
+- [x] 手眼标定与 TCP 数学计算流程（TCP 四点法、手眼 Tsai-Lenz AX=XB 已实现；真实位姿接入待做）
+- [ ] 打磨参数（速度/力/压力/进给）与工艺匹配验证
+- [ ] 质量追溯：扫描-工件-配方-轨迹-力值关联存档
+
+## 3. 技术债 / 待清理
+
+- [x] `README.md` 统计更新为 14 头/13 源/28 QML（2026-09-09）
+- [ ] 控制器内置硬编码默认值（如 machine `192.168.1.100`）需改为配置读取；camera 已接入 device.yaml
+- [ ] `machine_controller.cpp` 存在重复浮点注释
+
+## 4. 依赖关系
+
+```text
+P0 安全联锁 ──► 允许真实运动
+P1 硬件闭环 ──► 支撑打磨执行
+P0 + P1 ──► P2 数据追溯 / P3 打磨质量
+```
+
+## 5. 更新约定
+
+- 每完成一项，将该项从待办移至「已完成」，并同步 `AGENTS.md` 变更记录；
+- 新增需求按 P0~P3 分级，注明依赖与验收标准。
+
+## 6. 2026-09-09 V1.2
+
+- [x] 七步操作流程常驻右侧，基于控制器结果更新状态。
+- [x] 刷新、回退、重新开始及忙碌时禁用；输入变化撤销后续结果。
+- [x] 全局参数和实时监控移除，参数在设备标定页只读展示。
+- [x] 明确演示预览/执行模式，结果 JSON 成功落盘才完成第七步。
+- [x] Qt 5.15.15、独立构建目录、同源运行库和响应式缩放修复。
+- [x] 自动验证步骤门槛、回退、输入失效、保存失败及三档分辨率的页面布局。
+- [ ] 演示流程对接真实感知、碰撞预检、执行反馈和完整打磨报告（依赖 P0/P1）。
+
+变更记录：2026-09-09，V1.2，上述界面流程及 Qt 升级。
+
+## 7. 2026-09-09 V1.2.1
+
+- [x] 定位旧 build 缓存仍指向系统 Qt 5.12，而独立 qt515 构建正常。
+- [x] 补充 Qt 5.15.15 查找入口，配置时刷新组件缓存并同步 qmake。
+- [x] 模拟旧 Kit 的 /usr 前缀、qmake、Core/Gui 缓存验证配置成功。
+
+变更记录：2026-09-09，V1.2.1，Qt Creator 旧构建入口修复。
+
+## 8. 2026-09-10 V1.4
+
+- [x] 新增 `CalibrationController`：标定类型、步骤、样本数、误差、结果与状态属性。
+- [x] TCP 四点法最小二乘球面拟合反算 TCP，误差由样本残差计算（真实数学）。
+- [x] 手眼 Tsai-Lenz `AX=XB` 求解器，反算基座→相机，残差由齐次变换偏差计算（真实数学）。
+- [x] `MachineController` 增加法兰位姿反馈 `flangePose`、`$TOOL` 接口 `applyToolFrame` 与 `$LOAD` 接口 `applyToolLoad`。
+- [x] `addSample()` 读取法兰位姿，标定板位姿经 `setTargetPose()` 配对；无真实反馈时合成演示。
+- [x] 手眼支持眼在手上/眼在手外（`mounting`），对话框可切换并显示机器人位姿。
+- [x] 新增 `CalibrationDialog`：步骤、机器人位姿、采集数据集合、误差与采集/撤销/计算/保存/应用/重置。
+- [x] TCP 显示接触点（球心）与各样本到接触点距离；可设置工具负载（质量/质心）并随 `$LOAD` 应用。
+- [x] 两类标定支持手动输入完整 6 自由度位姿添加样本，样本集合显示完整 6 自由度；手眼可读取当前法兰位姿。
+- [x] 手眼样本门槛 10–15（`device.yaml` `calibration.hand_eye` 的 min/max/threshold）。
+- [x] 结果经 `QSaveFile` 原子写为本地 JSON；误差超阈值禁止应用。
+- [x] 补充 TCP/手眼流程与求解器恢复测试；修复 `FilePickerDialog` 的 `parentFolder` 属性调用。
+- [ ] 真实 EKI/RSI 位姿回传与 `$TOOL` 下发；手眼结果发布为 TF；相机标定板检测接入。
+
+变更记录：2026-09-10，V1.4，设备标定 TCP/手眼真实数学与对话框。
+V1.4.1：修复标定对话框首次打开时步骤面板塌缩/内容溢出，新增布局回归检查。
+
+## 9. 2026-09-10 V1.5
+
+- [x] `CameraController.vendor` 改为可写：切换时断开当前相机、加载对应厂商配置段并重建后端。
+- [x] 新增 `availableVendors()` / `vendorName()`，仅列出当前编译包含的后端（rvc，ALSON 可选）。
+- [x] 设备标定页新增相机品牌选择（切换前二次确认），显示当前品牌与连接状态。
+- [x] 品牌选择经 QSettings 持久化，启动时优先于 device.yaml。
+- [x] 新增 `cameraVendorSelection` 测试：不支持品牌被拒绝并保持当前品牌。
+- [ ] 各品牌相机在目标硬件上的连接与采集验证（依赖现场设备）。
+
+变更记录：2026-09-10，V1.5，相机品牌运行时切换。
+
+## 10. 2026-09-28 V1.6 优先问题修复
+
+- [x] TCP 完整位姿约束、带列主元 QR 求解及尖端 RMS，退化/不一致样本回归。
+- [x] synthetic/manual/feedback 来源区分；hardwareValidated 恒 false。
+- [x] 增删重置样本清除旧结果、接触点和 applied，有限值与手眼样本上限检查。
+- [x] 相机单任务门闩、后台断开/释放、延后品牌切换、旧结果丢弃与参数快照。
+- [x] ExecutionController 独立安全/预检门禁、ESTOP 保持、显式演示输入与非演示模式禁止。
+- [x] RVC 整毫秒曝光、设备范围检查、2D/3D CaptureOptions 与错误传播。
+- [x] 当前项目独立构建、离线回归及三档布局检查；测试配置与操作员 QSettings 隔离。
+- [ ] RVC X1/X2 实机曝光、增益与单曝光模式验证；ALSON SDK 可用环境构建与设备验证。
+- [ ] PLC/机器人/力传感器真实反馈、超时策略、alarm.yaml 完整报警定义接线与现场安全验收。
+
+变更记录：2026-09-28，V1.6，修复六项优先问题；未启用真实运动、未调整工艺限值。

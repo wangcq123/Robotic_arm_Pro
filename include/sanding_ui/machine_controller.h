@@ -8,6 +8,9 @@
 #include <QObject>
 #include <QString>
 #include <QTimer>
+#include <QVariantMap>
+
+#include "sanding_ui/joint_trajectory.h"
 
 namespace sanding_ui {
 
@@ -29,6 +32,13 @@ class MachineController : public QObject
     Q_PROPERTY(QString ipAddress      READ ipAddress     WRITE setIpAddress NOTIFY ipAddressChanged)
     Q_PROPERTY(int     port           READ port          WRITE setPort      NOTIFY portChanged)
     Q_PROPERTY(bool    connected      READ isConnected   NOTIFY connectedChanged)
+    Q_PROPERTY(QVariantMap flangePose READ flangePose    NOTIFY flangePoseChanged)
+    Q_PROPERTY(QVariantMap toolFrame  READ toolFrame     NOTIFY toolFrameChanged)
+    Q_PROPERTY(QVariantMap toolLoad   READ toolLoad      NOTIFY toolLoadChanged)
+    Q_PROPERTY(QVariantMap jointFeedback READ jointFeedback NOTIFY jointFeedbackChanged)
+    Q_PROPERTY(bool    feedbackValid  READ feedbackValid NOTIFY jointFeedbackChanged)
+    Q_PROPERTY(qint64  feedbackAgeMs  READ feedbackAgeMs NOTIFY jointFeedbackChanged)
+    Q_PROPERTY(QString feedbackSource READ feedbackSource NOTIFY jointFeedbackChanged)
 
 public:
     explicit MachineController(QObject *parent = nullptr);
@@ -43,6 +53,20 @@ public:
     int port() const;
 /** @brief 查询是否已连接 */
     bool isConnected() const;
+/** @brief 当前法兰位姿 x/y/z/a/b/c，valid=false 表示暂无有效反馈 */
+    QVariantMap flangePose() const;
+/** @brief 已应用的工具坐标系 $TOOL */
+    QVariantMap toolFrame() const;
+/** @brief 已应用的工具负载 $LOAD（质量 kg + 质心 mm） */
+    QVariantMap toolLoad() const;
+    /** @brief 最近一次真实六轴反馈（含 IPOC/来源/有效状态） */
+    QVariantMap jointFeedback() const;
+    /** @brief 反馈是否新鲜有效 */
+    bool feedbackValid() const;
+    /** @brief 反馈年龄（毫秒；无反馈返回 -1） */
+    qint64 feedbackAgeMs() const;
+    /** @brief 反馈来源标识 */
+    QString feedbackSource() const;
 
 /** @brief 设置控制器IP地址 */
     void setIpAddress(const QString &ip);
@@ -60,6 +84,21 @@ public slots:
     void disableRobot();
 /** @brief 复位机器人报警 */
     void resetAlarm();
+/** @brief 更新当前法兰位姿（由 EKI/RSI 反馈线程调用） */
+    void updateFlangePose(double x, double y, double z, double a, double b, double c);
+/** @brief 清除法兰位姿反馈，标记为无效 */
+    void clearFlangePose();
+    /** @brief 更新真实六轴关节反馈；source 标识来源，valid=false 表示无效 */
+    void updateJointFeedback(const JointVector &position, quint64 ipoc,
+                             const QString &source, bool valid);
+    /** @brief 会话断开/超时/配置变化时使旧反馈失效 */
+    void invalidateJointFeedback(const QString &reason);
+    /** @brief 更新 RSI 会话连接状态（LISTENING/WAITING_ROBOT/SYNCHRONIZED/FAULT/DISCONNECTED） */
+    void setRsiSessionState(const QString &state);
+/** @brief 应用工具坐标系 $TOOL（骨架：保存并发射信号，真实系统经 EKI 下发） */
+    void applyToolFrame(double x, double y, double z, double a, double b, double c);
+/** @brief 应用工具负载 $LOAD（质量 kg + 质心 x/y/z mm；真实系统经 EKI 下发） */
+    void applyToolLoad(double massKg, double cogX, double cogY, double cogZ);
 
 signals:
     void robotStateChanged();
@@ -67,6 +106,12 @@ signals:
     void ipAddressChanged();
     void portChanged();
     void connectedChanged();
+    void flangePoseChanged();
+    void toolFrameChanged();
+    void toolFrameApplied();
+    void toolLoadChanged();
+    void toolLoadApplied();
+    void jointFeedbackChanged();
     void robotError(const QString &code, const QString &message);
 
 private:
@@ -75,6 +120,13 @@ private:
     QString m_ipAddress      = "192.168.1.100";
     int     m_port           = 54600;
     bool    m_connected      = false;
+    QVariantMap m_flangePose{{"valid", false}};
+    QVariantMap m_toolFrame;
+    QVariantMap m_toolLoad;
+    QVariantMap m_jointFeedback{{"valid", false}};
+    bool    m_feedbackValid  = false;
+    QString m_feedbackSource;
+    qint64  m_feedbackReceivedAtMs = -1;
     QTimer  m_heartbeatTimer;
 };
 

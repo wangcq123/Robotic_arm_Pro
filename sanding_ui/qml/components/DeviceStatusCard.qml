@@ -1,10 +1,10 @@
-import QtQuick 2.12
-import QtQuick.Layouts 1.12
+import QtQuick 2.15
+import QtQuick.Layouts 1.15
 
 Rectangle {
     id: statusCard
     color: "transparent"
-    radius: UiMetrics.scaled(Theme.radiusMedium)
+    radius: ((Theme.radiusMedium) * UiMetrics.uiScale)
 
     property string deviceName: ""
     property string deviceState: "未连接"
@@ -92,7 +92,7 @@ Rectangle {
                 anchors.centerIn: parent
                 text: statusCard.iconText
                 color: statusCard.cardBorder
-                font.pixelSize: UiMetrics.scaled(28)
+                font.pixelSize: ((28) * UiMetrics.uiScale)
                 style: Text.Sunken
                 styleColor: "#6600C8FF"
             }
@@ -105,13 +105,13 @@ Rectangle {
             Text {
                 text: deviceName
                 color: Theme.textPrimary
-                font.pixelSize: UiMetrics.scaled(15)
+                font.pixelSize: ((15) * UiMetrics.uiScale)
                 font.bold: true
             }
             Text {
                 text: "状态"
                 color: Theme.textDisabled
-                font.pixelSize: UiMetrics.scaled(11)
+                font.pixelSize: ((11) * UiMetrics.uiScale)
             }
             // 状态点 + 状态文字
             RowLayout {
@@ -135,7 +135,7 @@ Rectangle {
                 Text {
                     text: deviceState
                     color: parent.dotColor
-                    font.pixelSize: UiMetrics.scaled(Theme.fontSizeSmall)
+                    font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
                 }
             }
         }

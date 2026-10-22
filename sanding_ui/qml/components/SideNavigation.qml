@@ -1,9 +1,10 @@
-import QtQuick 2.12
-import QtQuick.Controls 2.5
-import QtQuick.Layouts 1.12
+import QtQuick 2.15
+import QtQuick.Controls 2.15
+import QtQuick.Layouts 1.15
 
 Rectangle {
     id: sideNav
+    objectName: "sideNavigation"
     color: "#030A14"
     border.color: Theme.divider
     border.width: 1
@@ -79,7 +80,7 @@ Rectangle {
                 Text {
                     text: modelData.icon
                     color: highlighted ? "#7FE6FF" : "#C9E4F8"
-                    font.pixelSize: UiMetrics.scaled(24)
+                    font.pixelSize: ((24) * UiMetrics.uiScale)
                     style: highlighted ? Text.Sunken : Text.Normal
                     styleColor: highlighted ? "#9900C8FF" : "#00000000"
                     anchors.verticalCenter: parent.verticalCenter
@@ -88,7 +89,7 @@ Rectangle {
                     visible: !rootWindow.narrowMode
                     text: modelData.name
                     color: highlighted ? "#8FE9FF" : "#E6F1FA"
-                    font.pixelSize: UiMetrics.scaled(16)
+                    font.pixelSize: ((16) * UiMetrics.uiScale)
                     font.bold: highlighted
                     anchors.verticalCenter: parent.verticalCenter
                 }

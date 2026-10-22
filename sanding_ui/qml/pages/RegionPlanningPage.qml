@@ -1,6 +1,6 @@
-import QtQuick 2.12
-import QtQuick.Controls 2.5
-import QtQuick.Layouts 1.12
+import QtQuick 2.15
+import QtQuick.Controls 2.15
+import QtQuick.Layouts 1.15
 import "../components"
 
 Item {
@@ -21,16 +21,16 @@ Item {
                 anchors.centerIn: parent
                 text: "点云/曲面/区域选择显示"
                 color: Theme.textDisabled
-                font.pixelSize: UiMetrics.scaled(Theme.fontSizeNormal)
+                font.pixelSize: ((Theme.fontSizeNormal) * UiMetrics.uiScale)
             }
         }
 
         Flow {
             Layout.fillWidth: true
             spacing: 8 * UiMetrics.uiScale
-            MetricCard { label: "区域面积"; value: "0.46"; unit: "m²" }
-            MetricCard { label: "轨迹长度"; value: "12.6"; unit: "m" }
-            MetricCard { label: "预计时间"; value: "522"; unit: "s" }
+            MetricCard { label: "区域面积"; value: "—"; unit: "m²" }
+            MetricCard { label: "轨迹长度"; value: PlanningController.pathLengthM.toFixed(1); unit: "m" }
+            MetricCard { label: "预计时间"; value: PlanningController.estimatedTimeSec.toFixed(0); unit: "s" }
         }
 
         RowLayout {
@@ -40,18 +40,26 @@ Item {
             ParameterInput { paramLabel: "重叠率"; paramValue: "35"; paramUnit: "%" }
         }
 
-        RowLayout {
+        Flow {
+            Layout.fillWidth: true
             spacing: 8 * UiMetrics.uiScale
+            TechButton {
+                text: "确认区域"
+                enabled: WorkflowController.currentStep === 2 && !WorkflowController.busy
+                onClicked: WorkflowController.confirmRegion()
+            }
             TechButton {
                 text: "生成轨迹"
                 Layout.preferredHeight: 36 * UiMetrics.uiScale
-                onClicked: PlanningController.generateTrajectory()
+                enabled: WorkflowController.currentStep === 3 && !WorkflowController.busy
+                onClicked: WorkflowController.generateTrajectory()
             }
             TechButton {
                 text: "进入仿真"
+                enabled: WorkflowController.currentStep >= 4
+                onClicked: WorkflowController.openStep(4)
                 Layout.preferredHeight: 36 * UiMetrics.uiScale
             }
-            Item { Layout.fillWidth: true }
         }
     }
 }

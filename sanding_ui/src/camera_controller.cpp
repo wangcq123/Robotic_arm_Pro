@@ -1,109 +1,344 @@
 /**
  * @file camera_controller.cpp
- * @brief 相机控制器 — 采集、曝光控制实现
+ * @brief 相机控制器 — 连接/采集/曝光控制（多厂商后端）
+ *
+ * 依据 device.yaml 的 camera.vendor 选择 RVC 或 ALSON 后端。
+ * 连接、采集、点云加载/保存均在后台线程执行，结果回主线程更新属性。
  */
 #include "sanding_ui/camera_controller.h"
+#include "sanding_ui/camera_backend_rvc.h"
+#ifdef SANDING_UI_HAS_ALSON
+#include "sanding_ui/camera_backend_alson.h"
+#endif
+
 #include <QDateTime>
 #include <QCoreApplication>
 #include <QBuffer>
 #include <QImage>
-#include <QTimer>
-#include <QFutureWatcher>
-#include <QtConcurrent/QtConcurrentRun>
-#include <QFileInfo>
-#include <QFile>
 #include <QDir>
+#include <QFileInfo>
+#include <QSettings>
 #include <QUrl>
-#include <RVC/RVC.h>
+#include <QtConcurrent/QtConcurrentRun>
+#include <yaml-cpp/yaml.h>
 #include <cmath>
 #include <limits>
 
 namespace sanding_ui
 {
 
-    static QString rvcErrorText(const QString &prefix)
+    // ── 配置文件查找 ─────────────────────────────
+    static QString findConfigFile(const QString &name)
     {
-        return prefix + QString("（RVC错误码 %1：%2）")
-                            .arg(RVC::GetLastError())
-                            .arg(QString::fromLocal8Bit(RVC::GetLastErrorMessage()));
+        const QStringList candidates = {
+            QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("../config/") + name),
+            QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("config/") + name),
+            QDir::current().absoluteFilePath(QStringLiteral("build/config/") + name),
+            QDir::current().absoluteFilePath(QStringLiteral("config/") + name),
+        };
+        for (const QString &c : candidates)
+            if (QFileInfo::exists(c))
+                return c;
+        return {};
     }
 
-    struct CameraController::CameraBackend
+    // ── 后端工厂 ────────────────────────────────
+    std::unique_ptr<ICameraBackend> createCameraBackend(const QString &vendor)
     {
-        bool initialized = false;
-        bool useX2 = false;
-        RVC::Device device;
-        RVC::X1 x1;
-        RVC::X2 x2;
-        RVC::CameraID imageCameraId = RVC::CameraID_Left;
-        RVC::PointMap lastPointMap;
-        QTimer captureTimer;
-        QFutureWatcher<void> connectWatcher;
-    };
+        const QString v = vendor.trimmed().toLower();
+        if (v == QStringLiteral("rvc"))
+            return std::make_unique<RvcCameraBackend>();
+#ifdef SANDING_UI_HAS_ALSON
+        if (v == QStringLiteral("alson"))
+            return std::make_unique<AlsonCameraBackend>();
+#endif
+        return nullptr;
+    }
+
+    // ── 构造/析构 ───────────────────────────────
+    static QStringList compiledVendors() {
+        QStringList vendors{"rvc"};
+#ifdef SANDING_UI_HAS_ALSON
+        vendors << "alson";
+#endif
+        return vendors;
+    }
 
     CameraController::CameraController(QObject *parent)
-        : QObject(parent), m_backend(std::make_unique<CameraBackend>())
+        : CameraController(createCameraBackend, compiledVendors(), parent) {}
+
+    CameraController::CameraController(BackendFactory factory, QStringList vendors, QObject *parent)
+        : QObject(parent), m_backendFactory(std::move(factory)), m_availableVendors(std::move(vendors))
     {
-        m_backend->captureTimer.setInterval(500);
-        connect(&m_backend->captureTimer, &QTimer::timeout,
-                this, &CameraController::triggerCapture);
+        m_captureTimer.setInterval(500);
+        connect(&m_captureTimer, &QTimer::timeout, this, &CameraController::triggerCapture);
+        connect(&m_operationWatcher, &QFutureWatcher<OperationResult>::finished,
+                this, &CameraController::finishOperation);
+        loadDeviceConfig();
+        const QString saved = QSettings().value("camera/vendor").toString();
+        if (m_availableVendors.contains(saved)) m_vendor = saved;
+        if (!m_availableVendors.contains(m_vendor)) m_vendor = m_availableVendors.value(0);
+        loadVendorSection(m_vendor); // 持久化品牌必须与配置段一致。
+        buildBackend(m_vendor);
     }
 
     CameraController::~CameraController()
     {
-        if (m_backend->connectWatcher.isRunning())
-            m_backend->connectWatcher.waitForFinished();
-        disconnectCamera();
-        if (m_backend->lastPointMap.IsValid())
-            RVC::PointMap::Destroy(m_backend->lastPointMap);
-        if (m_backend->initialized)
+        m_captureTimer.stop();
+        // 仅在对象销毁时等待，保证后台任务不再访问 this；正常断开不等待 UI。
+        m_operationWatcher.waitForFinished();
+        if (m_backend) m_backend->disconnect();
+    }
+
+    bool CameraController::requireIdle() {
+        if (!m_busy && !m_disconnectRequested) {
+            if (m_backend) return true;
+            emit cameraError("CAMERA_BACKEND_UNAVAILABLE", "相机后端未创建，请重新选择品牌");
+            return false;
+        }
+        emit cameraError("CAMERA_BUSY", "相机正在处理操作，请等待完成");
+        return false;
+    }
+
+    void CameraController::runOperation(Operation operation, const QString &state,
+                                        std::function<OperationResult()> work) {
+        m_busy = true;
+        m_operation = operation;
+        m_cameraState = state;
+        // 先登记后台任务，再发信号，避免信号重入提前销毁后端。
+        m_operationWatcher.setFuture(QtConcurrent::run([work]() {
+            try { return work(); }
+            catch (const std::exception &) {
+                OperationResult r; r.error = "相机后台操作异常"; return r;
+            }
+            catch (...) {
+                OperationResult r; r.error = "相机后台操作发生未知异常"; return r;
+            }
+        }));
+        emit cameraStateChanged();
+    }
+
+    void CameraController::clearCloud() {
+        m_lastPointCloud = {};
+        m_pointCloudCount = 0;
+        m_frameSource.clear();
+        m_lastCaptureTime.clear();
+        m_pointCloudView = false;
+        emit pointCloudCountChanged();
+        emit frameSourceChanged();
+        emit lastCaptureTimeChanged();
+        emit pointCloudViewChanged();
+    }
+
+    void CameraController::finishOperation() {
+        const auto result = m_operationWatcher.result();
+        const auto operation = m_operation;
+        // busy 覆盖后台已完成但主线程尚未接收结果的窗口。
+        if (operation != Operation::Disconnect && m_disconnectRequested) {
+            beginDisconnect(); // 丢弃关闭前的旧帧/连接结果，不重新显示为已连接。
+            return;
+        }
+        if (operation == Operation::Disconnect) {
+            m_connected = false;
+            m_parametersApplied = false;
+            m_deviceName.clear();
+            clearCloud();
+            const QString vendor = m_pendingVendor.isEmpty() ? m_vendor : m_pendingVendor;
+            const bool switching = vendor != m_vendor;
+            bool restored = false;
+            if (result.ok) {
+                loadVendorSection(vendor);
+                restored = buildBackend(vendor);
+            }
+            m_pendingVendor.clear();
+            m_disconnectRequested = false;
+            m_busy = false;
+            m_cameraState = restored ? "IDLE" : "ERROR";
+            if (switching && restored) {
+                QSettings().setValue("camera/vendor", m_vendor);
+                emit vendorChanged();
+                emit ipAddressChanged(); emit exposureTimeChanged(); emit gainChanged();
+            }
+            emit connectedChanged(); emit deviceNameChanged(); emit cameraStateChanged();
+            if (!result.ok) emit cameraError("CAMERA_DISCONNECT_FAILED", result.error);
+            return;
+        }
+        m_busy = false;
+        m_cameraState = m_captureTimer.isActive() ? "CONTINUOUS" : "IDLE";
+        switch (operation) {
+        case Operation::Connect: applyConnectResult(result); break;
+        case Operation::Capture:
+            m_parametersApplied = result.ok;
+            applyCaptureResult(result); break;
+        case Operation::Load: applyLoadResult(result); break;
+        case Operation::Save: applySaveResult(result, m_pendingSavePath); break;
+        case Operation::Disconnect: break;
+        }
+        emit cameraStateChanged();
+    }
+
+    void CameraController::beginDisconnect() {
+        runOperation(Operation::Disconnect, "DISCONNECTING", [this]() {
+            OperationResult r;
+            if (m_backend) { m_backend->disconnect(); m_backend.reset(); }
+            r.ok = true;
+            return r;
+        });
+    }
+
+    // ── 配置加载 ────────────────────────────────
+    void CameraController::loadDeviceConfig()
+    {
+        const QString path = findConfigFile(QStringLiteral("device.yaml"));
+        if (path.isEmpty())
+            return;
+        try
         {
-            RVC::SystemShutdown();
-            m_backend->initialized = false;
+            const YAML::Node root = YAML::LoadFile(path.toStdString());
+            if (!root["camera"])
+                return;
+            const YAML::Node cam = root["camera"];
+            if (cam["vendor"])
+                m_vendor = QString::fromStdString(cam["vendor"].as<std::string>());
+        }
+        catch (const std::exception &e)
+        {
+            qWarning().noquote() << "无法解析 device.yaml:" << e.what();
+            return;
+        }
+        loadVendorSection(m_vendor);
+    }
+
+    /** @brief 读取指定厂商的 camera.<vendor> 配置段并刷新后端配置 */
+    void CameraController::loadVendorSection(const QString &vendor)
+    {
+        m_vendorConfig.clear();
+        m_ipAddress.clear();
+        m_port = 0;
+        m_exposureTime = 0;
+        m_gain = 0.0;
+        const QString path = findConfigFile(QStringLiteral("device.yaml"));
+        if (path.isEmpty())
+            return;
+        try
+        {
+            const YAML::Node root = YAML::LoadFile(path.toStdString());
+            const YAML::Node cam = root["camera"];
+            if (!cam)
+                return;
+            const YAML::Node section = cam[vendor.toStdString()];
+            if (!section)
+                return;
+
+            m_vendorConfig.clear();
+            if (section["ip"])
+                m_ipAddress = QString::fromStdString(section["ip"].as<std::string>());
+            if (section["port"])
+                m_port = section["port"].as<int>();
+            if (section["exposure_us"])
+                m_exposureTime = section["exposure_us"].as<int>();
+            if (section["gain"])
+                m_gain = section["gain"].as<double>();
+
+            if (section["heartbeat_ms"])
+                m_vendorConfig[QStringLiteral("heartbeat_ms")] = section["heartbeat_ms"].as<int>();
+            if (section["log_config"])
+                m_vendorConfig[QStringLiteral("log_config")] = QString::fromStdString(section["log_config"].as<std::string>());
+            if (section["exposure_mode"])
+                m_vendorConfig[QStringLiteral("exposure_mode")] = QString::fromStdString(section["exposure_mode"].as<std::string>());
+            if (section["exposure_us"])
+                m_vendorConfig[QStringLiteral("exposure_us")] = section["exposure_us"].as<int>();
+            if (section["gain"])
+                m_vendorConfig[QStringLiteral("gain")] = section["gain"].as<double>();
+        }
+        catch (const std::exception &e)
+        {
+            qWarning().noquote() << "无法解析 device.yaml 厂商段:" << e.what();
         }
     }
 
-    /** @brief 获取相机状态 */
+    /** @brief 依据厂商标识重建后端，成功返回 true */
+    bool CameraController::buildBackend(const QString &vendor)
+    {
+        m_backend = m_backendFactory(vendor);
+        if (!m_backend) {
+            emit cameraError("CAMERA_BACKEND_UNAVAILABLE", "无法创建相机后端");
+            return false;
+        }
+        m_vendor = m_backend->vendor();
+        m_backend->setConfig(m_vendorConfig);
+        return true;
+    }
+
+    // ── 属性读取 ────────────────────────────────
     QString CameraController::cameraState() const { return m_cameraState; }
-    /** @brief 查询相机是否已连接 */
     bool CameraController::isConnected() const { return m_connected; }
-    /** @brief 获取相机IP地址 */
     QString CameraController::ipAddress() const { return m_ipAddress; }
-    /** @brief 获取曝光时间(us) */
     int CameraController::exposureTime() const { return m_exposureTime; }
-    /** @brief 获取增益值 */
     double CameraController::gain() const { return m_gain; }
-    /** @brief 获取点云点数 */
     int CameraController::pointCloudCount() const { return m_pointCloudCount; }
-    /** @brief 获取上次采集时间 */
     QString CameraController::lastCaptureTime() const { return m_lastCaptureTime; }
-    /** @brief 获取真实相机图像数据URL */
     QString CameraController::frameSource() const { return m_frameSource; }
     bool CameraController::isPointCloudView() const { return m_pointCloudView; }
-    /** @brief 获取相机设备名称 */
     QString CameraController::deviceName() const { return m_deviceName; }
+    QString CameraController::vendor() const { return m_vendor; }
 
-    /** @brief 设置曝光时间 */
+    QStringList CameraController::availableVendors() const { return m_availableVendors; }
+
+    QString CameraController::vendorName(const QString &vendor) const
+    {
+        const QString v = vendor.trimmed().toLower();
+        if (v == QStringLiteral("rvc"))
+            return QStringLiteral("RVC");
+        if (v == QStringLiteral("alson"))
+            return QStringLiteral("ALSON");
+        return vendor;
+    }
+
+    /** @brief 切换相机品牌：断开当前相机、加载对应配置并重建后端 */
+    void CameraController::setVendor(const QString &vendor)
+    {
+        const QString v = vendor.trimmed().toLower();
+        if (v == m_vendor && m_pendingVendor.isEmpty()) return;
+        if (!m_availableVendors.contains(v)) {
+            emit cameraError("CAMERA_VENDOR_UNAVAILABLE", "当前版本未包含该品牌相机后端");
+            return;
+        }
+        m_pendingVendor = v;
+        disconnectCamera(); // 连接/采集结束后串行关闭，再重建；不释放仍在使用的后端。
+    }
+
+    // ── 属性写入 ────────────────────────────────
     void CameraController::setExposureTime(int us)
     {
-        if (m_exposureTime != us)
-        {
-            m_exposureTime = us;
-            emit exposureTimeChanged();
+        if (!requireIdle()) return;
+        if (us <= 0 || (m_vendor == "rvc" && (us < 1000 || us % 1000 != 0))) {
+            emit cameraError("INVALID_EXPOSURE", "曝光必须为正；RVC 仅支持整毫秒，请输入 1000 us 的整数倍");
+            return;
         }
+        if (m_exposureTime == us) return;
+        m_exposureTime = us;
+        m_vendorConfig["exposure_us"] = us;
+        m_parametersApplied = false;
+        emit exposureTimeChanged(); emit cameraStateChanged();
     }
-    /** @brief 设置增益值 */
+
     void CameraController::setGain(double g)
     {
-        if (m_gain != g)
-        {
-            m_gain = g;
-            emit gainChanged();
+        if (!requireIdle()) return;
+        if (!std::isfinite(g) || g < 0.0 || g > std::numeric_limits<float>::max()) {
+            emit cameraError("INVALID_GAIN", "增益必须为非负有限值"); return;
         }
+        if (m_gain == g) return;
+        m_gain = g;
+        m_vendorConfig["gain"] = g;
+        m_parametersApplied = false;
+        emit gainChanged(); emit cameraStateChanged();
     }
-    /** @brief 设置相机IP地址 */
+
     void CameraController::setIpAddress(const QString &ip)
     {
+        if (!requireIdle() || m_connected) return;
         const QString normalized = ip.trimmed();
         if (!normalized.isEmpty() && m_ipAddress != normalized)
         {
@@ -112,346 +347,142 @@ namespace sanding_ui
         }
     }
 
-    /** @brief 连接相机设备 */
+    // ── 连接/断开 ───────────────────────────────
     void CameraController::connectCamera()
     {
-        if (m_connected || m_backend->connectWatcher.isRunning())
-            return;
-
-        m_cameraState = "CONNECTING";
-        emit cameraStateChanged();
-
-        m_backend->connectWatcher.setFuture(
-            QtConcurrent::run(this, &CameraController::connectCameraBlocking));
+        if (!requireIdle() || m_connected || !m_backend) return;
+        const auto config = m_vendorConfig;
+        const auto ip = m_ipAddress;
+        const auto port = m_port;
+        runOperation(Operation::Connect, "CONNECTING", [this, config, ip, port]() {
+            OperationResult r;
+            m_backend->setConfig(config);
+            r.ok = m_backend->init(r.error) && m_backend->connect(ip, port, r.error);
+            if (r.ok) r.deviceName = m_backend->deviceName();
+            else m_backend->disconnect();
+            return r;
+        });
     }
 
-    void CameraController::connectCameraBlocking()
+    void CameraController::applyConnectResult(const ConnectResult &r)
     {
-
-        if (!m_backend->initialized)
+        if (!r.ok)
         {
-            m_backend->initialized = RVC::SystemInit();
-            if (!m_backend->initialized)
-            {
-                m_cameraState = "ERROR";
-                emit cameraStateChanged();
-                emit cameraError("RVC_INIT_FAILED", rvcErrorText("RVC SDK 初始化失败"));
-                return;
-            }
-        }
-
-        RVC::Device devices[16];
-        size_t deviceCount = 0;
-        RVC::SystemListDevices(devices, 16, &deviceCount, RVC::SystemListDeviceType::GigE);
-        if (deviceCount == 0)
-        {
-            m_cameraState = "ERROR";
+            m_cameraState = QStringLiteral("ERROR");
             emit cameraStateChanged();
-            emit cameraError("CAMERA_NOT_FOUND", "RVC SDK 未发现 GigE 相机，请检查网卡地址和相机供电");
+            emit cameraError(QStringLiteral("CAMERA_CONNECT_FAILED"), r.error);
             return;
         }
-
-        int selected = -1;
-        for (size_t i = 0; i < deviceCount; ++i)
-        {
-            RVC::NetworkType networkType;
-            char ip[64] = {};
-            char mask[64] = {};
-            char gateway[64] = {};
-            int status = 0;
-            if (devices[i].GetNetworkConfig(RVC::NetworkDevice_LightMachine,
-                                            &networkType, ip, mask, gateway, &status) == 0 &&
-                QString::fromLatin1(ip) == m_ipAddress)
-            {
-                selected = static_cast<int>(i);
-                break;
-            }
-        }
-        if (selected < 0 && deviceCount == 1)
-            selected = 0;
-        if (selected < 0)
-        {
-            m_cameraState = "ERROR";
-            emit cameraStateChanged();
-            emit cameraError("CAMERA_IP_NOT_FOUND", "未找到 IP 为 " + m_ipAddress + " 的如本相机");
-            return;
-        }
-
-        m_backend->device = devices[selected];
-        RVC::DeviceInfo info{};
-        if (!m_backend->device.GetDeviceInfo(&info))
-        {
-            m_cameraState = "ERROR";
-            emit cameraStateChanged();
-            emit cameraError("DEVICE_INFO_FAILED", "无法读取如本相机设备信息");
-            return;
-        }
-        if (!m_backend->device.IsFirmwareMatch())
-        {
-            m_cameraState = "ERROR";
-            emit cameraStateChanged();
-            emit cameraError("FIRMWARE_MISMATCH", "相机固件与当前 RVC SDK 不匹配，请使用 RVCManager 升级");
-            return;
-        }
-
-        m_deviceName = QString::fromLocal8Bit(info.name) + "  SN:" + QString::fromLatin1(info.sn);
-        emit deviceNameChanged();
-        m_backend->useX2 = info.support_x2;
-        m_backend->imageCameraId = info.support_extra ? RVC::CameraID_Extra
-                                                      : RVC::CameraID_Left;
-        if (m_backend->useX2)
-        {
-            m_backend->x2 = RVC::X2::Create(m_backend->device);
-            m_backend->x2.Open();
-            m_connected = m_backend->x2.IsOpen();
-        }
-        else if (info.support_x1)
-        {
-            m_backend->x1 = RVC::X1::Create(m_backend->device, RVC::CameraID_Left);
-            m_backend->x1.Open();
-            m_connected = m_backend->x1.IsOpen();
-        }
-
-        if (!m_connected)
-        {
-            m_cameraState = "ERROR";
-            emit cameraStateChanged();
-            emit cameraError("CAMERA_OPEN_FAILED", rvcErrorText("相机打开失败，若 RVCManager 正在运行请先关闭"));
-            return;
-        }
-
-        m_cameraState = "IDLE";
+        m_connected = true;
+        m_deviceName = r.deviceName;
+        m_cameraState = QStringLiteral("IDLE");
         emit connectedChanged();
+        emit deviceNameChanged();
         emit cameraStateChanged();
     }
 
-    /** @brief 断开相机设备 */
     void CameraController::disconnectCamera()
     {
-        if (m_backend && m_backend->connectWatcher.isRunning())
+        m_captureTimer.stop();
+        m_disconnectRequested = true;
+        m_parametersApplied = false;
+        if (m_busy) {
+            m_cameraState = "DISCONNECTING";
+            emit cameraStateChanged();
             return;
-        if (m_backend)
-        {
-            m_backend->captureTimer.stop();
-            if (m_backend->useX2 && m_backend->x2.IsValid())
-            {
-                if (m_backend->x2.IsOpen())
-                    m_backend->x2.Close();
-                RVC::X2::Destroy(m_backend->x2);
-            }
-            else if (m_backend->x1.IsValid())
-            {
-                if (m_backend->x1.IsOpen())
-                    m_backend->x1.Close();
-                RVC::X1::Destroy(m_backend->x1);
-            }
         }
-        m_connected = false;
-        m_cameraState = "IDLE";
-        emit connectedChanged();
-        emit cameraStateChanged();
+        beginDisconnect();
     }
 
-    /** @brief 触发单帧点云采集，更新采集时间和点云计数 */
-    /** @brief 触发单帧采集，更新时间戳和点数 */
+    // ── 采集 ───────────────────────────────────
     void CameraController::triggerCapture()
     {
-        if (!m_connected)
-            return;
-        m_cameraState = "CAPTURING";
-        emit cameraStateChanged();
+        if (!m_connected || m_busy || m_disconnectRequested || !m_backend) return;
+        const int exposure = m_exposureTime;
+        const double gain = m_gain;
+        runOperation(Operation::Capture, m_captureTimer.isActive() ? "CONTINUOUS" : "CAPTURING",
+                     [this, exposure, gain]() {
+            OperationResult r;
+            // 参数失败即停止采集，不能把未采用的参数报告为成功。
+            r.ok = m_backend->setExposure(exposure, r.error)
+                && m_backend->setGain(gain, r.error)
+                && m_backend->capture(r.image, r.cloud, r.error);
+            return r;
+        });
+    }
 
-        const bool captured = m_backend->useX2 ? m_backend->x2.Capture()
-                                               : m_backend->x1.Capture();
-        if (!captured)
+    void CameraController::applyCaptureResult(const CaptureResult &r)
+    {
+        if (!r.ok)
         {
-            m_backend->captureTimer.stop();
-            m_cameraState = "ERROR";
+            m_captureTimer.stop();
+            m_cameraState = QStringLiteral("ERROR");
             emit cameraStateChanged();
-            emit cameraError("CAPTURE_FAILED", rvcErrorText("真实图像和点云采集失败"));
+            emit cameraError(QStringLiteral("CAPTURE_FAILED"), r.error);
             return;
         }
 
-        RVC::Image image;
-        RVC::PointMap pointMap;
-        if (m_backend->useX2)
-        {
-            image = m_backend->x2.GetImage(m_backend->imageCameraId);
-            pointMap = m_backend->x2.GetPointMap();
-        }
-        else
-        {
-            image = m_backend->x1.GetImage();
-            pointMap = m_backend->x1.GetPointMap();
-        }
+        m_lastPointCloud = r.cloud;
+        m_pointCloudCount = r.cloud.validCount;
 
-        if (image.IsValid())
+        if (r.image.channels > 0 && !r.image.data.empty())
         {
-            const RVC::Size size = image.GetSize();
-            QImage frame;
-            if (image.GetType() == RVC::ImageType::Mono8)
-            {
-                frame = QImage(image.GetDataConstPtr(), size.width, size.height,
-                               size.width, QImage::Format_Grayscale8)
-                            .copy();
-            }
-            else
-            {
-                frame = QImage(image.GetDataConstPtr(), size.width, size.height,
-                               size.width * 3, QImage::Format_RGB888)
-                            .copy();
-                if (image.GetType() == RVC::ImageType::BGR8)
-                    frame = frame.rgbSwapped();
-            }
-            QByteArray png;
-            QBuffer buffer(&png);
-            buffer.open(QIODevice::WriteOnly);
-            frame.save(&buffer, "PNG");
-            m_frameSource = "data:image/png;base64," + QString::fromLatin1(png.toBase64());
+            setFrameSourceFromImage(r.image);
             if (m_pointCloudView)
             {
                 m_pointCloudView = false;
                 emit pointCloudViewChanged();
             }
-            emit frameSourceChanged();
         }
 
-        int validPoints = 0;
-        if (pointMap.IsValid())
-        {
-            const RVC::Size size = pointMap.GetSize();
-            const double *points = pointMap.GetPointDataConstPtr();
-            const int total = size.width * size.height;
-            for (int i = 0; i < total; ++i)
-            {
-                const double z = points[i * 3 + 2];
-                if (std::isfinite(z) && std::abs(z) > 1e-9)
-                    ++validPoints;
-            }
-            if (m_backend->lastPointMap.IsValid())
-                RVC::PointMap::Destroy(m_backend->lastPointMap);
-            m_backend->lastPointMap = pointMap.Clone();
-        }
-        m_lastCaptureTime = QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss");
-        m_pointCloudCount = validPoints;
-        m_cameraState = m_backend->captureTimer.isActive() ? "CONTINUOUS" : "IDLE";
+        m_lastCaptureTime = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+        m_cameraState = m_captureTimer.isActive() ? QStringLiteral("CONTINUOUS") : QStringLiteral("IDLE");
         emit lastCaptureTimeChanged();
         emit pointCloudCountChanged();
         emit cameraStateChanged();
         emit captureCompleted();
     }
 
-    /** @brief 切换至连续采集模式 */
+    // ── 连续采集 ────────────────────────────────
     void CameraController::startContinuousCapture()
     {
-        if (!m_connected)
-            return;
-        m_backend->captureTimer.start();
+        if (!requireIdle() || !m_connected) return;
+        m_captureTimer.start();
         m_cameraState = "CONTINUOUS";
         emit cameraStateChanged();
     }
-    /** @brief 停止连续采集 */
+
     void CameraController::stopContinuousCapture()
     {
-        m_backend->captureTimer.stop();
-        m_cameraState = "IDLE";
+        m_captureTimer.stop();
+        if (!m_busy) m_cameraState = "IDLE";
+        else if (m_operation == Operation::Capture && !m_disconnectRequested) m_cameraState = "CAPTURING";
         emit cameraStateChanged();
     }
-    /** @brief 从PCD/PLY文件加载点云 */
+
+    // ── 点云加载/保存 ───────────────────────────
     void CameraController::loadPointCloud(const QString &filePath)
     {
-        if (m_backend->connectWatcher.isRunning())
-        {
-            emit cameraError("CAMERA_BUSY", "相机正在连接，请连接完成后再加载点云");
-            return;
-        }
-        if (!m_backend->initialized)
-        {
-            m_backend->initialized = RVC::SystemInit();
-            if (!m_backend->initialized)
-            {
-                emit cameraError("RVC_INIT_FAILED", rvcErrorText("加载点云前初始化 RVC SDK 失败"));
-                return;
-            }
-        }
+        if (!requireIdle() || !m_backend) return;
+        m_captureTimer.stop();
+        const QString localPath = QUrl(filePath).isLocalFile() ? QUrl(filePath).toLocalFile() : filePath;
+        m_pendingLoadName = QFileInfo(localPath).fileName();
+        runOperation(Operation::Load, "LOADING", [this, localPath]() {
+            OperationResult r;
+            r.ok = m_backend->init(r.error) && m_backend->loadPointCloud(localPath, r.cloud, r.error);
+            return r;
+        });
+    }
 
-        QString localPath = QUrl(filePath).isLocalFile() ? QUrl(filePath).toLocalFile() : filePath;
-        localPath = QFileInfo(localPath).absoluteFilePath();
-        if (!QFileInfo::exists(localPath))
+    void CameraController::applyLoadResult(const LoadResult &r)
+    {
+        if (!r.ok)
         {
-            emit cameraError("POINT_CLOUD_NOT_FOUND", "点云文件不存在：" + localPath);
+            emit cameraError(QStringLiteral("POINT_CLOUD_LOAD_FAILED"), r.error);
             return;
         }
-
-        const QString suffix = QFileInfo(localPath).suffix().toLower();
-        if (suffix != "ply")
-        {
-            emit cameraError("POINT_CLOUD_FORMAT", "当前支持加载如本相机导出的 PLY 点云文件");
-            return;
-        }
-
-        QFile file(localPath);
-        if (!file.open(QIODevice::ReadOnly))
-        {
-            emit cameraError("POINT_CLOUD_LOAD_FAILED", "无法读取点云文件：" + localPath);
-            return;
-        }
-        int vertexCount = 0;
-        while (!file.atEnd())
-        {
-            const QByteArray line = file.readLine().trimmed();
-            if (line.startsWith("element vertex "))
-                vertexCount = line.mid(15).toInt();
-            if (line == "end_header")
-                break;
-        }
-        file.close();
-        if (vertexCount <= 0)
-        {
-            emit cameraError("POINT_CLOUD_HEADER", "PLY 文件缺少有效的顶点数量");
-            return;
-        }
-
-        RVC::PointMap pointMap = RVC::PointMap::CreateFromFile(
-            localPath.toLocal8Bit().constData(), RVC::Size(vertexCount, 1),
-            RVC::PointMapUnit::Millimeter);
-        if (!pointMap.IsValid())
-        {
-            emit cameraError("POINT_CLOUD_LOAD_FAILED", "RVC SDK 无法解析该 PLY 点云文件");
-            return;
-        }
-        const double *points = pointMap.GetPointDataConstPtr();
-        double minX = std::numeric_limits<double>::max();
-        double maxX = std::numeric_limits<double>::lowest();
-        double minY = std::numeric_limits<double>::max();
-        double maxY = std::numeric_limits<double>::lowest();
-        double minZ = std::numeric_limits<double>::max();
-        double maxZ = std::numeric_limits<double>::lowest();
-        int valid = 0;
-        for (int i = 0; i < vertexCount; ++i)
-        {
-            const double x = points[i * 3];
-            const double y = points[i * 3 + 1];
-            const double z = points[i * 3 + 2];
-            if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
-                continue;
-            minX = std::min(minX, x);
-            maxX = std::max(maxX, x);
-            minY = std::min(minY, y);
-            maxY = std::max(maxY, y);
-            minZ = std::min(minZ, z);
-            maxZ = std::max(maxZ, z);
-            ++valid;
-        }
-        if (valid == 0)
-        {
-            emit cameraError("POINT_CLOUD_EMPTY", "点云文件中没有有效 XYZ 数据");
-            return;
-        }
-
-        if (m_backend->lastPointMap.IsValid())
-            RVC::PointMap::Destroy(m_backend->lastPointMap);
-        m_backend->lastPointMap = pointMap;
+        m_lastPointCloud = r.cloud;
+        m_pointCloudCount = r.cloud.validCount;
         m_pointCloudYaw = 0.0;
         m_pointCloudPitch = 0.0;
         if (!m_pointCloudView)
@@ -460,16 +491,59 @@ namespace sanding_ui
             emit pointCloudViewChanged();
         }
         renderPointCloudPreview();
-        m_pointCloudCount = valid;
-        m_lastCaptureTime = "文件：" + QFileInfo(localPath).fileName();
+        m_lastCaptureTime = QStringLiteral("文件：") + m_pendingLoadName;
         emit pointCloudCountChanged();
         emit lastCaptureTimeChanged();
         emit captureCompleted();
     }
 
+    void CameraController::savePointCloud(const QString &filePath)
+    {
+        if (!requireIdle() || !m_backend)
+            return;
+
+        QString targetPath = filePath;
+        if (targetPath.isEmpty())
+        {
+            // 可执行文件位于 build/，点云统一保存到 build/data/。
+            QDir dataDir(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("data")));
+            if (!dataDir.exists() && !QDir().mkpath(dataDir.absolutePath()))
+            {
+                emit cameraError(QStringLiteral("DATA_DIR_FAILED"),
+                                 QStringLiteral("无法创建数据目录：%1").arg(dataDir.absolutePath()));
+                return;
+            }
+            const QString fileName = QStringLiteral("pointcloud_") +
+                                     QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss_zzz")) + ".ply";
+            targetPath = dataDir.filePath(fileName);
+        }
+        else
+        {
+            targetPath = QUrl(targetPath).isLocalFile() ? QUrl(targetPath).toLocalFile() : targetPath;
+        }
+
+        m_pendingSavePath = QFileInfo(targetPath).absoluteFilePath();
+        runOperation(Operation::Save, "SAVING", [this, targetPath]() {
+            OperationResult r;
+            r.ok = m_backend->savePointCloud(targetPath, r.error);
+            return r;
+        });
+    }
+
+    void CameraController::applySaveResult(const SaveResult &r, const QString &path)
+    {
+        if (!r.ok)
+        {
+            emit cameraError(QStringLiteral("POINT_CLOUD_SAVE_FAILED"), r.error);
+            return;
+        }
+        emit pointCloudSaved(path);
+    }
+
+    // ── 点云预览 ────────────────────────────────
     void CameraController::rotatePointCloud(double yawDelta, double pitchDelta)
     {
-        if (!m_pointCloudView || !m_backend->lastPointMap.IsValid())
+        if (!m_pointCloudView || m_lastPointCloud.xyz.empty())
             return;
         m_pointCloudYaw += yawDelta;
         m_pointCloudPitch = qBound(-89.0, m_pointCloudPitch + pitchDelta, 89.0);
@@ -478,21 +552,51 @@ namespace sanding_ui
 
     void CameraController::resetPointCloudView()
     {
-        if (!m_pointCloudView || !m_backend->lastPointMap.IsValid())
+        if (!m_pointCloudView || m_lastPointCloud.xyz.empty())
             return;
         m_pointCloudYaw = 0.0;
         m_pointCloudPitch = 0.0;
         renderPointCloudPreview();
     }
 
+    void CameraController::setFrameSourceFromImage(const BackendImage &img)
+    {
+        if (img.width <= 0 || img.height <= 0 || img.data.empty())
+            return;
+        QImage frame;
+        if (img.channels == 1)
+        {
+            frame = QImage(const_cast<uint8_t *>(img.data.data()), img.width, img.height,
+                           img.width, QImage::Format_Grayscale8)
+                        .copy();
+        }
+        else if (img.channels == 3)
+        {
+            frame = QImage(const_cast<uint8_t *>(img.data.data()), img.width, img.height,
+                           img.width * 3, QImage::Format_RGB888)
+                        .copy();
+            if (img.format == QStringLiteral("bgr8"))
+                frame = frame.rgbSwapped();
+        }
+        else
+        {
+            return;
+        }
+        QByteArray png;
+        QBuffer buffer(&png);
+        buffer.open(QIODevice::WriteOnly);
+        frame.save(&buffer, "PNG");
+        m_frameSource = QStringLiteral("data:image/png;base64,") + QString::fromLatin1(png.toBase64());
+        emit frameSourceChanged();
+    }
+
     void CameraController::renderPointCloudPreview()
     {
-        if (!m_backend->lastPointMap.IsValid())
+        const int total = m_lastPointCloud.width * m_lastPointCloud.height;
+        if (total <= 0 || m_lastPointCloud.xyz.empty())
             return;
 
-        const RVC::Size size = m_backend->lastPointMap.GetSize();
-        const int total = size.width * size.height;
-        const double *points = m_backend->lastPointMap.GetPointDataConstPtr();
+        const float *points = m_lastPointCloud.xyz.data();
         const int stride = std::max(1, total / 500000);
         const double yaw = m_pointCloudYaw * M_PI / 180.0;
         const double pitch = m_pointCloudPitch * M_PI / 180.0;
@@ -503,7 +607,7 @@ namespace sanding_ui
         int valid = 0;
         for (int i = 0; i < total; i += stride)
         {
-            const double x = points[i * 3], y = points[i * 3 + 1], z = points[i * 3 + 2];
+            const float x = points[i * 3], y = points[i * 3 + 1], z = points[i * 3 + 2];
             if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
                 continue;
             centerX += x;
@@ -547,7 +651,7 @@ namespace sanding_ui
         }
 
         QImage preview(960, 720, QImage::Format_RGB32);
-        preview.fill(QColor("#10151B"));
+        preview.fill(QColor(QStringLiteral("#10151B")));
         const double rangeX = std::max(maxX - minX, 1e-9);
         const double rangeY = std::max(maxY - minY, 1e-9);
         const double rangeZ = std::max(maxZ - minZ, 1e-9);
@@ -571,46 +675,8 @@ namespace sanding_ui
         QBuffer buffer(&png);
         buffer.open(QIODevice::WriteOnly);
         preview.save(&buffer, "PNG");
-        m_frameSource = "data:image/png;base64," + QString::fromLatin1(png.toBase64());
+        m_frameSource = QStringLiteral("data:image/png;base64,") + QString::fromLatin1(png.toBase64());
         emit frameSourceChanged();
-    }
-    /** @brief 保存点云到文件 */
-    void CameraController::savePointCloud(const QString &filePath)
-    {
-        if (!m_backend->lastPointMap.IsValid())
-        {
-            emit cameraError("NO_POINT_CLOUD", "当前没有可保存的点云，请先触发采集");
-            return;
-        }
-
-        QString targetPath = filePath;
-        if (targetPath.isEmpty())
-        {
-            // 可执行文件位于 build/，点云统一保存到 build/data/，
-            // 不再受从 Qt Creator、终端或 launch 启动时工作目录不同的影响。
-            QDir dataDir(QDir(QCoreApplication::applicationDirPath()).filePath("data"));
-            if (!dataDir.exists() && !QDir().mkpath(dataDir.absolutePath()))
-            {
-                emit cameraError("DATA_DIR_FAILED", "无法创建数据目录：" + dataDir.absolutePath());
-                return;
-            }
-            const QString fileName = "pointcloud_" +
-                                     QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss_zzz") + ".ply";
-            targetPath = dataDir.filePath(fileName);
-        }
-        else
-        {
-            targetPath = QUrl(targetPath).isLocalFile() ? QUrl(targetPath).toLocalFile() : targetPath;
-        }
-
-        if (!m_backend->lastPointMap.Save(targetPath.toLocal8Bit().constData(),
-                                          RVC::PointMapUnit::Millimeter, true))
-        {
-            emit cameraError("POINT_CLOUD_SAVE_FAILED",
-                             "保存点云失败：" + targetPath + "；" + rvcErrorText(""));
-            return;
-        }
-        emit pointCloudSaved(QFileInfo(targetPath).absoluteFilePath());
     }
 
 } // namespace sanding_ui

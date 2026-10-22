@@ -1,13 +1,13 @@
 # 机械臂免示教打磨软件操作界面 (sanding_ui)
 
-基于 Qt 5.12 + QML 的机械臂免示教打磨软件操作界面，实现设备监控、工件扫描、区域规划、轨迹仿真、打磨执行等完整业务流程。
+基于 Qt 5.15.15 + QML 的机械臂免示教打磨软件操作界面，实现设备监控、工件扫描、区域规划、轨迹仿真、打磨执行等完整业务流程。
 
 ## 技术栈
 
 | 项目 | 版本/工具 |
 |------|-----------|
-| Qt | 5.12.8 |
-| QML | QtQuick 2.12 / Controls 2.5 / Layouts 1.12 |
+| Qt | 5.15.15 |
+| QML | QtQuick 2.15 / Controls 2.15 / Layouts 1.15 |
 | 语言 | C++17 |
 | 构建 | CMake 3.16+ |
 | 编译器 | GCC 9.4.0 |
@@ -22,27 +22,39 @@ Robotic_arm_Pro/
 │   ├── config/                     # YAML 配置文件
 │   ├── data/                       # 点云等运行数据
 │   └── sanding_ui                 # 编译生成的可执行文件
-├── include/sanding_ui/             # C++ 头文件 (12个)
+├── include/sanding_ui/             # C++ 头文件
 │   ├── machine_controller.h        # 机械臂状态和 KUKA 通信
-│   ├── camera_controller.h         # 相机连接和点云采集
+│   ├── camera_backend.h            # 相机后端接口（ICameraBackend）
+│   ├── camera_backend_rvc.h        # RVC 相机后端
+│   ├── camera_backend_alson.h      # ALSON 相机后端（SDK 可选）
+│   ├── camera_controller.h         # 相机连接和点云采集（多厂商）
 │   ├── perception_controller.h     # 点云处理和区域结果
 │   ├── planning_controller.h       # 工艺路径和运动规划
 │   ├── force_controller.h          # 力数据和力控状态
+│   ├── workflow_controller.h       # 七步流程协调、回退与保存
+│   ├── calibration_controller.h    # 手眼/TCP 标定样本、计算与应用
 │   ├── execution_controller.h      # 作业状态机和任务执行
 │   ├── safety_controller.h         # 安全门、急停、报警和互锁
+│   ├── rsi_trajectory_controller.h # RSI 连续轨迹协调（离线，默认关闭）
+│   ├── joint_trajectory.h          # 六轴关节轨迹解析/校验/采样
+│   ├── rsi_protocol.h              # RSI 周期报文编解码与设备档案
+│   ├── rsi_session.h               # RSI UDP 会话状态机
+│   ├── rsi_simulator.h             # loopback 模拟 KRC
+│   ├── rsi_runtime_client.h        # 运行进程 IPC 客户端
+│   ├── rsi_config_loader.h         # device.yaml RSI 配置读取
 │   ├── recipe_manager.h            # 工艺配方管理
 │   ├── task_manager.h              # 任务创建、保存和恢复
 │   ├── logger.h                    # 系统日志和操作日志
 │   ├── theme_provider.h            # 视觉主题配色单例
 │   └── ui_metrics_provider.h       # 响应式缩放计算单例
 ├── sanding_ui/                     # UI 源码目录
-│   ├── src/                        # C++ 源文件 (11个)
+│   ├── src/                        # C++ 源文件 (13个)
 │   │   ├── main.cpp                # 入口，注册控制器和单例
 │   │   └── *_controller.cpp        # 各控制器实现
 │   ├── qml.qrc                     # Qt 资源文件
 │   └── qml/                        # QML 界面文件
 │   ├── App.qml                     # 主窗口，响应式布局
-│   ├── components/                 # 可复用组件 (10个)
+│   ├── components/                 # 可复用组件 (16个)
 │   │   ├── TopStatusBar.qml        # 顶部状态栏
 │   │   ├── SideNavigation.qml      # 左侧导航栏
 │   │   ├── AlarmBar.qml            # 底部报警栏
@@ -62,11 +74,12 @@ Robotic_arm_Pro/
 │   │   ├── ExecutionPage.qml       # 打磨执行
 │   │   ├── RecordPage.qml          # 记录维护
 │   │   └── SettingsPage.qml        # 系统设置
-│   └── dialogs/                    # 对话框 (4个)
+│   └── dialogs/                    # 对话框 (5个)
 │       ├── AlarmDialog.qml         # 报警详情
 │       ├── RecipeDialog.qml        # 工艺配方
 │       ├── TaskDialog.qml          # 新建任务
-│       └── NumericKeyboard.qml     # 数字键盘
+│       ├── NumericKeyboard.qml     # 数字键盘
+│       └── CalibrationDialog.qml   # 手眼/TCP 标定步骤与结果
 ├── launch/                         # ROS 启动文件
 │   └── sanding_ui.launch
 ├── resources/                      # 静态资源目录
@@ -77,6 +90,19 @@ Robotic_arm_Pro/
 └── README.md
 ```
 
+## 相关文档
+
+- `proposal.md`：项目提案（背景、目标、范围、里程碑、验收）
+- `design.md`：系统设计（三层架构、数据流、线程、配置、安全）
+- `tasks.md`：任务清单（已完成/待办/技术债）
+- `AGENTS.md`：开发规范、架构边界、安全要求、关键实现要点
+- `sanding_ui/代码说明.md`：代码级模块与实现说明
+- `机械臂免示教打磨软件操作界面设计说明书_V1.0.md`：UI 设计说明书
+- `openspec/config.yaml`、`openspec/changes/`：新需求的提案、设计、行为规格与任务拆解
+- `openspec/changes/add-kuka-rsi-trajectory-control/`：KR C5 / KSS 9.2.2 RSI 连续轨迹方案（离线核心已实现，真实运动默认关闭，现场适配待确认）
+- [设备标定与机械臂双协议控制开发说明](设备标定与机械臂双协议控制开发说明.md)：相机/机械臂标定分区、RSI/EKI 通信与按钮控制目标方案（2026-10-09）。对应 [OpenSpec change](openspec/changes/separate-calibration-and-add-dual-protocol-robot-control/proposal.md)：阶段3（四标签分区与 TCP/手眼独立标定会话）已软件实施并通过离线回归，其余任务（EKI 协议、安全许可、按钮接线与现场验证）仍待办，不代表当前已支持真实按钮控制。
+
+
 ## 界面布局
 
 ```
@@ -84,8 +110,8 @@ Robotic_arm_Pro/
 │ 顶部状态栏：任务、设备、用户、时间                            │
 ├───────────────┬───────────────────────────────┬───────────────┤
 │               │                               │               │
-│ 左侧导航栏    │ 中央业务工作区                │ 右侧参数区    │
-│ (8个页面)     │ 点云/轨迹/机器人/曲线         │ 参数与操作    │
+│ 左侧导航栏    │ 中央业务工作区                │ 右侧流程区    │
+│ (8个页面)     │ 点云/轨迹/机器人/曲线         │ 步骤与回退    │
 │               │                               │               │
 ├───────────────┴───────────────────────────────┴───────────────┤
 │ 底部报警栏：报警代码、处理建议、系统状态                      │
@@ -120,17 +146,21 @@ Robotic_arm_Pro/
 ## 编译和运行
 
 ```bash
-cd build
-cmake -S .. -B . \
-      -DQt5_DIR=/usr/lib/x86_64-linux-gnu/cmake/Qt5 \
-      -DCMAKE_BUILD_TYPE=Release
-cmake --build . -j$(nproc)
-./sanding_ui
+# 本机已安装的 Qt 5.15.15；其他环境请改为对应安装目录。
+cmake -S . -B build/qt515 \
+  -DQt5_DIR=/home/wcq/anaconda3/envs/qt515/lib/cmake/Qt5 \
+  -DCMAKE_PREFIX_PATH=/home/wcq/anaconda3/envs/qt515 \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+cmake --build build/qt515 -j4
+./build/qt515/sanding_ui
+ctest --test-dir build/qt515 --output-on-failure
 ```
 
 ## 前置依赖
 
 ```bash
+# 以下是系统库参考；Ubuntu 20.04 自带的 Qt 5.12 不能用于本项目构建。
+# Qt 5.15.15 需包含 Core/Gui/Qml/Quick/Concurrent/3DCore/3DRender/Test 和相应 QML 模块。
 sudo apt-get install qtbase5-dev qtdeclarative5-dev
 sudo apt-get install qml-module-qtquick-controls2 \
                      qml-module-qtquick-layouts \
@@ -145,11 +175,14 @@ sudo apt-get install qml-module-qtquick-controls2 \
 | 类名 | 职责 | QML 访问名 |
 |------|------|-----------|
 | `MachineController` | 机械臂状态 / KUKA 通信 | `MachineController` |
-| `CameraController` | 相机连接 / 点云采集 | `CameraController` |
+| `CameraController` | 相机连接 / 点云采集（RVC/ALSON 后端） | `CameraController` |
 | `PerceptionController` | 点云处理 / 区域结果 | `PerceptionController` |
 | `PlanningController` | 工艺路径 / 运动规划 | `PlanningController` |
 | `ForceController` | 力数据 / 力控状态 | `ForceController` |
 | `ExecutionController` | 作业状态机 / 任务执行 | `ExecutionController` |
+| `WorkflowController` | 七步流程协调 / 回退 / 演示结果保存 | `WorkflowController` |
+| `CalibrationController` | 手眼标定（AX=XB）/ TCP 标定（四点法） | `CalibrationController` |
+| `RsiTrajectoryController` | RSI 连续轨迹协调 / 运行进程 IPC / 真实许可（默认关闭） | `RsiTrajectoryController` |
 | `SafetyController` | 安全门 / 急停 / 报警 | `SafetyController` |
 | `RecipeManager` | 工艺配方管理 | `RecipeManager` |
 | `TaskManager` | 任务创建 / 保存 / 恢复 | `TaskManager` |
@@ -167,12 +200,113 @@ sudo apt-get install qml-module-qtquick-controls2 \
 
 ## 代码统计
 
-- C++ 头文件: 12 个
-- C++ 源文件: 11 个
-- QML 文件: 22 个
-- 配置文件: 3 个
-- **总代码行数: ~2600**
+- C++ 头文件: 23 个
+- C++ 源文件: 21 个（含独立 `sanding_rsi_runtime` 运行进程）
+- QML 文件: 29 个
+- 配置文件: 3 个（`ui.yaml` / `device.yaml` / `alarm.yaml`）
+- 测试: `tests/tst_workflow.cpp`（流程、标定与界面集成）、`tests/tst_rsi.cpp`（RSI 离线核心与 loopback）
 
 ## 版本
 
 V1.0 — 2026-08-04 — 初始版本，完整界面框架和 C++ 控制层骨架
+
+## 七步操作流程（V1.2）
+
+右侧始终显示步骤 1–7：首页不再重复显示横向步骤条，原全局参数及实时监控已移除。
+点击已完成或当前步骤可定位对应页面，浏览页面不会改变完成状态。
+
+1. 设备检查：读取安全状态及相机/点云准备情况。成功加载 PLY 也可进入离线演示；不会伪造设备连接。
+2. 工件扫描：采集或加载有效点云后自动完成。连续预览停止后再继续后续步骤。
+3. 区域确认：在区域规划页点击“确认区域”，读取现有感知控制器结果。
+4. 轨迹生成：生成成功后更新状态，进入仿真页。
+5. 仿真预检：查看轨迹统计并确认“演示预览”；当前没有真实碰撞检测。
+6. 打磨执行：确认后开始界面演示，支持暂停/继续、停止及手动结束演示。停止和退刀不表示完成。
+7. 保存结果：在记录维护页保存 JSON；仅文件实际写入成功才完成，文件明确记录 `mode=demo`、`hardwareValidated=false`。
+
+“刷新状态”重新检查现有状态，不重新采集，不恢复已撤销的确认。
+“回退一步”撤销目标步及后续结果；“重新开始”二次确认后重置本轮流程，保留已保存文件。
+采集/处理/执行中（含暂停）禁用回退和重新开始。新点云、工艺参数改变或任务切换会使相关后续结果失效。
+
+参数入口：**设备标定 → 参数面板**。沿用只读展示，五项参数绑定当前控制器值；本次不修改速度或力值限制。
+目前仅点云采集/加载是真实数据路径，区域处理、规划、预检和执行为演示，不能作为真实打磨验收结果。
+
+## RSI 连续轨迹（离线核心）
+
+`add-kuka-rsi-trajectory-control` 的离线部分已实现，真实运动默认关闭：
+
+- 新增独立进程 `sanding_rsi_runtime`（`--server <name> --config device.yaml [--simulator]`），
+  通过有限容量本地 IPC 接收 HMI 命令，在自己的线程用 UDP `RsiSession` 按有效周期采样执行。
+- `JointTrajectory` 定义版本化六轴关节时间轨迹（模型/关节顺序/单位/工具与坐标版本/SHA-256），
+  提供防越界解析、全段与插补段的位置/速度/加速度/jerk 校验及分段五次/三次/线性采样。
+- `RsiProtocol` 做有限长度、有限深度、字段有限性与 IPOC 校验；重复/回退/超时/来源异常
+  使会话失效并撤销许可；重复周期不推进、不补发、不追赶。
+- `SafetyController` 新增与演示输入完全隔离的真实运动许可（来源/期限/会话绑定），
+  演示状态不能构造真实许可；默认无真实输入，因此真实轨迹启动始终被拒绝。
+- `device.yaml` 的 `rsi.enabled` 默认 `false`，仓库示例不含现场地址与真实限值；缺少运动限制时真实执行关闭。
+- 运行进程 `--simulator` 使用 loopback 模拟 KRC，可离线验证周期请求/回复与停止确认。
+
+离线回归
+
+```bash
+ctest --test-dir build/qt515-rsi --output-on-failure -R rsi
+```
+
+覆盖协议畸形/超大/重复 IPOC、轨迹非法值/越限/起点不匹配、会话超时、loopback 周期与停止确认。
+离线测试不替代真实 KUKA、RSI 选件、现场安全回路与本文件第 6 节所述授权。
+
+## Qt Creator 与运行库
+
+项目使用 `Qt 5.15.15 - Robotic arm` Kit，qmake 为 `/home/wcq/anaconda3/envs/qt515/bin/qmake`。
+Release 推荐构建目录为 `build/qt515`，Debug 为 `build/qt515-debug`。旧 `build` 目录重新运行 CMake 时会自动刷新 Qt 组件路径。
+CMake 精确检查 Qt 5.15.15 及组件版本。使用 Conda Qt 时，从同一安装目录链接 C++ 运行库，
+并使用传递 RPATH 避免系统 FreeType 与 Conda HarfBuzz 混用。Qt3D 窗口要求 OpenGL 3.2 Core（默认 basic 渲染循环，避免 Scene3D 页面切换冻结）。
+独立构建目录会复制既有 `build/resources`，保留标定 STEP 模型。
+
+若 Qt Creator 报“只找到 Qt 5.12.8”，先在“构建”菜单点击“运行 CMake”，再重新构建。
+CMake 会补充当前用户 `anaconda3/envs/qt515`、`miniconda3/envs/qt515` 的查找路径，
+并清除旧 Qt 组件路径缓存，统一 qmake；不会删除 `build/config`、数据或模型。
+其他安装位置可在 CMake 配置中设置 `SANDING_QT_ROOT:PATH=<Qt 5.15.15 安装根目录>`，
+也可通过同名环境变量指定。仍严格要求 Qt 5.15.15，不降级接受系统 Qt 5.12。
+
+## 变更记录
+
+| 日期 | 版本 | 内容 |
+|------|------|------|
+| 2026-09-09 | V1.2 | 七步流程右置、事件驱动状态、刷新/回退/重置及演示结果保存；参数移入设备标定；升级 Qt 5.15.15，增加流程和布局验证 |
+| 2026-09-09 | V1.2.1 | 修复 Qt Creator 旧 Kit/旧构建目录只查找系统 Qt 的错误；自动刷新组件缓存并补充 Qt 5.15.15 查找入口 |
+| 2026-09-10 | V1.4 | 新增 CalibrationController 与 CalibrationDialog：TCP 四点法（接触点/工具负载 $LOAD）、手眼 Tsai-Lenz AX=XB（眼在手上/眼在手外）、MachineController 法兰位姿与 $TOOL 接口，手眼采集 10–15 组 |
+| 2026-09-10 | V1.4.1 | 修复标定对话框首次打开内容塌缩/步骤溢出；新增对话框布局回归检查 |
+| 2026-09-10 | V1.4.2 | 标定支持手动输入完整 6 自由度位姿并添加样本，样本集合显示完整 6 自由度；法兰/标定板输入框对齐 |
+| 2026-09-10 | V1.4.3 | 修复 TCP 标定输入面板高度不足导致输入框被裁切；布局回归检查覆盖 TCP/手眼模式 |
+| 2026-09-10 | V1.4.4 | 修复标定输入框数值被垂直裁切（去除默认内边距并垂直居中） |
+| 2026-09-10 | V1.5 | 设备标定页新增相机品牌运行时切换（仅列已编译后端，QSettings 持久化），适配不同品牌 3D 结构光相机 |
+
+| 2026-09-28 | V1.6 | 修复 TCP 位姿约束与残差、标定来源/结果失效、相机串行生命周期、演示执行联锁及 RVC 曝光增益传递；增加离线回归，真实硬件仍待验收 |
+| 2026-09-29 | 文档 | 新功能按 OpenSpec 管理提案、设计、可观察规格与实施任务；RSI change 仍待确认 |
+| 2026-09-29 | V1.7 | 实现 KUKA RSI 连续轨迹离线核心：关节轨迹解析/校验/采样、受限 XML 协议、UDP 周期会话、独立 `sanding_rsi_runtime` 进程与 loopback 模拟、与演示隔离的真实运动许可；真实运动默认关闭，现场适配待确认 |
+
+| 2026-10-09 | 文档 V0.1 | 新增设备标定分区与 RSI/EKI 按钮控制开发说明及 OpenSpec proposal/design/tasks、六份行为规格；仅文档，未实施或开展设备验证 |
+| 2026-10-09 | V1.8 | 设备标定页拆为相机/机械臂标定/机械臂控制/参数四标签；CalibrationController 改为 TCP/手眼独立会话并支持设备变更失效；新增 `RobotConnectionCard` 并登记 qml.qrc；离线构建与 CTest 回归通过，真实运动/EKI/现场验证仍待办 |
+
+## V1.6 修复验证与运行
+
+当前为演示执行：安全状态由明确的模拟输入初始化，真实运动始终禁止。
+TCP 使用完整位姿求解及尖端位置 RMS；手动/反馈/合成来源分开，标定结果始终未经硬件验收。
+采样变更撤销旧结果；相机 SDK 操作串行，切换/断开异步完成并清除旧点云。
+RVC 曝光要求整毫秒（界面输入 us），曝光/增益经范围检查后用于下一次 2D/3D 单曝光采集。
+扫描页区分“参数待采集验证”和“参数已用于采集”；后者不代表测量精度验收。
+
+本工作区原 `build/qt515` 缓存指向旧项目；使用新的独立目录，不删除旧配置与数据：
+
+```bash
+cmake -S . -B build/qt515-priority-fixes \
+  -DSANDING_QT_ROOT=/home/wcq/anaconda3/envs/qt515 \
+  -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake --build build/qt515-priority-fixes -j4
+ctest --test-dir build/qt515-priority-fixes --output-on-failure
+./build/qt515-priority-fixes/sanding_ui
+```
+
+回归覆盖退化/不一致 TCP、已知 TCP 恢复、样本来源与变更失效、演示联锁与急停保持、
+可控相机后端的在途切换/串行化/参数失败，以及 1024/1280/1920 布局。
+离线测试不替代真实相机、KUKA、PLC、力控或运动安全验收；ALSON SDK 缺失时不构建其后端。

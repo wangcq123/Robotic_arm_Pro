@@ -1,4 +1,4 @@
-import QtQuick 2.12
+import QtQuick 2.15
 
 // 径向渐变光晕 —— 用于背景氛围光效与元素发光
 // 纯 Canvas 实现，零外部依赖，性能开销小

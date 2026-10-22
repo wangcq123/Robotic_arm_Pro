@@ -11,11 +11,13 @@
         <file>qml/components/ProcessStepBar.qml</file>
         <file>qml/components/ForceChart.qml</file>
         <file>qml/components/ConfirmDialog.qml</file>
+        <file>qml/components/FilePickerDialog.qml</file>
         <file>qml/components/TechGlow.qml</file>
         <file>qml/components/TechCard.qml</file>
         <file>qml/components/PageHeader.qml</file>
         <file>qml/components/TechButton.qml</file>
         <file>qml/components/Robot3DView.qml</file>
+        <file>qml/components/RobotConnectionCard.qml</file>
         <file>qml/pages/DashboardPage.qml</file>
         <file>qml/pages/CalibrationPage.qml</file>
         <file>qml/pages/ScanPage.qml</file>
@@ -28,6 +30,7 @@
         <file>qml/dialogs/RecipeDialog.qml</file>
         <file>qml/dialogs/TaskDialog.qml</file>
         <file>qml/dialogs/NumericKeyboard.qml</file>
+        <file>qml/dialogs/CalibrationDialog.qml</file>
         <file>images/robot_arm_holo.png</file>
         <file>images/robot_arm_logo.png</file>
         <file>images/company_logo.png</file>

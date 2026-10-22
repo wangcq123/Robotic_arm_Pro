@@ -1,5 +1,5 @@
-import QtQuick 2.12
-import QtQuick.Layouts 1.12
+import QtQuick 2.15
+import QtQuick.Layouts 1.15
 
 // 页面标题：发光指示块 + 发光标题 + 英文副标 + 渐变分隔线
 ColumnLayout {
@@ -34,7 +34,7 @@ ColumnLayout {
         Text {
             text: pageHeader.title
             color: Theme.textPrimary
-            font.pixelSize: UiMetrics.scaled(Theme.fontSizePageTitle)
+            font.pixelSize: ((Theme.fontSizePageTitle) * UiMetrics.uiScale)
             font.bold: true
             style: Text.Sunken
             styleColor: "#4D00C8FF"
@@ -45,7 +45,7 @@ ColumnLayout {
             visible: pageHeader.subtitle !== ""
             text: pageHeader.subtitle
             color: Theme.textDisabled
-            font.pixelSize: UiMetrics.scaled(12)
+            font.pixelSize: ((12) * UiMetrics.uiScale)
             font.letterSpacing: 2
             Layout.alignment: Qt.AlignBottom
         }

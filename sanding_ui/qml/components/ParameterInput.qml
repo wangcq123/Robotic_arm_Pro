@@ -1,6 +1,6 @@
-import QtQuick 2.12
-import QtQuick.Controls 2.5
-import QtQuick.Layouts 1.12
+import QtQuick 2.15
+import QtQuick.Controls 2.15
+import QtQuick.Layouts 1.15
 
 RowLayout {
     spacing: 8 * UiMetrics.uiScale
@@ -19,7 +19,7 @@ RowLayout {
     Text {
         text: paramLabel
         color: Theme.textSecondary
-        font.pixelSize: UiMetrics.scaled(Theme.fontSizeSmall)
+        font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
         Layout.preferredWidth: 80 * UiMetrics.uiScale
         Layout.alignment: Qt.AlignVCenter
     }
@@ -28,7 +28,7 @@ RowLayout {
         id: inputField
         text: paramValue
         color: Theme.textPrimary
-        font.pixelSize: UiMetrics.scaled(Theme.fontSizeNormal)
+        font.pixelSize: ((Theme.fontSizeNormal) * UiMetrics.uiScale)
         readOnly: !editable
         Layout.fillWidth: true
         Layout.alignment: Qt.AlignVCenter
@@ -36,7 +36,7 @@ RowLayout {
         background: Rectangle {
             id: inputBg
             color: Theme.bgPanel2
-            radius: UiMetrics.scaled(Theme.radiusSmall)
+            radius: ((Theme.radiusSmall) * UiMetrics.uiScale)
             border.color: inputField.activeFocus ? Theme.accent : Theme.divider
 
             // 聚焦发光外框
@@ -58,7 +58,7 @@ RowLayout {
     Text {
         text: paramUnit
         color: Theme.textSecondary
-        font.pixelSize: UiMetrics.scaled(Theme.fontSizeSmall)
+        font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
         Layout.preferredWidth: 40 * UiMetrics.uiScale
         Layout.alignment: Qt.AlignVCenter
     }

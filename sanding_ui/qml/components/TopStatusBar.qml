@@ -1,6 +1,6 @@
-import QtQuick 2.12
-import QtQuick.Controls 2.5
-import QtQuick.Layouts 1.12
+import QtQuick 2.15
+import QtQuick.Controls 2.15
+import QtQuick.Layouts 1.15
 
 Rectangle {
     id: topBar
@@ -78,7 +78,7 @@ Rectangle {
                 anchors.right: systemTitle.left; anchors.rightMargin: 18 * UiMetrics.uiScale
                 anchors.verticalCenter: parent.verticalCenter
                 text: "任务：" + (TaskManager.taskId || "--") + "      工件：" + (TaskManager.workpieceModel || "--")
-                color: Theme.textSecondary; font.pixelSize: UiMetrics.scaled(13)
+                color: Theme.textSecondary; font.pixelSize: ((13) * UiMetrics.uiScale)
                 elide: Text.ElideRight
             }
 
@@ -92,7 +92,7 @@ Rectangle {
                     Layout.alignment: Qt.AlignHCenter
                     text: "机械臂免示教打磨系统"
                     color: "#F2FAFF"; font.bold: true; font.letterSpacing: 6
-                    font.pixelSize: UiMetrics.scaled(26)
+                    font.pixelSize: ((26) * UiMetrics.uiScale)
                     style: Text.Sunken
                     styleColor: "#6600C8FF"
                 }
@@ -100,7 +100,7 @@ Rectangle {
                     Layout.alignment: Qt.AlignHCenter
                     text: "ROBOT ARM GRINDING SYSTEM"
                     color: "#8FC3E6"; font.letterSpacing: 4
-                    font.pixelSize: UiMetrics.scaled(10)
+                    font.pixelSize: ((10) * UiMetrics.uiScale)
                 }
             }
 
@@ -110,7 +110,7 @@ Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
                 text: "操作员  " + (TaskManager.operatorName || "Admin")
                       + "    ◷  " + Qt.formatDateTime(topBar.currentTime, "yyyy-MM-dd  HH:mm:ss")
-                color: Theme.textSecondary; font.pixelSize: UiMetrics.scaled(13)
+                color: Theme.textSecondary; font.pixelSize: ((13) * UiMetrics.uiScale)
             }
         }
 
