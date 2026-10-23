@@ -126,7 +126,7 @@ Robotic_arm_Pro/
 - **统一缩放**：`UiMetrics.uiScale` 控制全局字体、图标、间距缩放
 - **深色工业风格**：深色背景 + 高对比度文字 + 绿/黄/红状态色
 - **8 页面导航**：首页总览 → 设备标定 → 工件扫描 → 区域规划 → 轨迹仿真 → 打磨执行 → 记录维护 → 系统设置
-- **安全联锁**：安全门、急停、力值超限等报警分级（信息/提示/警告/严重/紧急）
+- **安全联锁**：安全门、急停、示教、通信、力值超限参与门禁；报警从 `alarm.yaml` 分级加载，确认只标记已读，条件恢复后显式复位；底部报警栏显示具体阻断原因
 - **权限分级**：操作员 / 工艺工程师 / 系统管理员三级权限
 
 ## 配色方案
@@ -186,7 +186,7 @@ sudo apt-get install qml-module-qtquick-controls2 \
 | `WorkflowController` | 七步流程协调 / 回退 / 演示结果保存 | `WorkflowController` |
 | `CalibrationController` | 手眼标定（AX=XB）/ TCP 标定（四点法） | `CalibrationController` |
 | `RsiTrajectoryController` | RSI 连续轨迹协调 / 运行进程 IPC / 真实许可（默认关闭） | `RsiTrajectoryController` |
-| `SafetyController` | 安全门 / 急停 / 报警 | `SafetyController` |
+| `SafetyController` | 安全门 / 急停 / 示教 / 通信 / 力值联锁与分级报警 | `SafetyController` |
 | `RecipeManager` | 工艺配方管理 | `RecipeManager` |
 | `TaskManager` | 任务创建 / 保存 / 恢复 | `TaskManager` |
 | `Logger` | 系统日志 / 操作日志 | `Logger` |
@@ -201,7 +201,7 @@ sudo apt-get install qml-module-qtquick-controls2 \
 |------|------|
 | `device.yaml` | `robot`、`camera`、`force_sensor`、`spindle`、`sanding`、`calibration`、`rsi` |
 | `ui.yaml` | 设计基准、缩放范围、主题、字体、点云点大小、轨迹线宽、曲线刷新频率 |
-| `alarm.yaml` | 报警定义与等级（加载接线见安全联锁变更） |
+| `alarm.yaml` | 报警代码、等级、标题、处理建议（启动时加载） |
 
 加载优先级固定为：
 
@@ -313,6 +313,7 @@ CMake 会补充当前用户 `anaconda3/envs/qt515`、`miniconda3/envs/qt515` 的
 | 2026-10-09 | 文档 V0.1 | 新增设备标定分区与 RSI/EKI 按钮控制开发说明及 OpenSpec proposal/design/tasks、六份行为规格；仅文档，未实施或开展设备验证 |
 | 2026-10-09 | V1.8 | 设备标定页拆为相机/机械臂标定/机械臂控制/参数四标签；CalibrationController 改为 TCP/手眼独立会话并支持设备变更失效；新增 `RobotConnectionCard` 并登记 qml.qrc；离线构建与 CTest 回归通过，真实运动/EKI/现场验证仍待办 |
 | 2026-10-23 | V1.9 | 新增统一 `ConfigLoader`/`ConfigDocument`：env > QSettings > YAML > 默认，机器人/力传感器/主轴/工艺/UI 参数接线，数值与路径白名单校验；执行页主轴转速改读配置；新增配置回归测试 |
+| 2026-10-23 | V1.10 | 接通安全联锁：门/急停/示教/通信/力值独立输入与信号，`alarm.yaml` 分级加载，未知报警 SEVERE 兜底，确认只读与显式复位；工作流门禁显示具体阻断原因；真实输入过期撤销许可；执行层急停经安全通道锁存；新增安全回归测试 |
 
 ## V1.6 修复验证与运行
 

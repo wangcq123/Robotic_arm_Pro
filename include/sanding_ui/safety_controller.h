@@ -3,25 +3,27 @@
 
 /**
  * @file safety_controller.h
- * @brief 安全控制器 — 安全门/急停监控、报警管理
+ * @brief 安全控制器 — 安全门/急停/示教/通信/力值联锁与分级报警。
+ *
+ * 安全状态由显式接口设置，安全控制器不假设具体硬件来源。
+ * 演示通道供离线流程使用；真实通道单独维护并带有时效性检查。
+ * 报警定义从 alarm.yaml 加载；未知报警按 SEVERE 处理。
  */
+#include <QHash>
 #include <QObject>
 #include <QString>
 #include <QStringList>
 #include <QTimer>
-
+#include <QVariantList>
+#include <QVector>
 
 namespace sanding_ui {
 
 /**
  * @brief 安全控制器类
  *
- * 监控系统安全状态和报警管理，包括：
- * - 安全门状态检测
- * - 急停回路状态检测
- * - 示教模式检测
- * - 报警分级（信息/提示/警告/严重/紧急）
- * - 报警确认和复位
+ * 维护安全门、急停、示教模式、机械臂通信与力值状态，管理分级报警，
+ * 并作为工作流与执行层唯一的安全门禁来源。
  */
 class SafetyController : public QObject
 {
@@ -33,7 +35,12 @@ class SafetyController : public QObject
     Q_PROPERTY(bool    estopReleased    READ isEstopReleased   NOTIFY estopReleasedChanged)
     Q_PROPERTY(bool    teachModeActive  READ isTeachModeActive NOTIFY teachModeActiveChanged)
     Q_PROPERTY(QString safetyLevel      READ safetyLevel       NOTIFY safetyLevelChanged)
+    Q_PROPERTY(QString safetyLevelLabel READ safetyLevelLabel  NOTIFY safetyLevelChanged)
+    Q_PROPERTY(QString safetyBlockReason READ safetyBlockReason NOTIFY interlockChanged)
     Q_PROPERTY(QStringList activeAlarms READ activeAlarms      NOTIFY activeAlarmsChanged)
+    Q_PROPERTY(QVariantList activeAlarmDetails READ activeAlarmDetails NOTIFY activeAlarmsChanged)
+    Q_PROPERTY(bool alarmConfigLoaded READ alarmConfigLoaded NOTIFY alarmConfigChanged)
+    Q_PROPERTY(QString alarmConfigError READ alarmConfigError NOTIFY alarmConfigChanged)
     Q_PROPERTY(bool realMotionAllowed READ realMotionAllowed NOTIFY realPermitChanged)
     Q_PROPERTY(bool hasFreshRealInputs READ hasFreshRealInputs NOTIFY realInputsChanged)
     Q_PROPERTY(QString permitSource READ permitSource NOTIFY realPermitChanged)
@@ -41,49 +48,62 @@ class SafetyController : public QObject
 
 public:
     explicit SafetyController(QObject *parent = nullptr);
+
     bool demoMode() const { return m_demoMode; }
     bool executionAllowed() const;
     // 仅由 C++ 启动装配选择演示模式；真实执行在本版本始终禁止。
     void setDemoMode(bool enabled);
-    // 输入来自调用方明确选择的数据源；非有限力值和无效上限视为不安全。
+
+    /** @brief 从 device.yaml 的 safety 段读取超时与报警代码，并加载 alarm.yaml */
+    void loadConfiguration(const QString &path = QString());
+    /** @brief 加载报警定义；path 为空时按统一顺序查找 alarm.yaml */
+    void loadAlarmDefinitions(const QString &path = QString());
+    bool alarmConfigLoaded() const { return m_alarmConfigLoaded; }
+    QString alarmConfigError() const { return m_alarmConfigError; }
+
+    /** @brief 安全未就绪原因；空字符串表示当前允许执行 */
+    QString safetyBlockReason() const { return m_safetyBlockReason; }
+    QString safetyLevelLabel() const;
+    QVariantList activeAlarmDetails() const;
+
+    // 演示/执行通道输入：来源由调用方负责（PLC 适配层、模拟或测试）。
     void updateInputs(bool doorClosed, bool estopReleased, bool teachMode,
                       bool communicationOk, double force, double maxForce);
+    void setSafetyDoorClosed(bool closed);
+    void setEstopReleased(bool released);
+    void setTeachModeActive(bool active);
+    void setCommunicationOk(bool ok);
+    void setForceInput(double force, double maxForce);
+
+    /** @brief 添加报警；未知代码按 SEVERE 处理，重复代码不重复加入 */
     void raiseAlarm(const QString &code);
+    /** @brief 执行层主动急停：锁定急停输入并记录报警，需显式复位 */
+    void reportEmergencyStop(const QString &source = QString());
 
     // ── 真实运动许可（仅 C++ 侧授予，界面调用不能构造）────────────
     /** @brief 更新真实状态通道输入；sourceFresh=false 视为无有效真实输入 */
     void updateRealInputs(bool doorClosed, bool estopReleased, bool teachMode,
                           bool communicationOk, double force, double maxForce,
                           bool sourceFresh);
-    /** @brief 是否存在新鲜有效的真实安全输入 */
     bool hasFreshRealInputs() const;
-    /** @brief 授予绑定设备档案与会话的真实运动许可；输入不满足时拒绝 */
     bool grantRealMotionPermit(const QString &source, quint64 sessionId,
                                const QString &profileHash, int ttlMs);
-    /** @brief 撤销真实运动许可；演示状态不能重建许可 */
     void revokeRealMotionPermit(const QString &reason);
-    /** @brief 真实运动是否被许可（许可有效且真实输入安全） */
     bool realMotionAllowed() const;
     QString permitSource() const { return m_permitSource; }
     int permitRemainingMs() const;
     bool realInputsUnsafe(QString &reason) const;
 
-
-/** @brief 查询安全门状态 */
-    bool isSafetyDoorClosed() const;
-/** @brief 查询急停状态 */
-    bool isEstopReleased() const;
-/** @brief 查询示教模式 */
-    bool isTeachModeActive() const;
-/** @brief 获取安全等级 */
-    QString safetyLevel() const;
-/** @brief 获取活动报警列表 */
+    bool isSafetyDoorClosed() const { return m_safetyDoorClosed; }
+    bool isEstopReleased() const { return m_estopReleased; }
+    bool isTeachModeActive() const { return m_teachModeActive; }
+    QString safetyLevel() const { return m_safetyLevel; }
     QStringList activeAlarms() const;
 
 public slots:
-/** @brief 确认报警 */
+    /** @brief 确认报警：仅标记已读，条件未清除前仍保持活动并阻断 */
     void acknowledgeAlarm(const QString &alarmCode);
-/** @brief 复位所有报警 */
+    /** @brief 复位所有报警；安全输入未恢复时拒绝清除 */
     void resetAlarms();
 
 signals:
@@ -93,6 +113,8 @@ signals:
     void teachModeActiveChanged();
     void safetyLevelChanged();
     void activeAlarmsChanged();
+    void alarmConfigChanged();
+    void alarmAcknowledged(const QString &code);
     void newAlarm(const QString &level, const QString &code,
                   const QString &title, const QString &detail,
                   const QString &suggestion);
@@ -101,15 +123,59 @@ signals:
     void realPermitRejected(const QString &code, const QString &message);
 
 private:
+    struct AlarmDefinition
+    {
+        QString code;
+        QString level;
+        QString title;
+        QString detail;
+        QString suggestion;
+    };
+
+    struct ActiveAlarm
+    {
+        QString code;
+        QString level;
+        QString title;
+        QString detail;
+        QString suggestion;
+        bool acknowledged = false;
+    };
+
+    void refreshState();
+    void updateSafetyBlockReason();
+    void appendAlarm(const QString &code);
+    bool hasAnyAlarm() const;
+    bool hasBlockingAlarm() const;
+    QString highestAlarmLevel() const;
+    static int levelRank(const QString &level);
+    QString communicationAlarmCode() const;
+    QString forceAlarmCode() const;
+    QString estopAlarmCode() const;
+
     bool        m_safetyDoorClosed = false;
     bool        m_estopReleased    = false;
     bool        m_teachModeActive  = false;
+    bool        m_communicationOk  = false;
+    bool        m_forceWithinLimit = false;
+    double      m_forceValue       = 0.0;
+    double      m_maxForceValue    = 0.0;
     QString     m_safetyLevel      = "UNKNOWN";
-    QStringList m_activeAlarms;
-    bool m_demoMode = false;
-    bool m_communicationOk = false;
-    bool m_forceWithinLimit = false;
-    void refreshState();
+    QString     m_safetyBlockReason;
+    bool        m_demoMode = false;
+
+    QHash<QString, AlarmDefinition> m_alarmDefinitions;
+    QStringList m_alarmLevels;
+    QVector<ActiveAlarm> m_activeAlarmList;
+    bool m_alarmConfigLoaded = false;
+    QString m_alarmConfigError;
+
+    // 配置
+    int m_inputTimeoutMs = 1000;
+    QString m_commAlarmCode = QStringLiteral("E-ROBOT-001");
+    QString m_forceAlarmCode = QStringLiteral("E-FORCE-003");
+    QString m_estopAlarmCode = QStringLiteral("E-ESTOP-001");
+    QTimer m_monitorTimer;
 
     // 真实状态通道输入（与演示输入完全隔离）
     bool m_realDoorClosed = false;
@@ -118,6 +184,8 @@ private:
     bool m_realCommunicationOk = false;
     bool m_realForceWithinLimit = false;
     bool m_realInputsFresh = false;
+    qint64 m_realInputsReceivedAtMs = 0;
+
     // 真实运动许可
     bool m_permitValid = false;
     QString m_permitSource;

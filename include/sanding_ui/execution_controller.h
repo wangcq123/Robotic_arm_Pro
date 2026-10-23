@@ -89,6 +89,7 @@ signals:
 private:
     QPointer<SafetyController> m_safety;
     bool m_demoPrepared = false;
+    bool m_safetyDrivenStop = false;
     bool checkExecutionAllowed();
     QString m_executionState   = "IDLE";
     int     m_progressPercent  = 0;

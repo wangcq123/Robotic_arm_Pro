@@ -188,14 +188,18 @@ Robotic_arm_Pro/
   perception/force/recipe/task/logger 当前为骨架/模拟（设置成员并发射信号），
   尚无真实 KUKA、力控、运动与状态机通信，是后续实盘对接的切入点。
   safety/execution 已建立软件联锁：默认未知且禁止，main 显式选择演示输入；
-  启动/恢复需安全门、急停、示教、通信、力值、报警和演示预检共同允许。
+  启动/恢复需安全门、急停、示教、通信、力值、严重报警和演示预检共同允许。
+  门/急停/示教/通信/力值可经独立接口更新；通信中断与力值超限自动产生配置报警；
+  `alarm.yaml` 启动加载并分级，未知报警按 SEVERE 兜底；确认只标记已读，条件恢复后
+  才允许显式复位。真实输入超过 `safety.input_timeout_ms` 未更新即视为过期并撤销真实许可。
   异常锁定 ESTOP，输入恢复后仍需显式重置与重新预检，非演示模式始终禁止执行。
 - 配置贯通现状：`build/config/{ui,device,alarm}.yaml` 已存在；`ConfigLoader`/
   `ConfigDocument`（config_loader.h/.cpp）提供 env > QSettings > YAML > 默认真实优先级、
   数值范围校验、名称白名单与配置文件大小上限。machine（robot 段）、force
   （force_sensor 段）、planning（sanding/force_sensor/spindle 段）、calibration、
-  camera 与 UiMetrics（ui.yaml）均已接线；alarm.yaml 仍待安全联锁变更接入。
-  配置缺失使用内置默认并记录提示，非法值拒绝且不写越界值；RVC/ALSON 段语义保持不变。
+  camera 与 UiMetrics（ui.yaml）均已接线；`alarm.yaml` 由 `SafetyController` 启动加载，
+  未知或非法定义使用安全默认。配置缺失使用内置默认并记录提示，非法值拒绝且不写越界值；
+  RVC/ALSON 段语义保持不变。
 
 - RSI 连续轨迹（离线核心，真实运动默认关闭）：新增独立进程 `sanding_rsi_runtime`
   与静态库 `sanding_rsi_core`。`JointTrajectory`/`TrajectoryValidator`/`TrajectorySampler`
@@ -279,6 +283,7 @@ ctest --test-dir build/qt515 --output-on-failure
 | 2026-09-29 | V1.7 | 实现 KUKA RSI 连续轨迹离线核心（关节轨迹/受限协议/UDP 会话/独立运行进程与 loopback 模拟/真实许可隔离）；真实运动默认关闭，现场适配与机器人端工程待确认 |
 | 2026-10-09 | V1.8 | 设备标定页拆为相机/机械臂标定/机械臂控制/参数四标签；CalibrationController 改为 TCP 与手眼独立会话并提供摘要与 `invalidateSession`/`notifyDeviceChanged` 失效接口；新增 `RobotConnectionCard` 并登记 qml.qrc；对应 OpenSpec change `separate-calibration-and-add-dual-protocol-robot-control` 阶段3，EKI/安全/按钮接线与现场验证仍待办 |
 | 2026-10-23 | V1.9 | 建立 V1.8 开发基线提交与 `.gitignore`（忽略构建产物、本地 IDE 与厂商 SDK 二进制，保留 build/config）；新增统一 `ConfigLoader`/`ConfigDocument`，接通机器人/力传感器/主轴/工艺/UI 参数并校验范围与路径；新增配置优先级、回退与白名单回归；`centralize-device-configuration` 完成并归档 |
+| 2026-10-23 | V1.10 | 接通安全联锁：门/急停/示教/通信/力值独立输入，`alarm.yaml` 分级加载与未知报警 SEVERE 兜底，确认只读/显式复位，真实输入时效监视与许可撤销，工作流阻断原因显示，执行层急停安全通道锁存；新增四项安全回归；`activate-safety-interlock` 完成并归档 |
 
 > 更新约定：新增/修改代码后，在本表追加一行，记录日期、版本与改动要点。
 

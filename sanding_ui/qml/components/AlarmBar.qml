@@ -8,7 +8,9 @@ Rectangle {
 
     property string alarmText: SafetyController.executionAllowed
                                ? "演示模式：安全输入为模拟，未进行硬件验收"
-                               : "执行已禁止：请检查安全输入、通信、力值和报警"
+                               : "执行已禁止：" + (SafetyController.safetyBlockReason.length > 0
+                                                  ? SafetyController.safetyBlockReason
+                                                  : "请检查安全输入、通信、力值和报警")
     property int alarmLevel: SafetyController.executionAllowed ? 1 : 2 // 演示提示 / 联锁阻断
 
     readonly property color levelColor: alarmLevel === 2 ? Theme.statusFault :
@@ -104,7 +106,7 @@ Rectangle {
                     font.pixelSize: ((13) * UiMetrics.uiScale)
                     style: Text.Sunken; styleColor: "#66F2B84B"
                 }
-                Text { text: SafetyController.demoMode ? "演示" : "未验收"; color: Theme.textSecondary; font.pixelSize: ((12) * UiMetrics.uiScale) }
+                Text { text: SafetyController.safetyLevelLabel; color: Theme.textSecondary; font.pixelSize: ((12) * UiMetrics.uiScale) }
             }
         }
     }

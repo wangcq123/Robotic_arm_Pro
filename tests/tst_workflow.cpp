@@ -126,7 +126,15 @@ private slots:
         QVERIFY(file.open(QIODevice::WriteOnly));
         file.write("ply\nformat ascii 1.0\nelement vertex 4\nproperty double x\nproperty double y\nproperty double z\nend_header\n0 0 100\n10 0 100\n0 10 100\n10 10 101\n");
     }
-    void init() { safety.setDemoMode(true); execution.stopExecution(); workflow.restart(); }
+    void init() {
+        safety.setDemoMode(true);
+        // 每个用例独立：恢复演示安全输入并清除上一用例可能锁存的报警/急停。
+        safety.updateInputs(true, true, false, true, 0.0, 1.0);
+        safety.resetAlarms();
+        execution.resetEmergencyStop();
+        execution.stopExecution();
+        workflow.restart();
+    }
     void navigationDoesNotCompleteSteps() {
         QSignalSpy navigation(&workflow, &WorkflowController::pageRequested);
         workflow.openStep(4);
@@ -211,11 +219,17 @@ private slots:
         QCOMPARE(workflow.currentStep(), 5);
         workflow.startDemo();
         execution.emergencyStop();
-        QCOMPARE(workflow.currentStep(), 4);
+        // 执行层急停进入安全通道，安全未就绪会撤销全部流程确认。
+        QCOMPARE(workflow.currentStep(), 0);
         QCOMPARE(execution.executionState(), QString("ESTOP"));
+        QVERIFY(!safety.executionAllowed());
+        QVERIFY(safety.activeAlarms().contains("E-ESTOP-001"));
         workflow.refresh(); workflow.confirmPreview();
-        QCOMPARE(workflow.currentStep(), 4);
+        QCOMPARE(workflow.currentStep(), 0);
         QCOMPARE(execution.executionState(), QString("ESTOP"));
+        // 恢复安全输入并显式复位后才允许重新开始。
+        safety.updateInputs(true, true, false, true, 0.0, 1.0);
+        safety.resetAlarms();
         workflow.restart();
         QCOMPARE(workflow.currentStep(), 0);
         QCOMPARE(execution.executionState(), QString("IDLE"));
@@ -502,6 +516,188 @@ private slots:
         expiring.updateRealInputs(true, true, false, true, 0, 20, true);
         QVERIFY(expiring.grantRealMotionPermit("operator", 1, "hash", 50));
         QTRY_VERIFY_WITH_TIMEOUT(!expiring.realMotionAllowed(), 1000);
+    }
+    void safetyAlarmConfigurationAndLevels() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString alarmPath = dir.filePath("alarm.yaml");
+        QFile alarm(alarmPath);
+        QVERIFY(alarm.open(QIODevice::WriteOnly));
+        alarm.write(R"(levels:
+  - INFO
+  - HINT
+  - WARNING
+  - SEVERE
+  - EMERGENCY
+alarms:
+  - code: "W-TEST-001"
+    level: "WARNING"
+    title: "测试警告"
+    detail: "非阻断警告"
+    suggestion: "观察即可"
+  - code: "E-TEST-001"
+    level: "SEVERE"
+    title: "测试严重报警"
+    detail: "阻断执行"
+    suggestion: "排查后复位"
+  - code: "BAD-LEVEL"
+    level: "CRITICAL"
+    title: "非法等级"
+    detail: "应被跳过"
+    suggestion: "无"
+)");
+        alarm.close();
+
+        SafetyController safety;
+        safety.setDemoMode(true);
+        safety.loadAlarmDefinitions(alarmPath);
+        QVERIFY(safety.alarmConfigLoaded());
+
+        QSignalSpy alarms(&safety, &SafetyController::newAlarm);
+        safety.raiseAlarm("W-TEST-001");
+        QCOMPARE(alarms.count(), 1);
+        QCOMPARE(safety.safetyLevel(), QString("WARNING"));
+        QVERIFY(safety.executionAllowed()); // WARNING 不阻断执行
+
+        safety.raiseAlarm("E-TEST-001");
+        QCOMPARE(safety.safetyLevel(), QString("SEVERE"));
+        QVERIFY(!safety.executionAllowed());
+        QVERIFY(safety.safetyBlockReason().contains("E-TEST-001"));
+
+        // 确认只标记已读，报警保持活动并继续阻断。
+        safety.acknowledgeAlarm("E-TEST-001");
+        QVERIFY(safety.activeAlarms().contains("E-TEST-001"));
+        QVERIFY(!safety.executionAllowed());
+        const QVariantList details = safety.activeAlarmDetails();
+        bool acknowledged = false;
+        for (const QVariant &entry : details) {
+            const QVariantMap map = entry.toMap();
+            if (map["code"].toString() == "E-TEST-001")
+                acknowledged = map["acknowledged"].toBool();
+        }
+        QVERIFY(acknowledged);
+
+        safety.resetAlarms();
+        QCOMPARE(safety.activeAlarms().size(), 0);
+        QCOMPARE(safety.safetyLevel(), QString("DEMO"));
+        QVERIFY(safety.executionAllowed());
+
+        // 未定义/非法等级定义按 SEVERE 处理，不得静默忽略。
+        safety.raiseAlarm("UNKNOWN-CODE");
+        QCOMPARE(safety.safetyLevel(), QString("SEVERE"));
+        safety.resetAlarms();
+        safety.raiseAlarm("BAD-LEVEL");
+        QCOMPARE(safety.safetyLevel(), QString("SEVERE"));
+        safety.resetAlarms();
+
+        SafetyController missing;
+        missing.setDemoMode(true);
+        missing.loadAlarmDefinitions(dir.filePath("missing.yaml"));
+        QVERIFY(!missing.alarmConfigLoaded());
+        missing.raiseAlarm("ANY");
+        QCOMPARE(missing.safetyLevel(), QString("SEVERE"));
+    }
+    void safetyInputsAndBlockReasons() {
+        SafetyController safety;
+        safety.setDemoMode(true);
+        QVERIFY(safety.executionAllowed());
+        QVERIFY(safety.safetyBlockReason().isEmpty());
+
+        safety.setSafetyDoorClosed(false);
+        QCOMPARE(safety.safetyBlockReason(), QString("安全门未关闭"));
+        QVERIFY(!safety.executionAllowed());
+        safety.setSafetyDoorClosed(true);
+        QVERIFY(safety.executionAllowed());
+
+        safety.setEstopReleased(false);
+        QCOMPARE(safety.safetyBlockReason(), QString("急停未释放"));
+        safety.setEstopReleased(true);
+        safety.setTeachModeActive(true);
+        QCOMPARE(safety.safetyBlockReason(), QString("示教模式激活"));
+        safety.setTeachModeActive(false);
+        QVERIFY(safety.executionAllowed());
+
+        // 通信中断与力超限自动产生配置中的报警，恢复后需显式复位。
+        safety.setCommunicationOk(false);
+        QVERIFY(safety.activeAlarms().contains("E-ROBOT-001"));
+        QCOMPARE(safety.safetyBlockReason(), QString("机械臂通信中断"));
+        safety.setCommunicationOk(true);
+        QVERIFY(!safety.executionAllowed());
+        safety.resetAlarms();
+        QVERIFY(safety.executionAllowed());
+
+        safety.setForceInput(21.0, 20.0);
+        QVERIFY(safety.activeAlarms().contains("E-FORCE-003"));
+        QCOMPARE(safety.safetyLevel(), QString("SEVERE"));
+        safety.setForceInput(0.0, 20.0);
+        QVERIFY(!safety.executionAllowed());
+        safety.resetAlarms();
+        QVERIFY(safety.executionAllowed());
+    }
+    void safetyEstopNotifiesAndLatches() {
+        SafetyController safety;
+        ExecutionController execution;
+        execution.setSafetyController(&safety);
+        safety.setDemoMode(true);
+        safety.updateInputs(true, true, false, true, 0.0, 20.0);
+        execution.setDemoPrepared(true);
+        execution.startExecution();
+        QCOMPARE(execution.executionState(), QString("RUNNING"));
+
+        // 执行层主动急停：进入安全通道并锁存，需恢复输入 + 显式复位。
+        execution.emergencyStop();
+        QCOMPARE(execution.executionState(), QString("ESTOP"));
+        QVERIFY(!safety.isEstopReleased());
+        QVERIFY(safety.activeAlarms().contains("E-ESTOP-001"));
+        execution.resetEmergencyStop();
+        QCOMPARE(execution.executionState(), QString("ESTOP"));
+        safety.setEstopReleased(true);
+        safety.resetAlarms();
+        QVERIFY(safety.executionAllowed());
+        execution.resetEmergencyStop();
+        QCOMPARE(execution.executionState(), QString("IDLE"));
+
+        // 安全联锁导致的停止不回写急停输入，也不产生虚假急停报警。
+        execution.setDemoPrepared(true);
+        execution.startExecution();
+        QCOMPARE(execution.executionState(), QString("RUNNING"));
+        safety.setSafetyDoorClosed(false);
+        QCOMPARE(execution.executionState(), QString("ESTOP"));
+        QVERIFY(safety.isEstopReleased());
+        QVERIFY(!safety.activeAlarms().contains("E-ESTOP-001"));
+        safety.setSafetyDoorClosed(true);
+        execution.resetEmergencyStop();
+        QCOMPARE(execution.executionState(), QString("IDLE"));
+    }
+    void safetyRealInputFreshness() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("device.yaml");
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(R"(safety:
+  input_timeout_ms: 100
+  monitor_interval_ms: 50
+  communication_alarm_code: "E-ROBOT-001"
+  force_alarm_code: "E-FORCE-003"
+  estop_alarm_code: "E-ESTOP-001"
+)");
+        file.close();
+
+        SafetyController safety;
+        safety.loadConfiguration(path);
+        safety.updateRealInputs(true, true, false, true, 0.0, 20.0, true);
+        QVERIFY(safety.hasFreshRealInputs());
+        QVERIFY(safety.grantRealMotionPermit("operator", 1, "hash", 1000));
+        QVERIFY(safety.realMotionAllowed());
+        QTRY_VERIFY_WITH_TIMEOUT(!safety.realMotionAllowed(), 2000);
+        QVERIFY(!safety.hasFreshRealInputs());
+
+        // 重新提供新鲜输入后可再次申请许可。
+        safety.updateRealInputs(true, true, false, true, 0.0, 20.0, true);
+        QVERIFY(safety.hasFreshRealInputs());
+        QVERIFY(safety.grantRealMotionPermit("operator", 2, "hash", 1000));
+        QVERIFY(safety.realMotionAllowed());
     }
     void workflowSafetyLossRevokesPreview() {
         prepareDemo(); workflow.startDemo(); execution.pauseExecution();

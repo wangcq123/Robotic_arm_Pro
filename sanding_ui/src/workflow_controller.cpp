@@ -188,7 +188,10 @@ namespace sanding_ui
         if (!safetyReady())
         {
             invalidateFrom(0);
-            setMessage("安全状态异常，流程确认已失效；请检查安全门、急停及报警。");
+            const QString reason = m_safety->safetyBlockReason();
+            setMessage(reason.isEmpty()
+                           ? QStringLiteral("安全状态异常，流程确认已失效；请检查安全门、急停及报警。")
+                           : QStringLiteral("安全状态异常：%1；流程确认已失效。").arg(reason));
         }
         else
             emit stateChanged();

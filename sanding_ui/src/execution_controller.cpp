@@ -11,19 +11,31 @@ ExecutionController::ExecutionController(QObject *parent) : QObject(parent) {}
 
 void ExecutionController::setSafetyController(SafetyController *safety) {
     if (m_safety) disconnect(m_safety, nullptr, this, nullptr);
-    if (m_executionState == "RUNNING" || m_executionState == "PAUSED") emergencyStop();
+    if (m_executionState == "RUNNING" || m_executionState == "PAUSED") {
+        m_safetyDrivenStop = true;
+        emergencyStop();
+        m_safetyDrivenStop = false;
+    }
     m_safety = safety;
     m_demoPrepared = false;
     if (!safety) { emergencyStop(); return; }
     connect(safety, &SafetyController::interlockChanged, this, [this] {
         if (!m_safety || !m_safety->executionAllowed()) {
             m_demoPrepared = false;
-            if (m_executionState == "RUNNING" || m_executionState == "PAUSED") emergencyStop();
+            if (m_executionState == "RUNNING" || m_executionState == "PAUSED") {
+                // 安全联锁已给出停止原因，不再反向锁存急停输入。
+                m_safetyDrivenStop = true;
+                emergencyStop();
+                m_safetyDrivenStop = false;
+            }
         }
     });
     connect(safety, &QObject::destroyed, this, [this] {
+        m_safety = nullptr;
         m_demoPrepared = false;
+        m_safetyDrivenStop = true;
         emergencyStop();
+        m_safetyDrivenStop = false;
     });
 }
 
@@ -113,11 +125,14 @@ void ExecutionController::stopExecution() {
     emit executionStateChanged(); emit progressPercentChanged();
 }
 
-/** @brief 紧急停止，触发急停状态 */
+/** @brief 紧急停止，触发急停状态并通知安全控制器 */
 void ExecutionController::emergencyStop() {
     m_demoPrepared = false;
     if (m_executionState == "ESTOP") return;
     m_executionState = "ESTOP"; emit executionStateChanged();
+    // 执行层主动急停同样进入安全通道，需恢复安全输入并显式复位后才能继续。
+    if (m_safety && !m_safetyDrivenStop)
+        m_safety->reportEmergencyStop(QStringLiteral("execution"));
 }
 
 } // namespace sanding_ui

@@ -20,9 +20,9 @@
 
 ### P0 安全性（须在真实运动前完成）
 - [ ] 按 OpenSpec 分阶段完成 KUKA RSI 通信、连续关节轨迹、安全联锁、机器人端适配与验收（见 change tasks）
-- [ ] 通信中断进入安全状态；心跳超时处理
-- [ ] 急停、安全门 PLC I/O 接入与互锁（SafetyController 后端）
-- [ ] 力控安全：力值上限、异常进入安全态
+- [x] 通信中断进入安全状态；心跳超时处理（软件联锁与真实输入时效已完成；真实 EKI/RSI 心跳待通信层）
+- [ ] 急停、安全门 PLC I/O 接入与互锁（SafetyController 软件接口与门禁已完成，PLC I/O 适配待现场）
+- [ ] 力控安全：力值上限、异常进入安全态（软件输入、报警与执行停止已完成，真实力传感器待接入）
 
 ### P1 硬件闭环
 - [ ] 相机目标硬件验证（网卡配置、现场数据、固件匹配）；ALSON SDK 部署到 /opt/Alson 并实测单位/坐标系
@@ -138,3 +138,16 @@ V1.4.1：修复标定对话框首次打开时步骤面板塌缩/内容溢出，�
 - [x] 核对并勾选 `enforce-calibration-sample-integrity` 与 `fix-camera-backend-lifecycle` 中已实现项。
 - [ ] `alarm.yaml` 实际加载与安全输入接线（转入 `activate-safety-interlock`）。
 - [ ] 真实 EKI/力传感器通信与现场验证（不在本次范围）。
+
+## 12. 2026-10-23 V1.10 安全联锁接通
+
+- [x] `SafetyController` 提供门/急停/示教/通信/力值独立输入接口与变更信号。
+- [x] 通信中断、力值超限自动产生 `alarm.yaml` 配置报警；恢复后仍需显式复位。
+- [x] 启动加载 `alarm.yaml` 分级定义；未知报警按 SEVERE，非法定义跳过并报错。
+- [x] 报警确认仅标记已读，报警保持活动；条件恢复后 `resetAlarms()` 才清除。
+- [x] `safetyLevel` 按最高活动报警等级计算；`safetyLevelLabel` 与 `safetyBlockReason` 暴露给 QML。
+- [x] 工作流 `requireStep` 覆盖预检/执行/保存，阻断时显示具体安全原因。
+- [x] 500ms 监视真实输入时效；超过 `safety.input_timeout_ms` 撤销真实运动许可。
+- [x] 执行层主动急停通知安全控制器并锁存；安全联锁导致的停止不回写急停输入。
+- [x] 新增安全配置/等级、输入原因、急停锁存、真实输入过期四项回归；`ctest` 全绿。
+- [ ] PLC 安全 I/O、真实 EKI/RSI 心跳与现场安全验收（不在本次软件范围）。

@@ -136,7 +136,7 @@ STEP 文件
 |------|------|
 | `ui.yaml` | 主题、语言、字体、设计基准、缩放范围、窗口、3D 渲染、启动项 |
 | `device.yaml` | 机器人、相机（vendor/alson/rvc 段）、力传感器、主轴、工艺（sanding）、标定、RSI |
-| `alarm.yaml` | 报警定义与等级（加载接线见安全联锁变更） |
+| `alarm.yaml` | 报警代码、等级、标题、详情与处理建议（`SafetyController` 启动加载） |
 
 约束：设备地址、端口、工艺参数一律进 config/QSettings；禁止在代码硬编码。
 
@@ -146,7 +146,8 @@ STEP 文件
 目标/最大力），`PlanningController` 读取 `sanding`、`force_sensor` 与 `spindle`，
 `CalibrationController` 读取 `calibration`，`CameraController` 读取 `camera`，
 `UiMetricsProvider` 读取 `ui.yaml`。数值读取带范围校验，非法值拒绝并记录提示；
-配方名与任务 ID 采用白名单。`alarm.yaml` 仍由后续安全联锁变更接入。
+配方名与任务 ID 采用白名单。`alarm.yaml` 由 `SafetyController` 启动加载，未知报警按
+SEVERE 处理；`device.yaml` 的 `safety` 段配置真实输入时效与报警代码。
 
 ## 6. 安全设计
 
@@ -156,6 +157,12 @@ STEP 文件
 - 急停、安全门、通信状态、力值限制参与联锁，通信中断进入安全态；
 - 不得绕过 `SafetyController`；关键路径必须由它参与；
 - 修改速度/加速度/力值/工作空间限制需明确说明并确认。
+
+实现（V1.10）：安全门、急停、示教、通信、力值提供独立输入接口；通信中断与力值超限
+自动产生配置报警；`alarm.yaml` 分级加载，未知报警按 SEVERE 兜底；确认仅标记已读，
+条件恢复后显式复位才清除；工作流关键步骤统一经 `requireStep` 校验并显示
+`safetyBlockReason`；真实输入超过 `safety.input_timeout_ms` 未更新即过期并撤销许可；
+执行层主动急停通知安全控制器，安全联锁导致的停止不回写急停输入。
 
 ### 6.2 代码安全
 

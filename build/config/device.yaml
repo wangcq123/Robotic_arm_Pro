@@ -58,6 +58,14 @@ calibration:
     max_samples: 15
     error_threshold_mm: 1.0
 
+# 安全联锁配置
+safety:
+  input_timeout_ms: 1000        # 真实安全输入超过该时间未更新即视为过期
+  monitor_interval_ms: 500      # 时效监视周期
+  communication_alarm_code: "E-ROBOT-001"
+  force_alarm_code: "E-FORCE-003"
+  estop_alarm_code: "E-ESTOP-001"
+
 # RSI 连续轨迹设备适配档案（默认关闭）
 # 仓库示例不含现场地址与真实运动限值；缺少必需字段或 limits.axis 时真实执行保持关闭，
 # 仅允许监视会话。现场确认 RSI 版本、修正语义与控制周期后再启用本档案。
