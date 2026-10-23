@@ -73,6 +73,12 @@ public:
                                  const QString &settingsKey, const ConfigDocument &document,
                                  const QString &yamlKey, const QString &fallback,
                                  QString *source = nullptr);
+    /** @brief 可选字符串：YAML/QSettings 中显式空值合法，不记录“为空”提示 */
+    static QString resolveOptionalString(const QString &envName, const QSettings &settings,
+                                         const QString &settingsKey,
+                                         const ConfigDocument &document,
+                                         const QString &yamlKey,
+                                         QString *source = nullptr);
     static int resolveInt(const QString &envName, const QSettings &settings,
                           const QString &settingsKey, const ConfigDocument &document,
                           const QString &yamlKey, int fallback, int minValue, int maxValue,

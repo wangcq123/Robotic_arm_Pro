@@ -368,6 +368,36 @@ namespace sanding_ui
         return fallback;
     }
 
+    QString ConfigLoader::resolveOptionalString(const QString &envName, const QSettings &settings,
+                                                const QString &settingsKey,
+                                                const ConfigDocument &document,
+                                                const QString &yamlKey, QString *source)
+    {
+        bool envPresent = false;
+        const QString envText = envValue(envName, envPresent);
+        if (envPresent && !envText.trimmed().isEmpty())
+        {
+            if (source)
+                *source = QStringLiteral("env:") + envName;
+            return envText.trimmed();
+        }
+        if (!settingsKey.isEmpty() && settings.contains(settingsKey))
+        {
+            if (source)
+                *source = QStringLiteral("settings:") + settingsKey;
+            return settings.value(settingsKey).toString().trimmed();
+        }
+        if (document.isLoaded() && document.contains(yamlKey))
+        {
+            if (source)
+                *source = QStringLiteral("yaml:") + yamlKey;
+            return document.stringValue(yamlKey, QString()).trimmed();
+        }
+        if (source)
+            *source = QStringLiteral("default");
+        return QString();
+    }
+
     int ConfigLoader::resolveInt(const QString &envName, const QSettings &settings,
                                  const QString &settingsKey, const ConfigDocument &document,
                                  const QString &yamlKey, int fallback, int minValue,

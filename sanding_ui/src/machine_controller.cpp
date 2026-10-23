@@ -4,6 +4,7 @@
  */
 #include "sanding_ui/machine_controller.h"
 #include "sanding_ui/config_loader.h"
+#include "sanding_ui/eki_session.h"
 
 #include <QDateTime>
 #include <QDebug>
@@ -21,6 +22,8 @@ namespace sanding_ui
         });
         loadConfiguration();
     }
+
+    MachineController::~MachineController() = default;
 
     void MachineController::loadConfiguration(const QString &path)
     {
@@ -76,6 +79,56 @@ namespace sanding_ui
             emit protocolChanged();
         }
         m_heartbeatMs = heartbeat;
+
+        // ── EKI 档案（默认关闭；现场地址/限值只放本地配置）──
+        m_ekiConfig.enabled = ConfigLoader::resolveBool(
+            QStringLiteral("SANDING_EKI_ENABLED"), settings,
+            QStringLiteral("device/robot/eki/enabled"), document,
+            QStringLiteral("robot.eki.enabled"), false);
+        m_ekiConfig.profileName = ConfigLoader::resolveOptionalString(
+            QStringLiteral("SANDING_EKI_PROFILE"), settings,
+            QStringLiteral("device/robot/eki/profile"), document,
+            QStringLiteral("robot.eki.profile_name"));
+        m_ekiConfig.protocolVersion = ConfigLoader::resolveString(
+            QStringLiteral("SANDING_EKI_PROTOCOL_VERSION"), settings,
+            QStringLiteral("device/robot/eki/protocolVersion"), document,
+            QStringLiteral("robot.eki.protocol_version"), QStringLiteral("1"));
+        m_ekiConfig.host = ConfigLoader::resolveOptionalString(
+            QStringLiteral("SANDING_EKI_HOST"), settings,
+            QStringLiteral("device/robot/eki/host"), document,
+            QStringLiteral("robot.eki.host"));
+        m_ekiConfig.port = static_cast<quint16>(ConfigLoader::resolveInt(
+            QStringLiteral("SANDING_EKI_PORT"), settings,
+            QStringLiteral("device/robot/eki/port"), document,
+            QStringLiteral("robot.eki.port"), 0, 0, 65535));
+        m_ekiConfig.connectTimeoutMs = ConfigLoader::resolveInt(
+            QStringLiteral("SANDING_EKI_CONNECT_TIMEOUT_MS"), settings,
+            QStringLiteral("device/robot/eki/connectTimeoutMs"), document,
+            QStringLiteral("robot.eki.connect_timeout_ms"), 3000, 100, 60000);
+        m_ekiConfig.feedbackTimeoutMs = ConfigLoader::resolveInt(
+            QStringLiteral("SANDING_EKI_FEEDBACK_TIMEOUT_MS"), settings,
+            QStringLiteral("device/robot/eki/feedbackTimeoutMs"), document,
+            QStringLiteral("robot.eki.feedback_timeout_ms"), 500, 50, 60000);
+        m_ekiConfig.commandTimeoutMs = ConfigLoader::resolveInt(
+            QStringLiteral("SANDING_EKI_COMMAND_TIMEOUT_MS"), settings,
+            QStringLiteral("device/robot/eki/commandTimeoutMs"), document,
+            QStringLiteral("robot.eki.command_timeout_ms"), 2000, 50, 60000);
+        m_ekiConfig.maxMessageBytes = ConfigLoader::resolveInt(
+            QStringLiteral("SANDING_EKI_MAX_MESSAGE_BYTES"), settings,
+            QStringLiteral("device/robot/eki/maxMessageBytes"), document,
+            QStringLiteral("robot.eki.max_message_bytes"), 65536, 1024, 262144);
+        m_ekiConfig.sessionId = static_cast<quint64>(ConfigLoader::resolveInt(
+            QStringLiteral("SANDING_EKI_SESSION_ID"), settings,
+            QStringLiteral("device/robot/eki/sessionId"), document,
+            QStringLiteral("robot.eki.session_id"), 0, 0, 2147483647));
+        m_ekiConfig.robotModel = ConfigLoader::resolveOptionalString(
+            QStringLiteral("SANDING_EKI_ROBOT_MODEL"), settings,
+            QStringLiteral("device/robot/eki/robotModel"), document,
+            QStringLiteral("robot.eki.robot_model"));
+        m_ekiConfig.profileHash = ConfigLoader::resolveOptionalString(
+            QStringLiteral("SANDING_EKI_PROFILE_HASH"), settings,
+            QStringLiteral("device/robot/eki/profileHash"), document,
+            QStringLiteral("robot.eki.profile_hash"));
     }
 
     /** @brief 获取机器人状态 */
@@ -153,49 +206,256 @@ namespace sanding_ui
         }
     }
 
-    /** @brief 建立与 KUKA 控制器的以太网连接，启动心跳 */
+    /** @brief 建立与 KUKA 控制器的 EKI 连接；连接成功只表示会话同步 */
     void MachineController::connectToRobot()
     {
-        // 本阶段尚无真实 EKI/RSI 传输，未配置地址时明确拒绝，避免伪造连接。
-        if (m_ipAddress.isEmpty() || m_port <= 0)
+        if (m_protocol != QStringLiteral("eki"))
         {
-            emit robotError(QStringLiteral("ROBOT_NOT_CONFIGURED"),
-                            QStringLiteral("机器人地址或端口未配置，无法建立连接"));
+            emit robotError(QStringLiteral("ROBOT_PROTOCOL_UNSUPPORTED"),
+                            QStringLiteral("当前协议不是 EKI；RSI 通道由 RsiTrajectoryController 管理"));
             return;
         }
-        m_connectionState = "CONNECTING";
+
+        QString error;
+        if (!EkiConfig::validate(m_ekiConfig, true, error))
+        {
+            emit robotError(QStringLiteral("EKI_CONFIG_INVALID"), error);
+            return;
+        }
+        if (!m_eki)
+        {
+            m_eki = std::make_unique<EkiSession>();
+            setupEkiConnections();
+        }
+        m_eki->configure(m_ekiConfig);
+        m_ekiError.clear();
+        if (!m_eki->start(error))
+        {
+            emit robotError(QStringLiteral("EKI_START_FAILED"), error);
+            return;
+        }
+        m_connectionState = QStringLiteral("CONNECTING");
         emit connectionStateChanged();
-        m_connected = true;
-        m_connectionState = "CONNECTED";
-        emit connectedChanged();
-        emit connectionStateChanged();
-        m_heartbeatTimer.start(m_heartbeatMs);
     }
 
-    /** @brief 断开连接，停止心跳 */
+    /** @brief 断开连接，停止心跳并清除反馈 */
     void MachineController::disconnectRobot()
     {
         m_heartbeatTimer.stop();
+        if (m_eki)
+            m_eki->stop();
+        m_ekiState = QStringLiteral("DISCONNECTED");
+        m_ekiPendingOps.clear();
         m_connected = false;
-        m_connectionState = "DISCONNECTED";
+        m_connectionState = QStringLiteral("DISCONNECTED");
+        invalidateJointFeedback(QStringLiteral("EKI 连接已断开"));
+        emit ekiStateChanged();
         emit connectedChanged();
         emit connectionStateChanged();
     }
 
-    /** @brief 使能机器人驱动 */
+    /** @brief 使能机器人驱动（发送 EKI 请求，等待机器人确认） */
     void MachineController::enableRobot()
     {
-        m_robotState = "ENABLED";
-        emit robotStateChanged();
+        if (!isEkiConnected())
+        {
+            emit robotError(QStringLiteral("EKI_NOT_CONNECTED"),
+                            QStringLiteral("EKI 未同步，禁止使能请求"));
+            return;
+        }
+        EkiCommand command;
+        command.id = nextEkiOperationId();
+        command.op = QStringLiteral("ENABLE");
+        command.deadlineMs = m_ekiConfig.commandTimeoutMs;
+        QString error;
+        if (!m_eki->sendCommand(command, error))
+        {
+            emit robotError(QStringLiteral("EKI_SEND_FAILED"), error);
+            return;
+        }
+        m_ekiPendingOps.insert(command.id, QStringLiteral("ENABLE"));
     }
-    /** @brief 禁用机器人驱动 */
+    /** @brief 禁用机器人驱动（发送 EKI 请求，等待机器人确认） */
     void MachineController::disableRobot()
     {
-        m_robotState = "DISABLED";
-        emit robotStateChanged();
+        if (!isEkiConnected())
+        {
+            emit robotError(QStringLiteral("EKI_NOT_CONNECTED"),
+                            QStringLiteral("EKI 未同步，禁止禁用请求"));
+            return;
+        }
+        EkiCommand command;
+        command.id = nextEkiOperationId();
+        command.op = QStringLiteral("DISABLE");
+        command.deadlineMs = m_ekiConfig.commandTimeoutMs;
+        QString error;
+        if (!m_eki->sendCommand(command, error))
+        {
+            emit robotError(QStringLiteral("EKI_SEND_FAILED"), error);
+            return;
+        }
+        m_ekiPendingOps.insert(command.id, QStringLiteral("DISABLE"));
     }
-    /** @brief 复位机器人报警 */
-    void MachineController::resetAlarm() {}
+    /** @brief 复位机器人报警（发送 EKI 请求） */
+    void MachineController::resetAlarm()
+    {
+        if (!isEkiConnected())
+        {
+            emit robotError(QStringLiteral("EKI_NOT_CONNECTED"),
+                            QStringLiteral("EKI 未同步，禁止复位请求"));
+            return;
+        }
+        EkiCommand command;
+        command.id = nextEkiOperationId();
+        command.op = QStringLiteral("RESET");
+        command.deadlineMs = m_ekiConfig.commandTimeoutMs;
+        QString error;
+        if (!m_eki->sendCommand(command, error))
+        {
+            emit robotError(QStringLiteral("EKI_SEND_FAILED"), error);
+            return;
+        }
+        m_ekiPendingOps.insert(command.id, QStringLiteral("RESET"));
+    }
+
+    bool MachineController::sendEkiCommand(const EkiCommand &command, QString &error)
+    {
+        if (!m_eki || !isEkiConnected())
+        {
+            error = QStringLiteral("EKI 未同步，禁止发送命令");
+            return false;
+        }
+        return m_eki->sendCommand(command, error);
+    }
+
+    void MachineController::setupEkiConnections()
+    {
+        if (!m_eki)
+            return;
+        connect(m_eki.get(), &EkiSession::stateChanged, this,
+                [this](const QString &state) { updateEkiState(state); });
+        connect(m_eki.get(), &EkiSession::feedbackReceived, this,
+                [this](const sanding_ui::EkiFeedback &feedback) {
+            if (feedback.hasJoints)
+                updateJointFeedback(feedback.joints, feedback.seq,
+                                    QStringLiteral("eki"), true);
+            if (feedback.flange.valid)
+                updateFlangePose(feedback.flange.x, feedback.flange.y, feedback.flange.z,
+                                 feedback.flange.a, feedback.flange.b, feedback.flange.c);
+            if (!feedback.capabilities.isEmpty())
+            {
+                QVariantMap capabilities;
+                for (auto it = feedback.capabilities.constBegin();
+                     it != feedback.capabilities.constEnd(); ++it)
+                    capabilities.insert(it.key(), it.value());
+                if (capabilities != m_ekiCapabilities)
+                {
+                    m_ekiCapabilities = capabilities;
+                    emit ekiCapabilitiesChanged();
+                }
+            }
+        });
+        connect(m_eki.get(), &EkiSession::operationUpdated, this,
+                [this](const QString &id, const QString &state,
+                       const QString &code, const QString &message) {
+            m_ekiOperationState = state;
+            emit ekiOperationChanged();
+            const QString op = m_ekiPendingOps.value(id);
+            if (op.isEmpty())
+                return;
+            const bool terminal = state == QStringLiteral("COMPLETED")
+                || state == QStringLiteral("STOPPED")
+                || state == QStringLiteral("REJECTED")
+                || state == QStringLiteral("FAULT");
+            if (!terminal)
+                return;
+            m_ekiPendingOps.remove(id);
+            if (state == QStringLiteral("COMPLETED"))
+            {
+                if (op == QStringLiteral("ENABLE"))
+                    m_robotState = QStringLiteral("ENABLED");
+                else if (op == QStringLiteral("DISABLE"))
+                    m_robotState = QStringLiteral("DISABLED");
+                else
+                    return;
+                emit robotStateChanged();
+            }
+            else
+            {
+                m_ekiError = code.isEmpty()
+                    ? QStringLiteral("%1 未完成：%2").arg(op, state)
+                    : QStringLiteral("%1：%2").arg(code, message);
+                emit ekiStateChanged();
+                emit robotError(code.isEmpty() ? QStringLiteral("EKI_OPERATION_FAILED") : code,
+                                m_ekiError);
+            }
+        });
+        connect(m_eki.get(), &EkiSession::errorRaised, this,
+                [this](const QString &code, const QString &message) {
+            m_ekiError = QStringLiteral("%1：%2").arg(code, message);
+            emit ekiStateChanged();
+        });
+        connect(m_eki.get(), &EkiSession::commandRejected, this,
+                [this](const QString &id, const QString &code, const QString &message) {
+            m_ekiPendingOps.remove(id);
+            m_ekiError = QStringLiteral("%1：%2").arg(code, message);
+            emit ekiStateChanged();
+            emit robotError(code, message);
+        });
+    }
+
+    void MachineController::updateEkiState(const QString &state)
+    {
+        if (m_ekiState == state)
+            return;
+        m_ekiState = state;
+
+        if (state == QStringLiteral("SYNCHRONIZED"))
+        {
+            m_connected = true;
+            m_connectionState = QStringLiteral("CONNECTED");
+            m_ekiError.clear();
+        }
+        else if (state == QStringLiteral("CONNECTING")
+                 || state == QStringLiteral("WAITING_PEER"))
+        {
+            m_connected = false;
+            m_connectionState = QStringLiteral("CONNECTING");
+        }
+        else if (state == QStringLiteral("STALE"))
+        {
+            m_connected = false;
+            m_connectionState = QStringLiteral("STALE");
+            invalidateJointFeedback(QStringLiteral("EKI 反馈过期"));
+        }
+        else if (state == QStringLiteral("FAULT"))
+        {
+            m_connected = false;
+            m_connectionState = QStringLiteral("FAULT");
+            m_ekiPendingOps.clear();
+            invalidateJointFeedback(QStringLiteral("EKI 会话故障"));
+        }
+        else
+        {
+            m_connected = false;
+            m_connectionState = QStringLiteral("DISCONNECTED");
+            invalidateJointFeedback(QStringLiteral("EKI 会话已断开"));
+        }
+
+        if (!m_connected && m_robotState != QStringLiteral("UNKNOWN"))
+        {
+            m_robotState = QStringLiteral("UNKNOWN");
+            emit robotStateChanged();
+        }
+        emit ekiStateChanged();
+        emit connectedChanged();
+        emit connectionStateChanged();
+    }
+
+    QString MachineController::nextEkiOperationId()
+    {
+        return QStringLiteral("hmi-%1").arg(++m_ekiOperationSeq);
+    }
 
     /** @brief 更新当前法兰位姿（供 EKI/RSI 反馈线程或标定样本采集调用） */
     void MachineController::updateFlangePose(double x, double y, double z, double a, double b, double c)
@@ -243,7 +503,7 @@ namespace sanding_ui
         for (int i = 0; i < kJointCount; ++i)
             feedback.insert(QStringLiteral("a%1").arg(i + 1), position[static_cast<std::size_t>(i)]);
         m_jointFeedback = feedback;
-        if (valid)
+        if (valid && source.startsWith(QStringLiteral("rsi")))
             setRsiSessionState(QStringLiteral("SYNCHRONIZED"));
         emit jointFeedbackChanged();
     }

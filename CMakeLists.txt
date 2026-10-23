@@ -146,6 +146,21 @@ add_library(sanding_rsi_core STATIC ${RSI_CORE_SOURCES} ${RSI_CORE_HEADERS})
 target_include_directories(sanding_rsi_core PUBLIC ${UI_INCLUDE_DIR})
 target_link_libraries(sanding_rsi_core PUBLIC Qt5::Core Qt5::Network yaml-cpp)
 
+# ── EKI 离线核心库（协议、工作线程会话、loopback 模拟器）──
+set(EKI_CORE_HEADERS
+    ${UI_INCLUDE_DIR}/sanding_ui/eki_protocol.h
+    ${UI_INCLUDE_DIR}/sanding_ui/eki_session.h
+    ${UI_INCLUDE_DIR}/sanding_ui/eki_simulator.h
+)
+set(EKI_CORE_SOURCES
+    ${UI_SOURCE_DIR}/src/eki_protocol.cpp
+    ${UI_SOURCE_DIR}/src/eki_session.cpp
+    ${UI_SOURCE_DIR}/src/eki_simulator.cpp
+)
+add_library(sanding_eki_core STATIC ${EKI_CORE_SOURCES} ${EKI_CORE_HEADERS})
+target_include_directories(sanding_eki_core PUBLIC ${UI_INCLUDE_DIR})
+target_link_libraries(sanding_eki_core PUBLIC Qt5::Core Qt5::Network)
+
 # ── 独立 RSI 运行进程 ─────────────────────────────────────
 add_executable(sanding_rsi_runtime ${UI_SOURCE_DIR}/src/rsi_runtime_main.cpp)
 target_link_libraries(sanding_rsi_runtime PRIVATE sanding_rsi_core)
@@ -177,6 +192,7 @@ target_link_libraries(sanding_ui PRIVATE
     Qt5::3DCore
     Qt5::3DRender
     sanding_rsi_core
+    sanding_eki_core
     RVC
     yaml-cpp
     # RVC 依赖海康 MVS 相机库，显式链接以解析 libRVC 中的 MV_CC_* 符号
@@ -262,4 +278,15 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME rsi COMMAND tst_rsi)
     set_tests_properties(rsi PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    # EKI 离线协议/会话/模拟器回归，不依赖相机 SDK。
+    add_executable(tst_eki tests/tst_eki.cpp)
+    target_include_directories(tst_eki PRIVATE ${UI_INCLUDE_DIR})
+    target_link_libraries(tst_eki PRIVATE sanding_eki_core Qt5::Test)
+    if(EXISTS "${QT_RUNTIME_LIBRARY_DIR}/libstdc++.so.6")
+        target_link_libraries(tst_eki PRIVATE "${QT_RUNTIME_LIBRARY_DIR}/libstdc++.so.6")
+        target_link_options(tst_eki PRIVATE "-Wl,--disable-new-dtags")
+    endif()
+    add_test(NAME eki COMMAND tst_eki)
+    set_tests_properties(eki PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()

@@ -24,9 +24,12 @@ Robotic_arm_Pro/
 ├── package.xml               # ROS 包描述
 ├── launch/
 │   └── sanding_ui.launch     # ROS 启动文件
-├── include/sanding_ui/       # C++ 头文件（27 个）
+├── include/sanding_ui/       # C++ 头文件（30 个）
 │   ├── machine_controller.h      # 机械臂状态/KUKA通信
 │   ├── config_loader.h           # 统一配置查找/优先级/校验/路径白名单
+│   ├── eki_protocol.h            # EKI 帧/受限 XML 契约
+│   ├── eki_session.h             # EKI 工作线程会话/反馈时效/操作确认
+│   ├── eki_simulator.h           # EKI loopback 模拟器
 │   ├── camera_backend.h          # 相机后端接口（ICameraBackend / BackendImage / BackendPointCloud）
 │   ├── camera_backend_rvc.h      # RVC 相机后端（GigE 结构光）
 │   ├── camera_backend_alson.h    # ALSON 相机后端（A/C 系列，SDK 可选）
@@ -53,7 +56,7 @@ Robotic_arm_Pro/
 │   ├── ui_metrics_provider.h     # 响应式缩放单例
 │   └── step_geometry.h           # STEP→Qt3D 几何
 ├── sanding_ui/
-│   ├── src/                  # C++ 源文件（26 个，含独立 RSI 运行进程；含 ALSON 时再 +1）
+│   ├── src/                  # C++ 源文件（29 个，含独立 RSI 运行进程；含 ALSON 时再 +1）
 │   ├── qml/                  # QML 界面
 │   │   ├── App.qml               # 主窗口，响应式布局
 │   │   ├── components/           # 可复用组件（16 个）
@@ -184,9 +187,9 @@ Robotic_arm_Pro/
   做二进制缓存（*.q3dcache），命中则跳过解析。
 - 异步资源加载：加载结果经 QFutureWatcher 回主线程，避免跨线程访问 QML/UI。
 - 控制器成熟度：camera、step_geometry、calibration 数学为真实实现；machine 已提供
-  `flangePose`/`applyToolFrame` 接口但无真实 EKI/RSI；planning/
-  perception/force/recipe/task/logger 当前为骨架/模拟（设置成员并发射信号），
-  尚无真实 KUKA、力控、运动与状态机通信，是后续实盘对接的切入点。
+  `flangePose`/`applyToolFrame` 接口与 EKI 离线连接/反馈/使能请求（真实 EKI 默认关闭，
+  机器人确认后才更新状态）；planning/perception/force/recipe/task/logger 仍为骨架/模拟，
+  真实 KUKA 运动、力控与工艺执行仍待现场对接。
   safety/execution 已建立软件联锁：默认未知且禁止，main 显式选择演示输入；
   启动/恢复需安全门、急停、示教、通信、力值、严重报警和演示预检共同允许。
   门/急停/示教/通信/力值可经独立接口更新；通信中断与力值超限自动产生配置报警；
@@ -213,6 +216,14 @@ Robotic_arm_Pro/
   JSON 完全隔离。device.yaml `rsi` 段默认 `enabled:false` 且不含现场地址/真实限值；
   缺项时真实执行关闭。运行进程与单元测试用 `--simulator`/`RsiSimulator` 离线验证。
   现场 RSI 版本、修正语义、安全输入来源与机器人端工程仍待核实（P0/P5/P6 未完成）。
+- EKI 离线核心（项目自定义业务契约，非厂商标准）：`eki_protocol` 做 4 字节大端长度前缀帧、
+  受限 XML（禁 DTD/实体、限长/深度）、会话/序号/有限数/轴序/操作 ID/期限校验；
+  `eki_session` 在工作线程创建 socket 与定时器，主线程只收队列信号，首帧有效反馈才
+  `SYNCHRONIZED`，反馈超时 `STALE`；`eki_simulator` 提供 loopback 机器人与重复 ID 去重。
+  操作状态 `REQUESTED → ACCEPTED → RUNNING → COMPLETED/STOPPED`，接受不等于完成；
+  重复/迟到确认被忽略，命令超时锁 `FAULT` 且不自动重发。`MachineController` 默认关闭真实
+  EKI（`robot.eki.enabled=false`），启用后连接/反馈/使能/禁用/复位均以机器人反馈为准。
+  双协议运动所有权、按钮步进、工具读回事务、真实停止/终点映射与现场验收仍待完成。
 - 操作流程：`WorkflowController` 协调七步状态，通过控制器信号更新，QML 仅显示和发起操作。
   右侧常驻纵向步骤；刷新不重复动作，回退撤销目标及后续确认；忙碌时禁止回退/重置。
   预检和执行明确为演示，不代表真实运动联锁；JSON 结果明确标记演示，仅在成功落盘后完成。
@@ -284,6 +295,7 @@ ctest --test-dir build/qt515 --output-on-failure
 | 2026-10-09 | V1.8 | 设备标定页拆为相机/机械臂标定/机械臂控制/参数四标签；CalibrationController 改为 TCP 与手眼独立会话并提供摘要与 `invalidateSession`/`notifyDeviceChanged` 失效接口；新增 `RobotConnectionCard` 并登记 qml.qrc；对应 OpenSpec change `separate-calibration-and-add-dual-protocol-robot-control` 阶段3，EKI/安全/按钮接线与现场验证仍待办 |
 | 2026-10-23 | V1.9 | 建立 V1.8 开发基线提交与 `.gitignore`（忽略构建产物、本地 IDE 与厂商 SDK 二进制，保留 build/config）；新增统一 `ConfigLoader`/`ConfigDocument`，接通机器人/力传感器/主轴/工艺/UI 参数并校验范围与路径；新增配置优先级、回退与白名单回归；`centralize-device-configuration` 完成并归档 |
 | 2026-10-23 | V1.10 | 接通安全联锁：门/急停/示教/通信/力值独立输入，`alarm.yaml` 分级加载与未知报警 SEVERE 兜底，确认只读/显式复位，真实输入时效监视与许可撤销，工作流阻断原因显示，执行层急停安全通道锁存；新增四项安全回归；`activate-safety-interlock` 完成并归档 |
+| 2026-10-23 | V1.11 | 新增 EKI 离线核心：长度前缀帧/受限 XML、固定工作线程会话、loopback 模拟器、操作 ID 与接受/运行/完成/停止确认、重复拒绝与超时不重发；`MachineController` 接通 EKI 连接/反馈/使能请求，真实控制默认关闭；新增 `tst_eki` 与门面集成回归 |
 
 > 更新约定：新增/修改代码后，在本表追加一行，记录日期、版本与改动要点。
 

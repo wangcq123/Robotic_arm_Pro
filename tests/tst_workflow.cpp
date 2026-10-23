@@ -20,6 +20,7 @@
 #include "sanding_ui/workflow_controller.h"
 #include "sanding_ui/calibration_controller.h"
 #include "sanding_ui/config_loader.h"
+#include "sanding_ui/eki_simulator.h"
 #include "sanding_ui/camera_controller.h"
 #include "sanding_ui/perception_controller.h"
 #include "sanding_ui/planning_controller.h"
@@ -516,6 +517,93 @@ private slots:
         expiring.updateRealInputs(true, true, false, true, 0, 20, true);
         QVERIFY(expiring.grantRealMotionPermit("operator", 1, "hash", 50));
         QTRY_VERIFY_WITH_TIMEOUT(!expiring.realMotionAllowed(), 1000);
+    }
+    void machineEkiConnectionAndEnable() {
+        EkiSimulator simulator;
+        QString error;
+        QVERIFY(simulator.listen(0, error));
+        simulator.setSessionId(123);
+        simulator.setFeedbackIntervalMs(10);
+        simulator.setCompleteAfterTicks(1);
+        simulator.setJoints({1, -2, 3, -4, 5, -6});
+        simulator.setFlange(EkiFlange{100, 200, 300, 10, 20, 30, true});
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("device.yaml");
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(QStringLiteral(R"(robot:
+  ip: "127.0.0.1"
+  port: 54600
+  protocol: "eki"
+  heartbeat_ms: 100
+  eki:
+    enabled: true
+    profile_name: "test-profile"
+    protocol_version: "1"
+    host: "127.0.0.1"
+    port: %1
+    connect_timeout_ms: 1000
+    feedback_timeout_ms: 300
+    command_timeout_ms: 1000
+    max_message_bytes: 65536
+    session_id: 123
+    robot_model: "KR210-R2700-2"
+    profile_hash: "test-hash"
+)").arg(simulator.port()).toUtf8());
+        file.close();
+
+        MachineController machine;
+        machine.loadConfiguration(path);
+        QCOMPARE(machine.protocol(), QString("eki"));
+        QSignalSpy errors(&machine, &MachineController::robotError);
+        machine.connectToRobot();
+        QTRY_VERIFY_WITH_TIMEOUT(machine.isEkiConnected(), 3000);
+        QVERIFY(machine.isConnected());
+        QTRY_VERIFY(machine.feedbackValid());
+        QCOMPARE(machine.feedbackSource(), QString("eki"));
+        QCOMPARE(machine.jointFeedback().value("source").toString(), QString("eki"));
+        QVERIFY(machine.flangePose().value("valid").toBool());
+        QVERIFY(qAbs(machine.flangePose().value("x").toDouble() - 100.0) < 1e-9);
+
+        machine.enableRobot();
+        QTRY_COMPARE_WITH_TIMEOUT(machine.robotState(), QString("ENABLED"), 3000);
+        QCOMPARE(simulator.commandCount(QStringLiteral("hmi-1")), 1);
+        machine.disableRobot();
+        QTRY_COMPARE_WITH_TIMEOUT(machine.robotState(), QString("DISABLED"), 3000);
+        QCOMPARE(simulator.commandCount(QStringLiteral("hmi-2")), 1);
+
+        machine.disconnectRobot();
+        QTRY_COMPARE_WITH_TIMEOUT(machine.ekiState(), QString("DISCONNECTED"), 3000);
+        QVERIFY(!machine.feedbackValid());
+        QVERIFY(errors.isEmpty());
+    }
+    void machineEkiDisabledByDefault() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("device.yaml");
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(R"(robot:
+  ip: "127.0.0.1"
+  port: 54600
+  protocol: "eki"
+  eki:
+    enabled: false
+    host: "127.0.0.1"
+    port: 54600
+)");
+        file.close();
+
+        MachineController machine;
+        machine.loadConfiguration(path);
+        QSignalSpy errors(&machine, &MachineController::robotError);
+        machine.connectToRobot();
+        QVERIFY(!machine.isEkiConnected());
+        QVERIFY(!machine.isConnected());
+        QVERIFY(!errors.isEmpty());
+        QCOMPARE(errors.last().at(0).toString(), QString("EKI_CONFIG_INVALID"));
     }
     void safetyAlarmConfigurationAndLevels() {
         QTemporaryDir dir;

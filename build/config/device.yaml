@@ -4,6 +4,20 @@ robot:
   port: 54600
   protocol: "eki"  # eki / rsi
   heartbeat_ms: 100
+  # EKI 业务契约（项目自定义，不是 KUKA 标准字段）；真实控制默认关闭。
+  eki:
+    enabled: false
+    profile_name: ""
+    protocol_version: "1"
+    host: ""
+    port: 0
+    connect_timeout_ms: 3000
+    feedback_timeout_ms: 500
+    command_timeout_ms: 2000
+    max_message_bytes: 65536
+    session_id: 0
+    robot_model: "KR210-R2700-2"
+    profile_hash: ""
 camera:
   vendor: "alson"        # rvc / alson
   # ALSON 专用配置

@@ -116,6 +116,20 @@ STEP 文件
   与半径，界面显示接触点及各样本到接触点距离。
   手眼结果发射 `calibrationApplied`，真实 TF 发布待接线。
 
+### 3.5 EKI 连接与操作确认
+
+`MachineController` 作为机器人业务门面，EKI 仅负责传输/编解码/确认：
+
+- 传输为 TCP 流 + 4 字节大端长度前缀；`EkiFramer` 处理拆包/粘包并限制单帧与缓冲。
+- `EkiProtocol` 解析受限 XML（禁 DTD/实体、限深/限长），校验会话、序号、轴序、
+  有限数值、操作 ID/状态、命令期限与工具参数；未知字段不参与控制。
+- `EkiSession` 在固定工作线程创建 socket 与定时器，主线程只接收队列信号；
+  TCP 建立只进入 `WAITING_PEER`，收到有效反馈才 `SYNCHRONIZED`；反馈停止进入 `STALE`。
+- 操作状态 `REQUESTED → ACCEPTED → RUNNING → COMPLETED/STOPPED`；接受不代表完成。
+  重复 ID 拒绝、迟到确认忽略、命令超时锁 `FAULT` 且不自动重发；停止请求优先。
+- `robot.eki.enabled` 默认 false；连接、反馈、使能/禁用/复位均以机器人反馈为准。
+  双协议运动所有权、按钮步进、工具读回事务与真实停止/终点映射仍待后续阶段。
+
 ## 4. 线程与生命周期
 
 - 相机：单个 operation watcher 和主线程 busy 门闩覆盖任务启动到结果应用；每次只允许一个 SDK 操作。
@@ -135,7 +149,7 @@ STEP 文件
 | 文件 | 内容 |
 |------|------|
 | `ui.yaml` | 主题、语言、字体、设计基准、缩放范围、窗口、3D 渲染、启动项 |
-| `device.yaml` | 机器人、相机（vendor/alson/rvc 段）、力传感器、主轴、工艺（sanding）、标定、RSI |
+| `device.yaml` | 机器人（含 `robot.eki`）、相机、力传感器、主轴、工艺（sanding）、安全（safety）、标定、RSI |
 | `alarm.yaml` | 报警代码、等级、标题、详情与处理建议（`SafetyController` 启动加载） |
 
 约束：设备地址、端口、工艺参数一律进 config/QSettings；禁止在代码硬编码。

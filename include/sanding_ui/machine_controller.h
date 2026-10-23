@@ -9,10 +9,15 @@
 #include <QString>
 #include <QTimer>
 #include <QVariantMap>
+#include <QHash>
+#include <memory>
 
+#include "sanding_ui/eki_protocol.h"
 #include "sanding_ui/joint_trajectory.h"
 
 namespace sanding_ui {
+
+class EkiSession;
 
 /**
  * @brief 机械臂控制器类
@@ -40,9 +45,15 @@ class MachineController : public QObject
     Q_PROPERTY(bool    feedbackValid  READ feedbackValid NOTIFY jointFeedbackChanged)
     Q_PROPERTY(qint64  feedbackAgeMs  READ feedbackAgeMs NOTIFY jointFeedbackChanged)
     Q_PROPERTY(QString feedbackSource READ feedbackSource NOTIFY jointFeedbackChanged)
+    Q_PROPERTY(QString ekiState      READ ekiState       NOTIFY ekiStateChanged)
+    Q_PROPERTY(bool    ekiConnected  READ isEkiConnected NOTIFY ekiStateChanged)
+    Q_PROPERTY(QString ekiError      READ ekiError       NOTIFY ekiStateChanged)
+    Q_PROPERTY(QVariantMap ekiCapabilities READ ekiCapabilities NOTIFY ekiCapabilitiesChanged)
+    Q_PROPERTY(QString ekiOperationState READ ekiOperationState NOTIFY ekiOperationChanged)
 
 public:
     explicit MachineController(QObject *parent = nullptr);
+    ~MachineController() override;
 
 /** @brief 获取机器人状态 */
     QString robotState() const;
@@ -70,6 +81,12 @@ public:
     qint64 feedbackAgeMs() const;
     /** @brief 反馈来源标识 */
     QString feedbackSource() const;
+    /** @brief EKI 会话状态：DISCONNECTED/CONNECTING/WAITING_PEER/SYNCHRONIZED/STALE/FAULT */
+    QString ekiState() const { return m_ekiState; }
+    bool isEkiConnected() const { return m_ekiState == QStringLiteral("SYNCHRONIZED"); }
+    QString ekiError() const { return m_ekiError; }
+    QVariantMap ekiCapabilities() const { return m_ekiCapabilities; }
+    QString ekiOperationState() const { return m_ekiOperationState; }
 
 /** @brief 设置控制器IP地址 */
     void setIpAddress(const QString &ip);
@@ -89,6 +106,8 @@ public slots:
     void disableRobot();
 /** @brief 复位机器人报警 */
     void resetAlarm();
+    /** @brief 发送 EKI 命令（能力/所有权校验由更高层负责） */
+    bool sendEkiCommand(const EkiCommand &command, QString &error);
 /** @brief 更新当前法兰位姿（由 EKI/RSI 反馈线程调用） */
     void updateFlangePose(double x, double y, double z, double a, double b, double c);
 /** @brief 清除法兰位姿反馈，标记为无效 */
@@ -118,6 +137,9 @@ signals:
     void toolLoadChanged();
     void toolLoadApplied();
     void jointFeedbackChanged();
+    void ekiStateChanged();
+    void ekiCapabilitiesChanged();
+    void ekiOperationChanged();
     void robotError(const QString &code, const QString &message);
 
 private:
@@ -137,6 +159,19 @@ private:
     QString m_feedbackSource;
     qint64  m_feedbackReceivedAtMs = -1;
     QTimer  m_heartbeatTimer;
+
+    // ── EKI 后端 ────────────────────────────────
+    void setupEkiConnections();
+    void updateEkiState(const QString &state);
+    QString nextEkiOperationId();
+    EkiConfig m_ekiConfig;
+    std::unique_ptr<EkiSession> m_eki;
+    QString m_ekiState = QStringLiteral("DISCONNECTED");
+    QString m_ekiError;
+    QVariantMap m_ekiCapabilities;
+    QString m_ekiOperationState;
+    QHash<QString, QString> m_ekiPendingOps; ///< 操作 ID -> ENABLE/DISABLE/RESET
+    quint64 m_ekiOperationSeq = 0;
 };
 
 } // namespace sanding_ui

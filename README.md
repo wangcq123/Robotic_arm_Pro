@@ -25,6 +25,9 @@ Robotic_arm_Pro/
 ├── include/sanding_ui/             # C++ 头文件
 │   ├── machine_controller.h        # 机械臂状态和 KUKA 通信
 │   ├── config_loader.h             # 统一配置查找、优先级、校验与路径安全
+│   ├── eki_protocol.h              # EKI 长度前缀帧与受限 XML 契约
+│   ├── eki_session.h               # EKI 后台会话、反馈时效与操作确认
+│   ├── eki_simulator.h             # EKI loopback 机器人模拟器（离线）
 │   ├── camera_backend.h            # 相机后端接口（ICameraBackend）
 │   ├── camera_backend_rvc.h        # RVC 相机后端
 │   ├── camera_backend_alson.h      # ALSON 相机后端（SDK 可选）
@@ -52,6 +55,7 @@ Robotic_arm_Pro/
 │   ├── src/                        # C++ 源文件 (26个)
 │   │   ├── main.cpp                # 入口，注册控制器和单例
 │   │   ├── config_loader.cpp       # 配置查找、YAML 读取与优先级解析
+│   │   ├── eki_*.cpp               # EKI 协议、会话与离线模拟器
 │   │   └── *_controller.cpp        # 各控制器实现
 │   ├── qml.qrc                     # Qt 资源文件
 │   └── qml/                        # QML 界面文件
@@ -177,6 +181,7 @@ sudo apt-get install qml-module-qtquick-controls2 \
 | 类名 | 职责 | QML 访问名 |
 |------|------|-----------|
 | `ConfigLoader` / `ConfigDocument` | 配置查找、优先级解析、数值与路径校验（非 QML） | — |
+| `EkiProtocol` / `EkiSession` | EKI 受限 XML、任务线程会话、操作确认（非 QML） | — |
 | `MachineController` | 机械臂状态 / KUKA 通信 | `MachineController` |
 | `CameraController` | 相机连接 / 点云采集（RVC/ALSON 后端） | `CameraController` |
 | `PerceptionController` | 点云处理 / 区域结果 | `PerceptionController` |
@@ -199,7 +204,7 @@ sudo apt-get install qml-module-qtquick-controls2 \
 
 | 文件 | 内容 |
 |------|------|
-| `device.yaml` | `robot`、`camera`、`force_sensor`、`spindle`、`sanding`、`calibration`、`rsi` |
+| `device.yaml` | `robot`（含 `eki` 双协议档案）、`camera`、`force_sensor`、`spindle`、`sanding`、`safety`、`calibration`、`rsi` |
 | `ui.yaml` | 设计基准、缩放范围、主题、字体、点云点大小、轨迹线宽、曲线刷新频率 |
 | `alarm.yaml` | 报警代码、等级、标题、处理建议（启动时加载） |
 
@@ -225,11 +230,11 @@ sudo apt-get install qml-module-qtquick-controls2 \
 
 ## 代码统计
 
-- C++ 头文件: 27 个
-- C++ 源文件: 26 个（含独立 `sanding_rsi_runtime` 运行进程）
+- C++ 头文件: 30 个
+- C++ 源文件: 29 个（含独立 `sanding_rsi_runtime` 运行进程）
 - QML 文件: 29 个
 - 配置文件: 3 个（`ui.yaml` / `device.yaml` / `alarm.yaml`）
-- 测试: `tests/tst_workflow.cpp`（流程、标定与界面集成）、`tests/tst_rsi.cpp`（RSI 离线核心与 loopback）
+- 测试: `tests/tst_workflow.cpp`（流程、标定、配置、安全与界面集成）、`tests/tst_rsi.cpp`（RSI 离线核心与 loopback）、`tests/tst_eki.cpp`（EKI 协议/会话/模拟器）
 
 ## 版本
 
@@ -279,6 +284,21 @@ ctest --test-dir build/qt515-rsi --output-on-failure -R rsi
 覆盖协议畸形/超大/重复 IPOC、轨迹非法值/越限/起点不匹配、会话超时、loopback 周期与停止确认。
 离线测试不替代真实 KUKA、RSI 选件、现场安全回路与本文件第 6 节所述授权。
 
+## EKI 离线核心（默认关闭）
+
+`separate-calibration-and-add-dual-protocol-robot-control` 的阶段4已实现可离线验证部分：
+
+- `eki_protocol`：TCP 流 4 字节大端长度前缀帧，受限 XML（禁止 DTD/实体、限制深度/长度），
+  校验会话、序号、有限数值、轴序、操作 ID/状态、命令期限与工具参数。
+- `eki_session`：QTcpSocket 与定时器全部在固定工作线程创建；主线程只接收队列信号。
+  连接成功仅表会话建立，收到有效反馈才进入 `SYNCHRONIZED`；反馈超时进入 `STALE`。
+- 操作契约：`REQUESTED → ACCEPTED → RUNNING → COMPLETED/STOPPED`；接受不等于完成。
+  重复 ID 不再执行；命令确认超时锁定 `FAULT`，不自动重发；迟到确认被忽略。
+- `MachineController`：真实 EKI 默认关闭（`robot.eki.enabled=false`）；启用时连接、
+  反馈、使能/禁用/复位均以机器人反馈为准，不再本地伪造成功。
+- `tests/tst_eki.cpp` 覆盖拆包/粘包、畸形 XML、错误会话、重复/迟到确认、停止优先、
+  反馈超时、命令超时与配置校验；不替代真实 KUKA 现场验收。
+
 ## Qt Creator 与运行库
 
 项目使用 `Qt 5.15.15 - Robotic arm` Kit，qmake 为 `/home/wcq/anaconda3/envs/qt515/bin/qmake`。
@@ -314,6 +334,7 @@ CMake 会补充当前用户 `anaconda3/envs/qt515`、`miniconda3/envs/qt515` 的
 | 2026-10-09 | V1.8 | 设备标定页拆为相机/机械臂标定/机械臂控制/参数四标签；CalibrationController 改为 TCP/手眼独立会话并支持设备变更失效；新增 `RobotConnectionCard` 并登记 qml.qrc；离线构建与 CTest 回归通过，真实运动/EKI/现场验证仍待办 |
 | 2026-10-23 | V1.9 | 新增统一 `ConfigLoader`/`ConfigDocument`：env > QSettings > YAML > 默认，机器人/力传感器/主轴/工艺/UI 参数接线，数值与路径白名单校验；执行页主轴转速改读配置；新增配置回归测试 |
 | 2026-10-23 | V1.10 | 接通安全联锁：门/急停/示教/通信/力值独立输入与信号，`alarm.yaml` 分级加载，未知报警 SEVERE 兜底，确认只读与显式复位；工作流门禁显示具体阻断原因；真实输入过期撤销许可；执行层急停经安全通道锁存；新增安全回归测试 |
+| 2026-10-23 | V1.11 | 新增 EKI 离线核心（长度前缀帧、受限 XML、固定工作线程会话、loopback 模拟器）；操作 ID/接受/运行/完成/停止、重复拒绝、超时不重发；`MachineController` 接通 EKI 连接/反馈/使能请求，真实控制默认关闭；新增 `tst_eki` 与门面集成回归 |
 
 ## V1.6 修复验证与运行
 
