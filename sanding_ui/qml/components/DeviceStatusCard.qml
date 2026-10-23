@@ -15,28 +15,18 @@ Rectangle {
     readonly property color cardBorder: stateCode === 1 ? Theme.accent
                                         : stateCode === 3 ? Theme.statusFault
                                         : stateCode === 2 ? Theme.statusWarning
-                                        : Theme.divider
+                                        : Theme.borderMuted
 
     implicitHeight: 94 * UiMetrics.uiScale
     implicitWidth: 205 * UiMetrics.uiScale
-
-    // 霓虹光晕边框
-    Rectangle {
-        anchors.fill: parent
-        radius: statusCard.radius + 2
-        color: "transparent"
-        border.color: statusCard.cardBorder
-        border.width: 3 * UiMetrics.uiScale
-        opacity: stateCode === 1 ? 0.20 : 0.12
-    }
 
     // 渐变主体
     Rectangle {
         anchors.fill: parent
         radius: statusCard.radius
         gradient: Gradient {
-            GradientStop { position: 0.0; color: "#0A2844" }
-            GradientStop { position: 1.0; color: "#041224" }
+            GradientStop { position: 0.0; color: Theme.bgCardTop }
+            GradientStop { position: 1.0; color: Theme.bgCardBottom }
         }
         border.color: statusCard.cardBorder
         border.width: 1
@@ -53,7 +43,7 @@ Rectangle {
 
     RowLayout {
         anchors.fill: parent
-        anchors.margins: 12 * UiMetrics.uiScale
+        anchors.margins: Theme.space12 * UiMetrics.uiScale
 
         // 图标区（发光，随卡片尺寸缩放）
         Rectangle {
@@ -61,7 +51,7 @@ Rectangle {
             Layout.preferredWidth: Math.min(Layout.preferredHeight, statusCard.width * 0.3)
             radius: 5 * UiMetrics.uiScale
             Layout.alignment: Qt.AlignVCenter
-            color: "#041225"
+            color: Theme.bgCardBottom
             // 图标区光晕
             Rectangle {
                 anchors.fill: parent
@@ -71,7 +61,7 @@ Rectangle {
             }
             Rectangle {
                 anchors.fill: parent
-                anchors.margins: 1
+                anchors.margins: 4
                 radius: parent.radius
                 color: "transparent"
                 border.color: statusCard.cardBorder
@@ -94,7 +84,7 @@ Rectangle {
                 color: statusCard.cardBorder
                 font.pixelSize: ((28) * UiMetrics.uiScale)
                 style: Text.Sunken
-                styleColor: "#6600C8FF"
+                styleColor: Theme.primaryCyanBorder
             }
         }
 
@@ -105,17 +95,17 @@ Rectangle {
             Text {
                 text: deviceName
                 color: Theme.textPrimary
-                font.pixelSize: ((15) * UiMetrics.uiScale)
+                font.pixelSize: Theme.fontSizeNormal * UiMetrics.uiScale
                 font.bold: true
             }
             Text {
                 text: "状态"
                 color: Theme.textDisabled
-                font.pixelSize: ((11) * UiMetrics.uiScale)
+                font.pixelSize: Theme.fontSizeUnit * UiMetrics.uiScale
             }
             // 状态点 + 状态文字
             RowLayout {
-                spacing: 6 * UiMetrics.uiScale
+                spacing: 8 * UiMetrics.uiScale
                 readonly property color dotColor: stateCode === 1 ? Theme.statusNormal
                                                 : stateCode === 3 ? Theme.statusFault
                                                 : stateCode === 2 ? Theme.statusWarning
@@ -128,7 +118,7 @@ Rectangle {
                         color: parent.parent.dotColor; opacity: 0.30
                     }
                     Rectangle {
-                        anchors.fill: parent; anchors.margins: 2 * UiMetrics.uiScale
+                        anchors.fill: parent; anchors.margins: 4 * UiMetrics.uiScale
                         radius: width / 2; color: parent.parent.dotColor
                     }
                 }

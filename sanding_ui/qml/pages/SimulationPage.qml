@@ -13,8 +13,8 @@ Item {
         TechCard {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            cardColorTop: "#0A2440"
-            cardColorBottom: "#051428"
+            cardColorTop: Theme.bgCardTop
+            cardColorBottom: Theme.bgCardBottom
 
             Text {
                 anchors.centerIn: parent
@@ -37,7 +37,7 @@ Item {
             text: "当前仅提供演示轨迹统计，尚未接入碰撞检测和运动仿真。"
             color: Theme.statusWarning
             wrapMode: Text.Wrap
-            font.pixelSize: ((13) * UiMetrics.uiScale)
+            font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale
         }
         TechButton {
             text: "确认演示预览"

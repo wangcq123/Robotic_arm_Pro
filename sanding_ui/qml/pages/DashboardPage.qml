@@ -6,7 +6,7 @@ import "../components"
 Item {
     ColumnLayout {
         anchors.fill: parent
-        spacing: 10 * UiMetrics.uiScale
+        spacing: 12 * UiMetrics.uiScale
 
         // ── Page title ─────────────────
         PageHeader { title: "首页总览"; subtitle: "OVERVIEW" }
@@ -15,8 +15,8 @@ Item {
         GridLayout {
             Layout.fillWidth: true
             columns: 4
-            rowSpacing: 10 * UiMetrics.uiScale
-            columnSpacing: 10 * UiMetrics.uiScale
+            rowSpacing: 12 * UiMetrics.uiScale
+            columnSpacing: 12 * UiMetrics.uiScale
 
             DeviceStatusCard {
                 deviceName: "机械臂 (KUKA)"
@@ -76,7 +76,7 @@ Item {
             TechButton {
                 text: "＋  新建打磨任务"
                 Layout.preferredWidth: 200 * UiMetrics.uiScale
-                Layout.preferredHeight: 44 * UiMetrics.uiScale
+                Layout.preferredHeight: 48 * UiMetrics.uiScale
                 enabled: !WorkflowController.busy
                 onClicked: TaskManager.newTask("工件-001", "操作员")
             }
@@ -85,10 +85,10 @@ Item {
                 text: "⌁  设备自检"
                 enabled: WorkflowController.currentStep === 0 && !WorkflowController.busy
                 onClicked: WorkflowController.checkDevices()
-                buttonColor: "#2E6DA4"
-                buttonColor2: "#1B4A78"
+                buttonColor: Theme.primaryCyan
+                buttonColor2: Theme.accentDeep
                 Layout.preferredWidth: 150 * UiMetrics.uiScale
-                Layout.preferredHeight: 44 * UiMetrics.uiScale
+                Layout.preferredHeight: 48 * UiMetrics.uiScale
             }
 
             Item { Layout.fillWidth: true }
@@ -97,9 +97,9 @@ Item {
         // ── Current task info ──────────
         TechCard {
             Layout.fillWidth: true
-            Layout.preferredHeight: 86 * UiMetrics.uiScale
-            cardColorTop: "#0A2844"
-            cardColorBottom: "#041224"
+            Layout.preferredHeight: 88 * UiMetrics.uiScale
+            cardColorTop: Theme.bgCardTop
+            cardColorBottom: Theme.bgCardBottom
             cornerMark: true
 
             ColumnLayout {

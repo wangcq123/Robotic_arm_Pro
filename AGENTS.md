@@ -59,7 +59,7 @@ Robotic_arm_Pro/
 │   ├── src/                  # C++ 源文件（29 个，含独立 RSI 运行进程；含 ALSON 时再 +1）
 │   ├── qml/                  # QML 界面
 │   │   ├── App.qml               # 主窗口，响应式布局
-│   │   ├── components/           # 可复用组件（16 个）
+│   │   ├── components/           # 可复用组件（17 个）
 │   │   ├── pages/                # 功能页面（8 个）
 │   │   └── dialogs/              # 对话框（5 个）
 │   ├── images/               # 图片资源
@@ -204,6 +204,10 @@ Robotic_arm_Pro/
   未知或非法定义使用安全默认。配置缺失使用内置默认并记录提示，非法值拒绝且不写越界值；
   RVC/ALSON 段语义保持不变。
 
+- 视觉体系（V1.12）：`ThemeProvider` 统一颜色、背景层级、语义发光色、文字层级、间距与控件高度；
+  `UiMetricsProvider` 读取 `ui.yaml` 的 `fontFamily`/`fontFamilyMono` 并做安装字体回退，主程序设置应用默认字体。
+  QML 只读引用 `Theme.*`/`UiMetrics.*`，禁止裸 HEX；间距仅 4/8/12/16/24/32；卡片与按钮实线层数不超过 2；
+  动态数值使用等宽字体与固定宽度，`ForceChart` 刷新由 `curveRefreshHz` 驱动。
 - RSI 连续轨迹（离线核心，真实运动默认关闭）：新增独立进程 `sanding_rsi_runtime`
   与静态库 `sanding_rsi_core`。`JointTrajectory`/`TrajectoryValidator`/`TrajectorySampler`
   为纯计算（版本化 JSON、NaN/时间/单位/模型校验、全段与插补段位置/速度/加速度/jerk、
@@ -296,6 +300,7 @@ ctest --test-dir build/qt515 --output-on-failure
 | 2026-10-23 | V1.9 | 建立 V1.8 开发基线提交与 `.gitignore`（忽略构建产物、本地 IDE 与厂商 SDK 二进制，保留 build/config）；新增统一 `ConfigLoader`/`ConfigDocument`，接通机器人/力传感器/主轴/工艺/UI 参数并校验范围与路径；新增配置优先级、回退与白名单回归；`centralize-device-configuration` 完成并归档 |
 | 2026-10-23 | V1.10 | 接通安全联锁：门/急停/示教/通信/力值独立输入，`alarm.yaml` 分级加载与未知报警 SEVERE 兜底，确认只读/显式复位，真实输入时效监视与许可撤销，工作流阻断原因显示，执行层急停安全通道锁存；新增四项安全回归；`activate-safety-interlock` 完成并归档 |
 | 2026-10-23 | V1.11 | 新增 EKI 离线核心：长度前缀帧/受限 XML、固定工作线程会话、loopback 模拟器、操作 ID 与接受/运行/完成/停止确认、重复拒绝与超时不重发；`MachineController` 接通 EKI 连接/反馈/使能请求，真实控制默认关闭；新增 `tst_eki` 与门面集成回归 |
+| 2026-10-23 | V1.12 | 落地赛博工业暗黑风视觉体系：`Theme` 新增背景层级/语义色/间距/高度/字体令牌，卡片与按钮降为两层，QML 裸色值全部替换，间距仅用 4/8/12/16/24/32，顶栏 48/底栏 56/标准控件 32；新增令牌、QML 扫描与三档布局回归 |
 
 > 更新约定：新增/修改代码后，在本表追加一行，记录日期、版本与改动要点。
 

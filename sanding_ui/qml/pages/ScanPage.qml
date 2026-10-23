@@ -41,8 +41,8 @@ Item {
         TechCard {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            cardColorTop: "#0A2440"
-            cardColorBottom: "#051428"
+            cardColorTop: Theme.bgCardTop
+            cardColorBottom: Theme.bgCardBottom
             clip: true
 
             Image {
@@ -110,7 +110,7 @@ Item {
                 width: connectionText.implicitWidth + ((16) * UiMetrics.uiScale)
                 height: connectionText.implicitHeight + ((8) * UiMetrics.uiScale)
                 radius: ((Theme.radiusSmall) * UiMetrics.uiScale)
-                color: "#B319212A"
+                color: Theme.bgHudOverlay
                 border.color: Theme.accent
                 border.width: 1
 
@@ -137,7 +137,7 @@ Item {
                 text: CameraController.cameraState === "DISCONNECTING" ? "断开中..."
                       : (CameraController.cameraState === "CONNECTING" ? "取消连接"
                       : (CameraController.connected ? "断开相机" : "连接相机"))
-                Layout.preferredHeight: 36 * UiMetrics.uiScale
+                Layout.preferredHeight: Theme.heightControlPrimary * UiMetrics.uiScale
                 enabled: CameraController.cameraState !== "DISCONNECTING"
                 onClicked: (CameraController.connected || CameraController.cameraState === "CONNECTING")
                            ? CameraController.disconnectCamera()
@@ -145,13 +145,13 @@ Item {
             }
             TechButton {
                 text: "触发采集"
-                Layout.preferredHeight: 36 * UiMetrics.uiScale
+                Layout.preferredHeight: Theme.heightControlPrimary * UiMetrics.uiScale
                 enabled: CameraController.connected && !CameraController.busy
                 onClicked: CameraController.triggerCapture()
             }
             TechButton {
                 text: CameraController.cameraState === "CONTINUOUS" ? "停止视频" : "连续预览"
-                Layout.preferredHeight: 36 * UiMetrics.uiScale
+                Layout.preferredHeight: Theme.heightControlPrimary * UiMetrics.uiScale
                 enabled: CameraController.connected && (CameraController.cameraState === "CONTINUOUS" || !CameraController.busy)
                 onClicked: CameraController.cameraState === "CONTINUOUS"
                            ? CameraController.stopContinuousCapture()
@@ -159,13 +159,13 @@ Item {
             }
             TechButton {
                 text: "加载点云"
-                Layout.preferredHeight: 36 * UiMetrics.uiScale
+                Layout.preferredHeight: Theme.heightControlPrimary * UiMetrics.uiScale
                 enabled: !CameraController.busy
                 onClicked: pointCloudDialog.open()
             }
             TechButton {
                 text: "保存点云"
-                Layout.preferredHeight: 36 * UiMetrics.uiScale
+                Layout.preferredHeight: Theme.heightControlPrimary * UiMetrics.uiScale
                 enabled: CameraController.pointCloudCount > 0
                          && !CameraController.busy
                 onClicked: CameraController.savePointCloud("")

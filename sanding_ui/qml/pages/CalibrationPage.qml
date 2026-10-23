@@ -47,10 +47,32 @@ Item {
             id: calibrationTabs
             objectName: "calibrationTabs"
             Layout.fillWidth: true
-            TabButton { text: "相机标定" }
-            TabButton { text: "机械臂标定" }
-            TabButton { text: "机械臂控制" }
-            TabButton { text: "参数面板" }
+            Layout.preferredHeight: Theme.heightControlPrimary * UiMetrics.uiScale
+            background: Rectangle {
+                color: Theme.bgSlot
+                radius: Theme.radiusSmall * UiMetrics.uiScale
+                border.color: Theme.borderMuted
+            }
+            Repeater {
+                model: ["相机标定", "机械臂标定", "机械臂控制", "参数面板"]
+                TabButton {
+                    id: calibrationTab
+                    text: modelData
+                    background: Rectangle {
+                        color: calibrationTab.checked ? Theme.primaryCyanSoft : "transparent"
+                        radius: Theme.radiusSmall * UiMetrics.uiScale
+                        border.color: calibrationTab.checked ? Theme.primaryCyanBorder : "transparent"
+                    }
+                    contentItem: Text {
+                        text: calibrationTab.text
+                        color: calibrationTab.checked ? Theme.primaryCyan : Theme.textLabel
+                        font.pixelSize: Theme.fontSizeNormal * UiMetrics.uiScale
+                        font.bold: calibrationTab.checked
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+            }
         }
 
         StackLayout {
@@ -65,7 +87,7 @@ Item {
                 contentWidth: availableWidth
                 ColumnLayout {
                     width: cameraScroll.availableWidth
-                    spacing: 10 * UiMetrics.uiScale
+                    spacing: 12 * UiMetrics.uiScale
 
                     RowLayout {
                         Layout.fillWidth: true
@@ -83,6 +105,7 @@ Item {
                         }
                         MetricCard {
                             label: "相机"
+                            numeric: false
                             value: CameraController.vendorName(CameraController.vendor)
                                    + (CameraController.connected ? " 已连接" : " 未连接")
                             unit: ""
@@ -122,8 +145,8 @@ Item {
                                 text: CameraController.vendorName(modelData)
                                 implicitWidth: 90 * UiMetrics.uiScale
                                 implicitHeight: 32 * UiMetrics.uiScale
-                                buttonColor: CameraController.vendor === modelData ? Theme.accent : "#2E6DA4"
-                                buttonColor2: CameraController.vendor === modelData ? Theme.accentDeep : "#1B4A78"
+                                buttonColor: CameraController.vendor === modelData ? Theme.accent : Theme.primaryCyan
+                                buttonColor2: CameraController.vendor === modelData ? Theme.accentDeep : Theme.accentDeep
                                 onClicked: {
                                     if (CameraController.vendor !== modelData) {
                                         vendorConfirm.pendingVendor = modelData
@@ -138,13 +161,13 @@ Item {
                     TechCard {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 240 * UiMetrics.uiScale
-                        cardColorTop: "#0A2440"
-                        cardColorBottom: "#051428"
+                        cardColorTop: Theme.bgCardTop
+                        cardColorBottom: Theme.bgCardBottom
                         clip: true
 
                         Loader {
                             anchors.fill: parent
-                            anchors.margins: 2
+                            anchors.margins: 4
                             // 首次进入后保持 Scene3D 实例，避免切换标签或页面时
                             // 销毁 OpenGL 资源却无法重新取得上下文。
                             active: calibrationPage.sceneActivated
@@ -158,7 +181,7 @@ Item {
                         TechButton {
                             text: "手眼标定"
                             Layout.preferredWidth: 120 * UiMetrics.uiScale
-                            Layout.preferredHeight: 36 * UiMetrics.uiScale
+                            Layout.preferredHeight: Theme.heightControlPrimary * UiMetrics.uiScale
                             onClicked: calibrationPage.openCalibration("handeye")
                         }
                         Item { Layout.fillWidth: true }
@@ -183,7 +206,7 @@ Item {
                 contentWidth: availableWidth
                 ColumnLayout {
                     width: robotScroll.availableWidth
-                    spacing: 10 * UiMetrics.uiScale
+                    spacing: 12 * UiMetrics.uiScale
 
                     RowLayout {
                         Layout.fillWidth: true
@@ -201,6 +224,7 @@ Item {
                         }
                         MetricCard {
                             label: "机器人"
+                            numeric: false
                             value: MachineController.connected ? "已连接" : "未连接"
                             unit: ""
                         }
@@ -218,7 +242,7 @@ Item {
                     Rectangle {
                         Layout.fillWidth: true
                         Layout.preferredHeight: robotPose.implicitHeight + 16 * UiMetrics.uiScale
-                        color: "#061326"
+                        color: Theme.bgSlot
                         border.color: Theme.divider
                         radius: ((Theme.radiusSmall) * UiMetrics.uiScale)
                         Text {
@@ -263,7 +287,7 @@ Item {
                         TechButton {
                             text: "TCP标定"
                             Layout.preferredWidth: 120 * UiMetrics.uiScale
-                            Layout.preferredHeight: 36 * UiMetrics.uiScale
+                            Layout.preferredHeight: Theme.heightControlPrimary * UiMetrics.uiScale
                             onClicked: calibrationPage.openCalibration("tcp")
                         }
                         Item { Layout.fillWidth: true }
@@ -288,7 +312,7 @@ Item {
                 contentWidth: availableWidth
                 ColumnLayout {
                     width: controlScroll.availableWidth
-                    spacing: 10 * UiMetrics.uiScale
+                    spacing: 12 * UiMetrics.uiScale
 
                     RowLayout {
                         Layout.fillWidth: true
@@ -327,7 +351,7 @@ Item {
                     Rectangle {
                         Layout.fillWidth: true
                         Layout.preferredHeight: controlState.implicitHeight + 16 * UiMetrics.uiScale
-                        color: "#061326"
+                        color: Theme.bgSlot
                         border.color: Theme.divider
                         radius: ((Theme.radiusSmall) * UiMetrics.uiScale)
                         Text {
@@ -355,14 +379,14 @@ Item {
                     GridLayout {
                         Layout.fillWidth: true
                         columns: 2
-                        columnSpacing: 10 * UiMetrics.uiScale
-                        rowSpacing: 6 * UiMetrics.uiScale
+                        columnSpacing: 12 * UiMetrics.uiScale
+                        rowSpacing: 8 * UiMetrics.uiScale
 
                         Repeater {
                             model: 6
                             delegate: RowLayout {
                                 Layout.fillWidth: true
-                                spacing: 6 * UiMetrics.uiScale
+                                spacing: 8 * UiMetrics.uiScale
                                 Text {
                                     Layout.preferredWidth: 34 * UiMetrics.uiScale
                                     text: "A" + (index + 1)
@@ -438,12 +462,12 @@ Item {
                 contentWidth: availableWidth
                 ColumnLayout {
                     width: parameterScroll.availableWidth
-                    spacing: 10 * UiMetrics.uiScale
+                    spacing: 12 * UiMetrics.uiScale
                     Text {
                         Layout.fillWidth: true
                         text: "系统参数 · 当前控制器值（只读）"
                         color: Theme.textPrimary
-                        font.pixelSize: (17 * UiMetrics.uiScale)
+                        font.pixelSize: Theme.fontSizeCardTitle * UiMetrics.uiScale
                         wrapMode: Text.Wrap
                     }
                     Repeater {
@@ -456,10 +480,10 @@ Item {
                         ]
                         Rectangle {
                             Layout.fillWidth: true
-                            Layout.preferredHeight: (52 * UiMetrics.uiScale)
+                            Layout.preferredHeight: 48 * UiMetrics.uiScale
                             color: Theme.bgPanel1
                             border.color: Theme.divider
-                            radius: (5 * UiMetrics.uiScale)
+                            radius: (Theme.radiusSmall * UiMetrics.uiScale)
                             RowLayout {
                                 anchors.fill: parent
                                 anchors.margins: (12 * UiMetrics.uiScale)
@@ -467,12 +491,15 @@ Item {
                                     Layout.fillWidth: true
                                     text: modelData[0]
                                     color: Theme.textSecondary
-                                    font.pixelSize: (15 * UiMetrics.uiScale)
+                                    font.pixelSize: Theme.fontSizeNormal * UiMetrics.uiScale
                                 }
                                 Text {
                                     text: modelData[1]
                                     color: Theme.textPrimary
-                                    font.pixelSize: (15 * UiMetrics.uiScale)
+                                    font.family: UiMetrics.fontFamilyMono
+                                    font.pixelSize: Theme.fontSizeNormal * UiMetrics.uiScale
+                                    Layout.preferredWidth: 120 * UiMetrics.uiScale
+                                    horizontalAlignment: Text.AlignRight
                                 }
                             }
                         }
@@ -482,7 +509,7 @@ Item {
                         text: "参数来自现有控制器；当前未连接真实工艺执行。"
                         color: Theme.textSecondary
                         wrapMode: Text.Wrap
-                        font.pixelSize: (12 * UiMetrics.uiScale)
+                        font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale
                     }
                 }
             }

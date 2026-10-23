@@ -71,11 +71,11 @@ Dialog {
         }
         Rectangle {
             anchors.fill: parent
-            anchors.margins: 2
+            anchors.margins: 4
             radius: ((Theme.radiusMedium) * UiMetrics.uiScale)
             gradient: Gradient {
-                GradientStop { position: 0.0; color: "#0A2844" }
-                GradientStop { position: 1.0; color: "#041024" }
+                GradientStop { position: 0.0; color: Theme.bgCardTop }
+                GradientStop { position: 1.0; color: Theme.bgCardBottom }
             }
             border.color: Theme.divider
             border.width: 1
@@ -89,7 +89,7 @@ Dialog {
         font.bold: true
         padding: 16 * UiMetrics.uiScale
         style: Text.Sunken
-        styleColor: "#4D00C8FF"
+        styleColor: Theme.primaryCyanBorder
     }
 
     contentItem: ColumnLayout {
@@ -102,7 +102,7 @@ Dialog {
 
             RowLayout {
                 visible: CalibrationController.calibrationType === "hand_eye"
-                spacing: 6 * UiMetrics.uiScale
+                spacing: 8 * UiMetrics.uiScale
                 Text {
                     text: "安装方式"
                     color: Theme.textSecondary
@@ -112,16 +112,16 @@ Dialog {
                     text: "眼在手上"
                     implicitHeight: 30 * UiMetrics.uiScale
                     implicitWidth: 90 * UiMetrics.uiScale
-                    buttonColor: CalibrationController.mounting === "eye_in_hand" ? Theme.accent : "#2E6DA4"
-                    buttonColor2: CalibrationController.mounting === "eye_in_hand" ? Theme.accentDeep : "#1B4A78"
+                    buttonColor: CalibrationController.mounting === "eye_in_hand" ? Theme.accent : Theme.primaryCyan
+                    buttonColor2: CalibrationController.mounting === "eye_in_hand" ? Theme.accentDeep : Theme.accentDeep
                     onClicked: CalibrationController.mounting = "eye_in_hand"
                 }
                 TechButton {
                     text: "眼在手外"
                     implicitHeight: 30 * UiMetrics.uiScale
                     implicitWidth: 90 * UiMetrics.uiScale
-                    buttonColor: CalibrationController.mounting === "eye_to_hand" ? Theme.accent : "#2E6DA4"
-                    buttonColor2: CalibrationController.mounting === "eye_to_hand" ? Theme.accentDeep : "#1B4A78"
+                    buttonColor: CalibrationController.mounting === "eye_to_hand" ? Theme.accent : Theme.primaryCyan
+                    buttonColor2: CalibrationController.mounting === "eye_to_hand" ? Theme.accentDeep : Theme.accentDeep
                     onClicked: CalibrationController.mounting = "eye_to_hand"
                 }
             }
@@ -130,8 +130,8 @@ Dialog {
 
             Rectangle {
                 Layout.preferredWidth: 360 * UiMetrics.uiScale
-                Layout.preferredHeight: 30 * UiMetrics.uiScale
-                color: "#061326"
+                Layout.preferredHeight: Theme.heightControl * UiMetrics.uiScale
+                color: Theme.bgSlot
                 border.color: Theme.divider
                 radius: 4
                 Text {
@@ -162,19 +162,19 @@ Dialog {
             // 按内容自适应高度，避免输入框被面板下边框裁切。
             Layout.preferredHeight: inputLayout.implicitHeight + 12 * UiMetrics.uiScale
             visible: CalibrationController.calibrationType !== ""
-            color: "#061326"
+            color: Theme.bgSlot
             border.color: Theme.divider
             radius: 5 * UiMetrics.uiScale
 
             ColumnLayout {
                 id: inputLayout
                 anchors.fill: parent
-                anchors.margins: 6 * UiMetrics.uiScale
+                anchors.margins: 8 * UiMetrics.uiScale
                 spacing: 4 * UiMetrics.uiScale
 
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: 6 * UiMetrics.uiScale
+                    spacing: 8 * UiMetrics.uiScale
                     Text {
                         objectName: "flangePoseLabel"
                         Layout.preferredWidth: 66 * UiMetrics.uiScale
@@ -236,7 +236,7 @@ Dialog {
                 RowLayout {
                     visible: CalibrationController.calibrationType === "hand_eye"
                     Layout.fillWidth: true
-                    spacing: 6 * UiMetrics.uiScale
+                    spacing: 8 * UiMetrics.uiScale
                     Text {
                         objectName: "targetPoseLabel"
                         Layout.preferredWidth: 66 * UiMetrics.uiScale
@@ -289,19 +289,19 @@ Dialog {
             Layout.fillHeight: true
             Layout.preferredHeight: 190 * UiMetrics.uiScale
             Layout.minimumHeight: 170 * UiMetrics.uiScale
-            spacing: 10 * UiMetrics.uiScale
+            spacing: 12 * UiMetrics.uiScale
 
             Rectangle {
                 objectName: "calibrationSteps"
                 Layout.preferredWidth: 190 * UiMetrics.uiScale
                 Layout.fillHeight: true
-                color: "#061326"
+                color: Theme.bgSlot
                 border.color: Theme.divider
                 radius: 5 * UiMetrics.uiScale
                 ColumnLayout {
                     anchors.fill: parent
                     anchors.margins: 8 * UiMetrics.uiScale
-                    spacing: 6 * UiMetrics.uiScale
+                    spacing: 8 * UiMetrics.uiScale
                     Text {
                         text: "标定步骤"
                         color: Theme.textSecondary
@@ -311,7 +311,7 @@ Dialog {
                         model: CalibrationController.steps
                         delegate: RowLayout {
                             Layout.fillWidth: true
-                            spacing: 6 * UiMetrics.uiScale
+                            spacing: 8 * UiMetrics.uiScale
                             Rectangle {
                                 Layout.preferredWidth: 20 * UiMetrics.uiScale
                                 Layout.preferredHeight: 20 * UiMetrics.uiScale
@@ -354,7 +354,7 @@ Dialog {
             Rectangle {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                color: "#061326"
+                color: Theme.bgSlot
                 border.color: Theme.divider
                 radius: 5 * UiMetrics.uiScale
                 ColumnLayout {
@@ -385,8 +385,8 @@ Dialog {
                         model: CalibrationController.samples
                         delegate: Rectangle {
                             width: ListView.view.width
-                            height: 40 * UiMetrics.uiScale
-                            color: index % 2 === 0 ? "transparent" : "#0A1B2E"
+                            height: Theme.heightControl * UiMetrics.uiScale
+                            color: index % 2 === 0 ? "transparent" : Theme.bgCardTop
                             RowLayout {
                                 anchors.fill: parent
                                 spacing: 4 * UiMetrics.uiScale
@@ -456,7 +456,7 @@ Dialog {
         // 误差与结果
         RowLayout {
             Layout.fillWidth: true
-            spacing: 10 * UiMetrics.uiScale
+            spacing: 12 * UiMetrics.uiScale
             MetricCard {
                 Layout.preferredWidth: 150 * UiMetrics.uiScale
                 label: "样本数量（" + CalibrationController.sampleHint + "）"
@@ -473,13 +473,13 @@ Dialog {
             Rectangle {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 64 * UiMetrics.uiScale
-                color: "#061326"
+                color: Theme.bgSlot
                 border.color: Theme.divider
                 radius: 5 * UiMetrics.uiScale
                 ColumnLayout {
                     anchors.fill: parent
                     anchors.margins: 8 * UiMetrics.uiScale
-                    spacing: 2 * UiMetrics.uiScale
+                    spacing: 4 * UiMetrics.uiScale
                     Text {
                         Layout.fillWidth: true
                         text: CalibrationController.resultReady
@@ -510,7 +510,7 @@ Dialog {
         RowLayout {
             Layout.fillWidth: true
             visible: CalibrationController.calibrationType === "tcp"
-            spacing: 10 * UiMetrics.uiScale
+            spacing: 12 * UiMetrics.uiScale
             Text {
                 text: "工具负载"
                 color: Theme.textSecondary
@@ -532,9 +532,10 @@ Dialog {
                     }
                     TextField {
                         Layout.preferredWidth: 80 * UiMetrics.uiScale
-                        Layout.preferredHeight: 30 * UiMetrics.uiScale
+                        Layout.preferredHeight: Theme.heightControl * UiMetrics.uiScale
                         text: dialog.loadValue(modelData[1]).toFixed(1)
                         color: Theme.textPrimary
+                        font.family: UiMetrics.fontFamilyMono
                         font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
                         horizontalAlignment: TextInput.AlignHCenter
                         verticalAlignment: TextInput.AlignVCenter
@@ -590,14 +591,14 @@ Dialog {
             TechButton {
                 text: "重置"
                 Layout.fillWidth: true
-                buttonColor: "#2E6DA4"; buttonColor2: "#1B4A78"
+                buttonColor: Theme.primaryCyan; buttonColor2: Theme.accentDeep
                 enabled: CalibrationController.calibrationType !== ""
                 onClicked: CalibrationController.reset()
             }
             TechButton {
                 text: "关闭"
                 Layout.fillWidth: true
-                buttonColor: "#2E6DA4"; buttonColor2: "#1B4A78"
+                buttonColor: Theme.primaryCyan; buttonColor2: Theme.accentDeep
                 onClicked: dialog.close()
             }
         }

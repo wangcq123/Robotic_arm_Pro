@@ -5,8 +5,8 @@ import QtQuick.Layouts 1.15
 Rectangle {
     id: sideNav
     objectName: "sideNavigation"
-    color: "#030A14"
-    border.color: Theme.divider
+    color: Theme.bgCanvas
+    border.color: Theme.borderMuted
     border.width: 1
 
     property int currentIndex: 0
@@ -25,7 +25,7 @@ Rectangle {
     ListView {
         id: navList
         anchors.fill: parent
-        anchors.margins: 6 * UiMetrics.uiScale
+        anchors.margins: Theme.space8 * UiMetrics.uiScale
         model: pages
         spacing: 0
         interactive: false
@@ -36,29 +36,19 @@ Rectangle {
             highlighted: index === sideNav.currentIndex
 
             background: Item {
-                // 选中项外发光
-                Rectangle {
-                    visible: highlighted
-                    anchors.fill: parent
-                    anchors.margins: 6 * UiMetrics.uiScale
-                    radius: 12 * UiMetrics.uiScale
-                    color: Theme.accent
-                    opacity: 0.18
-                }
-
                 // 选中项渐变主体（左亮右暗）
                 Rectangle {
                     visible: highlighted
                     anchors.fill: parent
-                    anchors.margins: 8 * UiMetrics.uiScale
-                    radius: 10 * UiMetrics.uiScale
+                    anchors.margins: Theme.space8 * UiMetrics.uiScale
+                    radius: Theme.radiusMedium * UiMetrics.uiScale
                     gradient: Gradient {
                         orientation: Gradient.Horizontal
-                        GradientStop { position: 0.0; color: "#1B7FB4" }
-                        GradientStop { position: 0.55; color: "#0D4A73" }
-                        GradientStop { position: 1.0; color: "#072A44" }
+                        GradientStop { position: 0.0; color: Theme.primaryCyan }
+                        GradientStop { position: 0.55; color: Theme.primaryCyanBorder }
+                        GradientStop { position: 1.0; color: Theme.bgCardBottom }
                     }
-                    border.color: "#5500C8FF"
+                    border.color: Theme.primaryCyanSoft
                     border.width: 1
                 }
 
@@ -66,9 +56,9 @@ Rectangle {
                 Rectangle {
                     visible: !highlighted && hovered
                     anchors.fill: parent
-                    anchors.margins: 8 * UiMetrics.uiScale
-                    radius: 10 * UiMetrics.uiScale
-                    color: "#0A2A44"
+                    anchors.margins: Theme.space8 * UiMetrics.uiScale
+                    radius: Theme.radiusMedium * UiMetrics.uiScale
+                    color: Theme.bgCardTop
                     opacity: 0.5
                 }
             }
@@ -79,17 +69,17 @@ Rectangle {
 
                 Text {
                     text: modelData.icon
-                    color: highlighted ? "#7FE6FF" : "#C9E4F8"
-                    font.pixelSize: ((24) * UiMetrics.uiScale)
+                    color: highlighted ? Theme.primaryCyan : Theme.textBody
+                    font.pixelSize: 20 * UiMetrics.uiScale
                     style: highlighted ? Text.Sunken : Text.Normal
-                    styleColor: highlighted ? "#9900C8FF" : "#00000000"
+                    styleColor: highlighted ? Theme.primaryCyanBorder : "transparent"
                     anchors.verticalCenter: parent.verticalCenter
                 }
                 Text {
                     visible: !rootWindow.narrowMode
                     text: modelData.name
-                    color: highlighted ? "#8FE9FF" : "#E6F1FA"
-                    font.pixelSize: ((16) * UiMetrics.uiScale)
+                    color: highlighted ? Theme.primaryCyan : Theme.textTitle
+                    font.pixelSize: Theme.fontSizeNormal * UiMetrics.uiScale
                     font.bold: highlighted
                     anchors.verticalCenter: parent.verticalCenter
                 }

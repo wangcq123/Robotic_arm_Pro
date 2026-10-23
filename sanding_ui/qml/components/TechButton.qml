@@ -1,65 +1,54 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15
 
-// 渐变发光按钮：蓝青渐变填充 + 霓虹光晕描边 + 悬停提亮
+// 标准按钮：单层填充 + 1px 边框；高度由令牌决定（32 / 36）
 Button {
     id: techButton
 
-    property color buttonColor: Theme.accent
-    property color buttonColor2: Theme.accentDeep
-    property bool glow: true
+    property color buttonColor: Theme.primaryCyan
+    property color buttonColor2: Theme.primaryCyan
+    property bool glow: false
+    property bool primary: false
 
     opacity: enabled ? 1 : 0.4
+    hoverEnabled: true
 
-    implicitHeight: 38 * UiMetrics.uiScale
+    implicitHeight: (primary ? Theme.heightControlPrimary : Theme.heightControl)
+                    * UiMetrics.uiScale
     implicitWidth: 120 * UiMetrics.uiScale
 
     background: Rectangle {
-        id: bg
-        radius: ((Theme.radiusSmall) * UiMetrics.uiScale) + 2
+        radius: ((Theme.radiusSmall) * UiMetrics.uiScale)
         color: "transparent"
-
-        // 外层霓虹光晕
-        Rectangle {
-            anchors.fill: parent
-            radius: bg.radius
-            color: "transparent"
-            border.color: techButton.buttonColor
-            border.width: 2 * UiMetrics.uiScale
-            opacity: techButton.glow ? (techButton.hovered ? 0.5 : 0.28)
-                                     : (techButton.hovered ? 0.3 : 0)
-        }
-
-        // 渐变主体
-        Rectangle {
-            anchors.fill: parent
-            anchors.margins: 2 * UiMetrics.uiScale
-            radius: ((Theme.radiusSmall) * UiMetrics.uiScale)
-            gradient: Gradient {
-                GradientStop {
-                    position: 0.0
-                    color: techButton.hovered
-                           ? Qt.lighter(techButton.buttonColor, 1.18)
-                           : techButton.buttonColor
-                }
-                GradientStop {
-                    position: 1.0
-                    color: techButton.pressed
-                           ? Qt.darker(techButton.buttonColor2, 1.25)
-                           : techButton.buttonColor2
-                }
+        gradient: Gradient {
+            GradientStop {
+                position: 0.0
+                color: Qt.rgba(techButton.buttonColor.r, techButton.buttonColor.g,
+                               techButton.buttonColor.b,
+                               techButton.pressed ? 0.28 : (techButton.hovered ? 0.22 : 0.14))
             }
-            border.color: Qt.lighter(techButton.buttonColor, 1.35)
-            border.width: 1
+            GradientStop {
+                position: 1.0
+                color: Qt.rgba(techButton.buttonColor2.r, techButton.buttonColor2.g,
+                               techButton.buttonColor2.b,
+                               techButton.pressed ? 0.14 : 0.08)
+            }
         }
+        border.color: Qt.rgba(techButton.buttonColor.r, techButton.buttonColor.g,
+                              techButton.buttonColor.b,
+                              techButton.enabled ? 0.55 : 0.25)
+        border.width: 1
     }
 
     contentItem: Text {
         text: techButton.text
-        color: "#FFFFFF"
-        font.pixelSize: ((Theme.fontSizeButton) * UiMetrics.uiScale)
-        font.bold: true
+        color: techButton.enabled ? Theme.textTitle : Theme.textUnit
+        font.pixelSize: Theme.fontSizeButton * UiMetrics.uiScale
+        font.bold: techButton.primary || techButton.hovered
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
+        elide: Text.ElideRight
+        leftPadding: Theme.space12 * UiMetrics.uiScale
+        rightPadding: Theme.space12 * UiMetrics.uiScale
     }
 }

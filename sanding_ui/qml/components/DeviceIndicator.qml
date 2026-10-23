@@ -1,7 +1,7 @@
 import QtQuick 2.15
 
 Row {
-    spacing: 6 * UiMetrics.uiScale
+    spacing: 8 * UiMetrics.uiScale
     property string label: ""
     property int status: 0
 
@@ -25,7 +25,7 @@ Row {
         }
         Rectangle {
             anchors.fill: parent
-            anchors.margins: 2 * UiMetrics.uiScale
+            anchors.margins: 4 * UiMetrics.uiScale
             radius: width / 2
             color: {
                 switch(status) {
@@ -37,10 +37,10 @@ Row {
             }
             border.color: {
                 switch(status) {
-                    case 1: return "#8AFFD0"
-                    case 2: return "#FFE19A"
-                    case 3: return "#FF9A9A"
-                    default: return "#9FB8D8"
+                    case 1: return Theme.successGreen
+                    case 2: return Theme.warningAmber
+                    case 3: return Theme.dangerRed
+                    default: return Theme.textLabel
                 }
             }
             border.width: 1

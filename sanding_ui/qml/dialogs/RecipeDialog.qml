@@ -28,11 +28,11 @@ Dialog {
         // 渐变主体
         Rectangle {
             anchors.fill: parent
-            anchors.margins: 2
+            anchors.margins: 4
             radius: ((Theme.radiusMedium) * UiMetrics.uiScale)
             gradient: Gradient {
-                GradientStop { position: 0.0; color: "#0A2844" }
-                GradientStop { position: 1.0; color: "#041024" }
+                GradientStop { position: 0.0; color: Theme.bgCardTop }
+                GradientStop { position: 1.0; color: Theme.bgCardBottom }
             }
             border.color: Theme.divider
             border.width: 1
@@ -46,7 +46,7 @@ Dialog {
         font.bold: true
         padding: 16 * UiMetrics.uiScale
         style: Text.Sunken
-        styleColor: "#4D00C8FF"
+        styleColor: Theme.primaryCyanBorder
     }
 
     contentItem: ColumnLayout {
@@ -65,7 +65,7 @@ Dialog {
         RowLayout {
             TechButton { text: "新建"; onClicked: RecipeManager.newRecipe("新配方") }
             TechButton { text: "保存"; onClicked: RecipeManager.saveRecipe(RecipeManager.currentRecipe, {}) }
-            TechButton { text: "关闭"; buttonColor: "#2E6DA4"; buttonColor2: "#1B4A78"; onClicked: recipeDialog.close() }
+            TechButton { text: "关闭"; buttonColor: Theme.primaryCyan; buttonColor2: Theme.accentDeep; onClicked: recipeDialog.close() }
         }
     }
 }

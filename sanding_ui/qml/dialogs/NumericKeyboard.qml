@@ -31,11 +31,11 @@ Dialog {
         // 渐变主体
         Rectangle {
             anchors.fill: parent
-            anchors.margins: 2
+            anchors.margins: 4
             radius: ((Theme.radiusMedium) * UiMetrics.uiScale)
             gradient: Gradient {
-                GradientStop { position: 0.0; color: "#0A2844" }
-                GradientStop { position: 1.0; color: "#041024" }
+                GradientStop { position: 0.0; color: Theme.bgCardTop }
+                GradientStop { position: 1.0; color: Theme.bgCardBottom }
             }
             border.color: Theme.divider
             border.width: 1
@@ -64,10 +64,10 @@ Dialog {
             Repeater {
                 model: ["1","2","3","4","5","6","7","8","9",".","0","⌫"]
                 TechButton {
-                    Layout.preferredWidth: 56 * UiMetrics.uiScale; Layout.preferredHeight: 44 * UiMetrics.uiScale
+                    Layout.preferredWidth: 56 * UiMetrics.uiScale; Layout.preferredHeight: 48 * UiMetrics.uiScale
                     text: modelData
-                    buttonColor: modelData === "⌫" ? "#2E6DA4" : Theme.accent
-                    buttonColor2: modelData === "⌫" ? "#1B4A78" : Theme.accentDeep
+                    buttonColor: modelData === "⌫" ? Theme.primaryCyan : Theme.accent
+                    buttonColor2: modelData === "⌫" ? Theme.accentDeep : Theme.accentDeep
                     onClicked: {
                         if (text === "⌫") numpad.value = numpad.value.slice(0, -1)
                         else numpad.value += text
@@ -83,7 +83,7 @@ Dialog {
             }
             TechButton {
                 text: "取消"; Layout.fillWidth: true
-                buttonColor: "#2E6DA4"; buttonColor2: "#1B4A78"
+                buttonColor: Theme.primaryCyan; buttonColor2: Theme.accentDeep
                 onClicked: numpad.close()
             }
         }

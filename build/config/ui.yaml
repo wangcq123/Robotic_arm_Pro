@@ -1,7 +1,8 @@
 # 界面配置
 theme: "dark"
 language: "zh_CN"
-fontFamily: "Noto Sans CJK SC"
+fontFamily: "HarmonyOS Sans SC"
+fontFamilyMono: "JetBrains Mono"
 designWidth: 1280
 designHeight: 800
 minScale: 0.75

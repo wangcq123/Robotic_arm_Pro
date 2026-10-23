@@ -38,7 +38,7 @@ ApplicationWindow {
     }
     TechGlow {
         anchors.fill: parent
-        glowColor: "#0A4FA8"
+        glowColor: Theme.accentDeep
         centerX: parent.width * 0.25
         centerY: parent.height * 1.05
         maxRadius: parent.width * 0.6
@@ -52,7 +52,7 @@ ApplicationWindow {
         // Top status bar
         TopStatusBar {
             Layout.fillWidth: true
-            Layout.preferredHeight: 86 * UiMetrics.uiScale
+            Layout.preferredHeight: Theme.heightTopBar * UiMetrics.uiScale
         }
 
         // Middle area
@@ -83,7 +83,7 @@ ApplicationWindow {
                     onPaint: {
                         var ctx = getContext("2d")
                         ctx.clearRect(0, 0, width, height)
-                        ctx.strokeStyle = "#0C3D65"
+                        ctx.strokeStyle = Theme.borderMuted
                         ctx.lineWidth = 1
                         var gap = 32 * UiMetrics.uiScale
                         for (var x = 0; x < width; x += gap) {
@@ -108,7 +108,7 @@ ApplicationWindow {
                 StackLayout {
                     id: contentStack
                     anchors.fill: parent
-                    anchors.margins: 10 * UiMetrics.uiScale
+                    anchors.margins: Theme.space12 * UiMetrics.uiScale
                     currentIndex: sideNav.currentIndex
 
                     DashboardPage {}
@@ -133,7 +133,7 @@ ApplicationWindow {
         // Bottom alarm bar
         AlarmBar {
             Layout.fillWidth: true
-            Layout.preferredHeight: 36 * UiMetrics.uiScale
+            Layout.preferredHeight: Theme.heightStatusBar * UiMetrics.uiScale
         }
     }
 

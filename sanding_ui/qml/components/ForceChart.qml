@@ -1,46 +1,43 @@
 import QtQuick 2.15
 
+// 力控曲线：单层边框 + 背景层级；刷新频率由 ui.yaml 的 curveRefreshHz 驱动
 Rectangle {
     id: chartCard
     color: "transparent"
     radius: ((Theme.radiusMedium) * UiMetrics.uiScale)
 
     property string chartTitle: "力控曲线"
-    // 实时力曲线接入后按 ui.yaml 的 curveRefreshHz 刷新；当前仍为静态演示数据。
     readonly property int refreshHz: UiMetrics.curveRefreshHz
 
     implicitHeight: 150 * UiMetrics.uiScale
     implicitWidth: 400 * UiMetrics.uiScale
 
-    // 霓虹光晕边框
-    Rectangle {
-        anchors.fill: parent
-        radius: chartCard.radius + 2
-        color: "transparent"
-        border.color: Theme.accent
-        border.width: 2 * UiMetrics.uiScale
-        opacity: 0.14
-    }
-
-    // 渐变主体
     Rectangle {
         anchors.fill: parent
         radius: chartCard.radius
         gradient: Gradient {
-            GradientStop { position: 0.0; color: "#0A2440" }
-            GradientStop { position: 1.0; color: "#051428" }
+            GradientStop { position: 0.0; color: Theme.bgCardTop }
+            GradientStop { position: 1.0; color: Theme.bgCardBottom }
         }
-        border.color: Theme.divider
+        border.color: Theme.borderMuted
         border.width: 1
     }
 
     Text {
         text: chartTitle
-        color: Theme.textSecondary
-        font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
+        color: Theme.textLabel
+        font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale
         anchors.left: parent.left
         anchors.top: parent.top
-        anchors.margins: 8 * UiMetrics.uiScale
+        anchors.margins: Theme.space8 * UiMetrics.uiScale
+    }
+
+    Timer {
+        // 实时力数据接入后替换 Canvas.tick() 的演示序列；间隔由配置频率决定。
+        interval: Math.max(16, 1000 / Math.max(1, chartCard.refreshHz))
+        repeat: true
+        running: true
+        onTriggered: chartCanvas.tick()
     }
 
     Canvas {
@@ -49,20 +46,29 @@ Rectangle {
         anchors.right: parent.right
         anchors.top: parent.top
         anchors.bottom: parent.bottom
-        anchors.topMargin: 28 * UiMetrics.uiScale
-        anchors.margins: 8 * UiMetrics.uiScale
+        anchors.topMargin: Theme.space24 * UiMetrics.uiScale
+        anchors.margins: Theme.space8 * UiMetrics.uiScale
 
         property var data: [0, 5, 12, 8, 15, 10, 22, 18, 25, 20, 28, 24]
         property real maxVal: 30
+        property real phase: 0
+
+        function tick() {
+            // 演示序列滚动；真实数据接入后替换为采样值。
+            phase += 0.35
+            var next = data.slice(1)
+            next.push(15 + 10 * Math.sin(phase))
+            data = next
+            requestPaint()
+        }
 
         onPaint: {
             var ctx = getContext("2d")
             ctx.clearRect(0, 0, width, height)
             if (data.length < 2) return
 
-            // 网格线
-            ctx.strokeStyle = Theme.divider
-            ctx.lineWidth = 0.5
+            ctx.strokeStyle = Theme.borderMuted
+            ctx.lineWidth = 1
             ctx.globalAlpha = 0.5
             for (var i = 1; i < 4; i++) {
                 var gy = height * i / 4
@@ -72,10 +78,9 @@ Rectangle {
 
             var stepX = width / (data.length - 1)
 
-            // 曲线下方渐变填充（发光体积感）
             var grad = ctx.createLinearGradient(0, 0, 0, height)
-            grad.addColorStop(0, "rgba(0,200,255,0.28)")
-            grad.addColorStop(1, "rgba(0,200,255,0.02)")
+            grad.addColorStop(0, "rgba(0,229,255,0.28)")
+            grad.addColorStop(1, "rgba(0,229,255,0.02)")
             ctx.beginPath()
             for (var k = 0; k < data.length; k++) {
                 var px = k * stepX
@@ -89,9 +94,8 @@ Rectangle {
             ctx.fillStyle = grad
             ctx.fill()
 
-            // 外层光晕曲线（粗、半透明）
-            ctx.strokeStyle = "rgba(0,200,255,0.30)"
-            ctx.lineWidth = 5
+            ctx.strokeStyle = "rgba(0,229,255,0.30)"
+            ctx.lineWidth = 3
             ctx.lineJoin = "round"
             ctx.lineCap = "round"
             ctx.beginPath()
@@ -103,9 +107,8 @@ Rectangle {
             }
             ctx.stroke()
 
-            // 内层高亮曲线
-            ctx.strokeStyle = "#4ADBFF"
-            ctx.lineWidth = 1.6
+            ctx.strokeStyle = Theme.primaryCyan
+            ctx.lineWidth = 2
             ctx.beginPath()
             for (var n = 0; n < data.length; n++) {
                 var nx = n * stepX
@@ -115,8 +118,8 @@ Rectangle {
             }
             ctx.stroke()
 
-            ctx.fillStyle = Theme.textDisabled
-            ctx.font = (10 * UiMetrics.uiScale) + "px sans-serif"
+            ctx.fillStyle = Theme.textUnit
+            ctx.font = (Theme.fontSizeUnit * UiMetrics.uiScale) + "px \"" + UiMetrics.fontFamilyMono + "\""
             ctx.fillText("0", 2, height - 2)
             ctx.fillText(maxVal + " N", 2, 12)
         }

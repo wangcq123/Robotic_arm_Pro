@@ -5,6 +5,9 @@
 #include <atomic>
 #include <limits>
 #include <stdexcept>
+#include <algorithm>
+#include <cmath>
+#include <QSet>
 #include <QGuiApplication>
 #include <QSurfaceFormat>
 #include <QScreen>
@@ -17,6 +20,11 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QStandardPaths>
+#include <QFontDatabase>
+#include <QDir>
+#include <QDirIterator>
+#include <QRegularExpression>
+#include <QColor>
 #include "sanding_ui/workflow_controller.h"
 #include "sanding_ui/calibration_controller.h"
 #include "sanding_ui/config_loader.h"
@@ -36,6 +44,28 @@
 #include "sanding_ui/ui_metrics_provider.h"
 #include "sanding_ui/step_geometry.h"
 using namespace sanding_ui;
+
+namespace
+{
+double linearChannel(double value)
+{
+    return value <= 0.03928 ? value / 12.92 : std::pow((value + 0.055) / 1.055, 2.4);
+}
+
+double relativeLuminance(const QColor &color)
+{
+    return 0.2126 * linearChannel(color.redF())
+        + 0.7152 * linearChannel(color.greenF())
+        + 0.0722 * linearChannel(color.blueF());
+}
+
+double contrastRatio(const QColor &foreground, const QColor &background)
+{
+    const double a = relativeLuminance(foreground);
+    const double b = relativeLuminance(background);
+    return (std::max(a, b) + 0.05) / (std::min(a, b) + 0.05);
+}
+} // namespace
 
 // 可控后端不访问设备；闸门用于复现连接/采集期间断开、切换和请求重叠。
 struct CameraProbe {
@@ -846,6 +876,73 @@ alarms:
         cam.disconnectCamera(); QVERIFY(cam.busy());
         probe->gate.release(); QTRY_VERIFY(!cam.busy()); QVERIFY(!cam.isConnected());
     }
+    void themeTokensAndContrast() {
+        ThemeProvider theme;
+        QCOMPARE(theme.bgCanvas(), QColor("#050A10"));
+        QCOMPARE(theme.bgCardTop(), QColor("#0E1A2B"));
+        QCOMPARE(theme.bgCardBottom(), QColor("#08111C"));
+        QCOMPARE(theme.bgSlot(), QColor("#060D16"));
+        QCOMPARE(theme.primaryCyan(), QColor("#00E5FF"));
+        QCOMPARE(theme.successGreen(), QColor("#00FF9D"));
+        QCOMPARE(theme.warningAmber(), QColor("#FFB020"));
+        QCOMPARE(theme.dangerRed(), QColor("#FF4D4F"));
+        QCOMPARE(theme.borderMuted(), QColor("#162C46"));
+        QCOMPARE(theme.primaryCyanSoft().alpha(), 0x26);
+        QCOMPARE(theme.primaryCyanBorder().alpha(), 0x73);
+        QCOMPARE(theme.successGreenBorder().alpha(), 0x73);
+        QCOMPARE(theme.dangerRedSoft().alpha(), 0x26);
+        QCOMPARE(theme.bgMain(), theme.bgCanvas());
+        QCOMPARE(theme.bgPanel1(), theme.bgCardTop());
+        QCOMPARE(theme.bgPanel2(), theme.bgSlot());
+        QCOMPARE(theme.textPrimary(), theme.textTitle());
+        QVERIFY(theme.bgCanvas() != QColor("#000000"));
+        QVERIFY(theme.textTitle() != QColor("#FFFFFF"));
+        QCOMPARE(theme.space4(), 4);
+        QCOMPARE(theme.space8(), 8);
+        QCOMPARE(theme.space12(), 12);
+        QCOMPARE(theme.space16(), 16);
+        QCOMPARE(theme.space24(), 24);
+        QCOMPARE(theme.space32(), 32);
+        QCOMPARE(theme.heightTopBar(), 48);
+        QCOMPARE(theme.heightStatusBar(), 56);
+        QCOMPARE(theme.heightPanelHeader(), 36);
+        QCOMPARE(theme.heightControl(), 32);
+        QCOMPARE(theme.heightControlPrimary(), 36);
+        QCOMPARE(theme.fontSizeMetric(), 22);
+        QCOMPARE(theme.fontSizeUnit(), 11);
+
+        QVERIFY(contrastRatio(theme.textBody(), theme.bgCardTop()) >= 4.5);
+        QVERIFY(contrastRatio(theme.textBody(), theme.bgCanvas()) >= 4.5);
+        QVERIFY(contrastRatio(theme.textTitle(), theme.bgCanvas()) >= 7.0);
+    }
+    void qmlUsesDesignTokens() {
+        const QString qmlRoot = QStringLiteral(SANDING_PROJECT_ROOT) + QStringLiteral("/sanding_ui/qml");
+        QVERIFY2(QDir(qmlRoot).exists(), qPrintable(qmlRoot));
+        const QRegularExpression hexPattern(QStringLiteral("#[0-9A-Fa-f]{6,8}"));
+        const QRegularExpression spacingPattern(
+            QStringLiteral("\\b(margins|spacing|leftMargin|rightMargin|topMargin|bottomMargin|rowSpacing|columnSpacing|padding)\\s*:\\s*([0-9]+)(?![0-9])"));
+        const QSet<int> allowed{0, 4, 8, 12, 16, 24, 32};
+        QStringList violations;
+        QDirIterator it(qmlRoot, {"*.qml"}, QDir::Files, QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            const QString path = it.next();
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            const QStringList lines = QString::fromUtf8(file.readAll()).split('\n');
+            for (int i = 0; i < lines.size(); ++i) {
+                if (hexPattern.match(lines.at(i)).hasMatch())
+                    violations.append(QStringLiteral("%1:%2 裸色值").arg(path).arg(i + 1));
+                auto match = spacingPattern.match(lines.at(i));
+                if (match.hasMatch()) {
+                    const int value = match.captured(2).toInt();
+                    if (!allowed.contains(value))
+                        violations.append(QStringLiteral("%1:%2 间距 %3 不在 4/8/12/16/24/32")
+                                              .arg(path).arg(i + 1).arg(value));
+                }
+            }
+        }
+        QVERIFY2(violations.isEmpty(), qPrintable(violations.join('\n')));
+    }
     void configPriorityAndDeviceParameters() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -994,19 +1091,24 @@ curveRefreshHz: 0
     void configUiMetricsAndNameWhitelist() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
+        const QStringList installedFonts = QFontDatabase().families();
+        QVERIFY(!installedFonts.isEmpty());
+        const QString uiFont = installedFonts.value(0);
+        const QString monoFont = installedFonts.value(1, uiFont);
         const QString uiPath = dir.filePath("ui.yaml");
         QFile ui(uiPath);
         QVERIFY(ui.open(QIODevice::WriteOnly));
-        ui.write(R"(designWidth: 1600
+        ui.write(QStringLiteral(R"(designWidth: 1600
 designHeight: 900
 minScale: 0.8
 maxScale: 2.0
 theme: "dark"
-fontFamily: "Test Font"
+fontFamily: "%1"
+fontFamilyMono: "%2"
 pointCloudPointSize: 3
 trajectoryLineWidth: 4
 curveRefreshHz: 30
-)");
+)").arg(uiFont, monoFont).toUtf8());
         ui.close();
         UiMetricsProvider metrics;
         metrics.loadConfiguration(uiPath);
@@ -1014,7 +1116,8 @@ curveRefreshHz: 30
         QCOMPARE(metrics.designHeight(), 900);
         QVERIFY(qAbs(metrics.minScale() - 0.8) < 1e-9);
         QVERIFY(qAbs(metrics.maxScale() - 2.0) < 1e-9);
-        QCOMPARE(metrics.fontFamily(), QString("Test Font"));
+        QCOMPARE(metrics.fontFamily(), uiFont);
+        QCOMPARE(metrics.fontFamilyMono(), monoFont);
         QVERIFY(qAbs(metrics.pointCloudPointSize() - 3.0) < 1e-9);
         QVERIFY(qAbs(metrics.trajectoryLineWidth() - 4.0) < 1e-9);
         QCOMPARE(metrics.curveRefreshHz(), 30);
@@ -1079,7 +1182,11 @@ curveRefreshHz: 30
         auto *panel = window->findChild<QQuickItem *>("workflowPanel");
         auto *nav = window->findChild<QObject *>("sideNavigation");
         auto *tabs = window->findChild<QObject *>("calibrationTabs");
-        QVERIFY(panel && nav && tabs);
+        auto *topBar = window->findChild<QQuickItem *>("topStatusBar");
+        auto *alarmBar = window->findChild<QQuickItem *>("alarmBar");
+        const auto pageHeaders = window->findChildren<QQuickItem *>("pageHeader");
+        QVERIFY(panel && nav && tabs && topBar && alarmBar);
+        QVERIFY(!pageHeaders.isEmpty());
         // 设备标定页固定四个独立标签：相机 / 机械臂标定 / 机械臂控制 / 参数面板。
         QCOMPARE(tabs->property("count").toInt(), 4);
         const QString shots = qEnvironmentVariable("SANDING_TEST_SCREENSHOTS");
@@ -1091,6 +1198,13 @@ curveRefreshHz: 30
             QTRY_COMPARE(window->width(), size.width());
             QTRY_COMPARE(window->height(), size.height());
             QTRY_COMPARE(metrics.uiScale(), metrics.computeScale(size.width(), size.height()));
+            QCOMPARE(qRound(topBar->height()), qRound(48 * metrics.uiScale()));
+            QCOMPARE(qRound(alarmBar->height()), qRound(56 * metrics.uiScale()));
+            for (auto *header : pageHeaders) {
+                if (!header->isVisible())
+                    continue;
+                QVERIFY(qAbs(qRound(header->height()) - qRound(36 * metrics.uiScale())) <= 1);
+            }
             QTest::qWait(300);
             for (int page = 0; page < 8; ++page) {
                 nav->setProperty("currentIndex", page);

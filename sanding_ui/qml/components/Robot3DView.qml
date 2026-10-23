@@ -15,8 +15,8 @@ Item {
     Rectangle {
         anchors.fill: parent
         gradient: Gradient {
-            GradientStop { position: 0.0; color: "#081E32" }
-            GradientStop { position: 1.0; color: "#030C18" }
+            GradientStop { position: 0.0; color: Theme.bgCardTop }
+            GradientStop { position: 1.0; color: Theme.bgCanvas }
         }
     }
 
@@ -47,13 +47,13 @@ Item {
 
             Entity {
                 components: [
-                    DirectionalLight { worldDirection: Qt.vector3d(-1, -1, -1); color: "#FFFFFF"; intensity: 1.0 },
+                    DirectionalLight { worldDirection: Qt.vector3d(-1, -1, -1); color: Theme.textTitle; intensity: 1.0 },
                     Transform { translation: Qt.vector3d(5, 6, 8) }
                 ]
             }
             Entity {
                 components: [
-                    PointLight { color: "#79C7FF"; intensity: 0.7 },
+                    PointLight { color: Theme.primaryCyan; intensity: 0.7 },
                     Transform { translation: Qt.vector3d(-5, 2, 5) }
                 ]
             }
@@ -65,7 +65,7 @@ Item {
             Entity {
                 components: [
                     GeometryRenderer { geometry: robotGeometry; primitiveType: GeometryRenderer.Triangles },
-                    PhongMaterial { diffuse: "#F26A21"; ambient: "#7B2C08"; specular: "#FFD0A8"; shininess: 45 },
+                    PhongMaterial { diffuse: Theme.modelDiffuse; ambient: Theme.modelAmbient; specular: Theme.modelSpecular; shininess: Theme.modelShininess },
                     Transform { scale3D: Qt.vector3d(0.001, 0.001, 0.001) }
                 ]
             }
@@ -118,14 +118,14 @@ Item {
     Column {
         anchors.left: parent.left
         anchors.top: parent.top
-        anchors.margins: 18 * UiMetrics.uiScale
+        anchors.margins: 16 * UiMetrics.uiScale
         spacing: 4 * UiMetrics.uiScale
-        Text { text: "KUKA  KR 210 R2700-2"; color: Theme.textPrimary; font.pixelSize: ((Theme.fontSizeLargeData) * UiMetrics.uiScale); font.bold: true }
-        Text { text: "STEP CAD MODEL  ·  DIRECT RUNTIME LOAD"; color: Theme.accent; font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale) }
+        Text { text: "KUKA  KR 210 R2700-2"; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeLargeData * UiMetrics.uiScale; font.bold: true }
+        Text { text: "STEP CAD MODEL  ·  DIRECT RUNTIME LOAD"; color: Theme.accent; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale }
         Text {
             text: robotGeometry.ready ? ("已加载  ·  " + robotGeometry.triangleCount + " triangles") : (robotGeometry.errorString.length ? robotGeometry.errorString : "后台优化并加载 STEP 模型…")
-            color: robotGeometry.ready ? "#2BCB7A" : "#F2B84B"
-            font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
+            color: robotGeometry.ready ? Theme.successGreen : Theme.warningAmber
+            font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale
         }
     }
 
@@ -136,8 +136,8 @@ Item {
         width: hint.width + 20 * UiMetrics.uiScale
         height: 30 * UiMetrics.uiScale
         radius: 4 * UiMetrics.uiScale
-        color: "#102D3D"
-        border.color: "#2BCB7A"
-        Text { id: hint; anchors.centerIn: parent; text: "拖动旋转  ·  滚轮缩放"; color: "#A9D8EE"; font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale) }
+        color: Theme.borderMuted
+        border.color: Theme.successGreen
+        Text { id: hint; anchors.centerIn: parent; text: "拖动旋转  ·  滚轮缩放"; color: Theme.textBody; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale }
     }
 }

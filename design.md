@@ -148,7 +148,7 @@ STEP 文件
 
 | 文件 | 内容 |
 |------|------|
-| `ui.yaml` | 主题、语言、字体、设计基准、缩放范围、窗口、3D 渲染、启动项 |
+| `ui.yaml` | 主题、语言、字体与等宽字体、设计基准、缩放范围、窗口、3D 渲染、启动项 |
 | `device.yaml` | 机器人（含 `robot.eki`）、相机、力传感器、主轴、工艺（sanding）、安全（safety）、标定、RSI |
 | `alarm.yaml` | 报警代码、等级、标题、详情与处理建议（`SafetyController` 启动加载） |
 
@@ -233,6 +233,18 @@ Qt 查找修复（V1.2.1）：在 find_package 前清除 `Qt5<组件>_DIR` 缓�
 通过 `SANDING_QT_ROOT`（CMake 缓存/环境变量）指定安装根目录；额外搜索当前 Conda 环境及用户的 qt515 环境。
 配置成功后将 `QT_QMAKE_EXECUTABLE` 同步为 `Qt5::qmake`，保留精确版本检查。
 
+## 9.1 视觉设计体系（2026-10-23 V1.12）
+
+- `ThemeProvider` 为颜色、背景层级、语义发光色、文字层级、间距与控件高度的单一来源；旧属性保留并映射，QML 不写裸 HEX。
+- 背景层级：`bgCanvas` → `bgCardTop/Bottom` → `bgSlot` → `bgHudOverlay`，层级优先由明度差表达。
+- 语义色：`primaryCyan`、`successGreen`、`warningAmber`、`dangerRed`，各自派生 15% 弱底与 45% 边框。
+- 卡片与按钮最多两层实线结构；装饰高光/角标为无边框元素，不计入实线层数。
+- 间距仅 4/8/12/16/24/32；顶栏 48、底栏 56、面板标题 36、标准控件 32、主控 36。
+- `UiMetricsProvider` 读取 `ui.yaml` 的 `fontFamily`/`fontFamilyMono`，按安装字体回退；主程序设置应用默认字体。
+- 动态数值使用等宽字体与 `TextMetrics` 固定宽度；Qt 5.15 无 `font.features`，`tnum` 以等宽回退实现。
+- `ForceChart` 刷新由 `UiMetrics.curveRefreshHz` 驱动。
+- 回归：`themeTokensAndContrast`、`qmlUsesDesignTokens`（裸色值/间距扫描）、`uiLayouts` 标准高度与三档布局。
+
 ## 变更记录
 
 | 日期 | 版本 | 内容 |
@@ -245,6 +257,7 @@ Qt 查找修复（V1.2.1）：在 find_package 前清除 `Qt5<组件>_DIR` 缓�
 
 | 2026-09-28 | V1.6 | 修复 TCP 位姿约束与残差、标定来源/结果失效、相机串行生命周期、演示执行联锁及 RVC 曝光增益传递；增加离线回归，真实硬件仍待验收 |
 | 2026-10-09 | V1.8 | 设备标定页拆为相机/机械臂标定/机械臂控制/参数四标签；CalibrationController 改为 TCP/手眼独立会话并支持设备变更失效；新增 RobotConnectionCard；对应 OpenSpec change 阶段3，EKI/安全/现场验证待办 |
+| 2026-10-23 | V1.12 | 赛博工业暗黑风视觉体系：令牌集中、组件降层、8px 栅格、字体回退、数值防抖与 QML 扫描回归 |
 
 ## V1.6 联锁与数据可信度
 

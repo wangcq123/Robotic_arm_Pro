@@ -32,11 +32,11 @@ Dialog {
         // 渐变主体
         Rectangle {
             anchors.fill: parent
-            anchors.margins: 2
+            anchors.margins: 4
             radius: ((Theme.radiusMedium) * UiMetrics.uiScale)
             gradient: Gradient {
-                GradientStop { position: 0.0; color: "#0A2844" }
-                GradientStop { position: 1.0; color: "#041024" }
+                GradientStop { position: 0.0; color: Theme.bgCardTop }
+                GradientStop { position: 1.0; color: Theme.bgCardBottom }
             }
             border.color: Theme.divider
             border.width: 1
@@ -50,7 +50,7 @@ Dialog {
         font.bold: true
         padding: 16 * UiMetrics.uiScale
         style: Text.Sunken
-        styleColor: "#4D00C8FF"
+        styleColor: Theme.primaryCyanBorder
     }
 
     contentItem: Text {

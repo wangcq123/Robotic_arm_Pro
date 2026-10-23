@@ -8,6 +8,7 @@
 #include <QQmlContext>
 #include <QDir>
 #include <QCoreApplication>
+#include <QFont>
 #include <QQuickWindow>
 #include <QtMath>
 #include "sanding_ui/machine_controller.h"
@@ -67,6 +68,8 @@ int main(int argc, char *argv[])
     auto *logger         = new Logger(&app);
     auto *theme          = new ThemeProvider(&app);
     auto *uiMetrics      = new UiMetricsProvider(&app);
+    // 应用级默认字体：QML Text 未显式指定 family 时统一使用配置字体。
+    app.setFont(QFont(uiMetrics->fontFamily()));
     // 点云预览点大小属于渲染参数，由 ui.yaml 统一读取后注入相机控制器。
     cameraCtrl->setPointCloudPointSize(qRound(uiMetrics->pointCloudPointSize()));
     auto *calibrationCtrl = new CalibrationController(machineCtrl, &app);

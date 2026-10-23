@@ -1,6 +1,7 @@
 import QtQuick 2.15
 import QtQuick.Layouts 1.15
 
+// 指标卡：单层边框 + 背景层级；数值使用等宽字体与固定宽度，避免刷新抖动
 Rectangle {
     id: metricCard
     color: "transparent"
@@ -9,58 +10,64 @@ Rectangle {
     property string label: ""
     property string value: ""
     property string unit: ""
+    property color valueColor: Theme.primaryCyan
+    property bool numeric: true
 
     implicitHeight: 64 * UiMetrics.uiScale
     implicitWidth: 160 * UiMetrics.uiScale
 
-    // 霓虹光晕边框
-    Rectangle {
-        anchors.fill: parent
-        radius: metricCard.radius + 2
-        color: "transparent"
-        border.color: Theme.accent
-        border.width: 2 * UiMetrics.uiScale
-        opacity: 0.14
-    }
-
-    // 渐变主体
     Rectangle {
         anchors.fill: parent
         radius: metricCard.radius
         gradient: Gradient {
-            GradientStop { position: 0.0; color: "#0A2440" }
-            GradientStop { position: 1.0; color: "#051428" }
+            GradientStop { position: 0.0; color: Theme.bgCardTop }
+            GradientStop { position: 1.0; color: Theme.bgCardBottom }
         }
-        border.color: Theme.divider
+        border.color: Theme.borderMuted
         border.width: 1
     }
 
+    TextMetrics {
+        id: valueMetrics
+        font.family: UiMetrics.fontFamilyMono
+        font.pixelSize: Theme.fontSizeMetric * UiMetrics.uiScale
+        font.bold: true
+        text: "000000.0"
+    }
+
     ColumnLayout {
-        anchors.centerIn: parent
-        spacing: 2 * UiMetrics.uiScale
+        anchors.fill: parent
+        anchors.margins: Theme.space12 * UiMetrics.uiScale
+        spacing: Theme.space4 * UiMetrics.uiScale
 
         Text {
-            text: label
-            color: Theme.textSecondary
-            font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
+            text: metricCard.label
+            color: Theme.textLabel
+            font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale
             Layout.alignment: Qt.AlignHCenter
+            elide: Text.ElideRight
         }
+
         RowLayout {
             Layout.alignment: Qt.AlignHCenter
-            spacing: 4 * UiMetrics.uiScale
+            spacing: Theme.space4 * UiMetrics.uiScale
+
             Text {
-                text: value
-                color: Theme.textPrimary
-                font.pixelSize: ((Theme.fontSizeLargeData) * UiMetrics.uiScale)
+                id: valueText
+                text: metricCard.value
+                color: metricCard.valueColor
+                font.family: UiMetrics.fontFamilyMono
+                font.pixelSize: Theme.fontSizeMetric * UiMetrics.uiScale
                 font.bold: true
-                style: Text.Sunken
-                styleColor: "#4D00C8FF"
+                Layout.preferredWidth: metricCard.numeric ? valueMetrics.width : valueText.implicitWidth
+                horizontalAlignment: Text.AlignRight
+                elide: Text.ElideRight
             }
             Text {
-                visible: unit !== ""
-                text: unit
-                color: Theme.textSecondary
-                font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
+                text: metricCard.unit
+                color: Theme.textUnit
+                font.family: UiMetrics.fontFamilyMono
+                font.pixelSize: Theme.fontSizeUnit * UiMetrics.uiScale
                 Layout.alignment: Qt.AlignBaseline
             }
         }

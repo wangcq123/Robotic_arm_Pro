@@ -4,19 +4,22 @@ import QtQuick.Layouts 1.15
 // 页面标题：发光指示块 + 发光标题 + 英文副标 + 渐变分隔线
 ColumnLayout {
     id: pageHeader
-    spacing: 6 * UiMetrics.uiScale
+    objectName: "pageHeader"
+    spacing: Theme.space4 * UiMetrics.uiScale
+    implicitHeight: Theme.heightPanelHeader * UiMetrics.uiScale
+    Layout.preferredHeight: Theme.heightPanelHeader * UiMetrics.uiScale
 
     property string title: ""
     property string subtitle: ""
 
     RowLayout {
-        spacing: 10 * UiMetrics.uiScale
+        spacing: Theme.space8 * UiMetrics.uiScale
 
         // 发光指示块
         Rectangle {
-            width: 4 * UiMetrics.uiScale
-            height: 24 * UiMetrics.uiScale
-            radius: 2 * UiMetrics.uiScale
+            width: 3 * UiMetrics.uiScale
+            height: 14 * UiMetrics.uiScale
+            radius: 1.5 * UiMetrics.uiScale
             Layout.alignment: Qt.AlignVCenter
             gradient: Gradient {
                 GradientStop { position: 0.0; color: Theme.accentSoft }
@@ -37,15 +40,15 @@ ColumnLayout {
             font.pixelSize: ((Theme.fontSizePageTitle) * UiMetrics.uiScale)
             font.bold: true
             style: Text.Sunken
-            styleColor: "#4D00C8FF"
+            styleColor: Theme.primaryCyanBorder
             Layout.alignment: Qt.AlignVCenter
         }
 
         Text {
             visible: pageHeader.subtitle !== ""
             text: pageHeader.subtitle
-            color: Theme.textDisabled
-            font.pixelSize: ((12) * UiMetrics.uiScale)
+            color: Theme.textLabel
+            font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale
             font.letterSpacing: 2
             Layout.alignment: Qt.AlignBottom
         }
@@ -59,8 +62,8 @@ ColumnLayout {
         Layout.preferredHeight: 1
         gradient: Gradient {
             GradientStop { position: 0.0; color: Theme.accent }
-            GradientStop { position: 0.6; color: "#3300C8FF" }
-            GradientStop { position: 1.0; color: "#00000000" }
+            GradientStop { position: 0.6; color: Theme.primaryCyanSoft }
+            GradientStop { position: 1.0; color: "transparent" }
         }
     }
 }

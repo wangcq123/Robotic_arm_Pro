@@ -2,8 +2,9 @@ import QtQuick 2.15
 import QtQuick.Layouts 1.15
 
 Rectangle {
-    color: "#020D1A"
-    border.color: Theme.divider
+    objectName: "alarmBar"
+    color: Theme.bgCardBottom
+    border.color: Theme.borderMuted
     border.width: 1
 
     property string alarmText: SafetyController.executionAllowed
@@ -21,9 +22,9 @@ Rectangle {
         anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
         height: 1
         gradient: Gradient {
-            GradientStop { position: 0.0; color: "#00000000" }
-            GradientStop { position: 0.5; color: "#3300C8FF" }
-            GradientStop { position: 1.0; color: "#00000000" }
+            GradientStop { position: 0.0; color: "transparent" }
+            GradientStop { position: 0.5; color: Theme.primaryCyanSoft }
+            GradientStop { position: 1.0; color: "transparent" }
         }
     }
 
@@ -44,7 +45,7 @@ Rectangle {
             }
             Rectangle {
                 anchors.fill: parent
-                anchors.margins: 2 * UiMetrics.uiScale
+                anchors.margins: 4 * UiMetrics.uiScale
                 radius: width / 2
                 color: levelColor
             }
@@ -61,35 +62,35 @@ Rectangle {
 
         // ── 右侧系统状态指示（参考科技感界面底栏）──
         RowLayout {
-            spacing: 18 * UiMetrics.uiScale
+            spacing: Theme.space16 * UiMetrics.uiScale
             Layout.alignment: Qt.AlignVCenter
 
             // 网络
             RowLayout {
-                spacing: 6 * UiMetrics.uiScale
-                Text { text: "网络"; color: Theme.textSecondary; font.pixelSize: ((12) * UiMetrics.uiScale) }
+                spacing: Theme.space8 * UiMetrics.uiScale
+                Text { text: "网络"; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale }
                 Text {
                     text: "▂▄▆"
                     color: Theme.statusNormal
-                    font.pixelSize: ((12) * UiMetrics.uiScale)
-                    style: Text.Sunken; styleColor: "#6627E59A"
+                    font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale
+                    style: Text.Sunken; styleColor: Theme.successGreenBorder
                 }
             }
             // 存储
             RowLayout {
-                spacing: 6 * UiMetrics.uiScale
-                Text { text: "存储"; color: Theme.textSecondary; font.pixelSize: ((12) * UiMetrics.uiScale) }
+                spacing: Theme.space8 * UiMetrics.uiScale
+                Text { text: "存储"; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale }
                 Rectangle {
                     width: 10 * UiMetrics.uiScale; height: 10 * UiMetrics.uiScale
                     radius: 2 * UiMetrics.uiScale; color: Theme.statusNormal
                     Layout.alignment: Qt.AlignVCenter
                 }
-                Text { text: "98%"; color: Theme.textSecondary; font.pixelSize: ((12) * UiMetrics.uiScale) }
+                Text { text: "98%"; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale }
             }
             // PLC
             RowLayout {
-                spacing: 6 * UiMetrics.uiScale
-                Text { text: "PLC"; color: Theme.textSecondary; font.pixelSize: ((12) * UiMetrics.uiScale) }
+                spacing: Theme.space8 * UiMetrics.uiScale
+                Text { text: "PLC"; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale }
                 Rectangle {
                     width: 9 * UiMetrics.uiScale; height: 9 * UiMetrics.uiScale
                     radius: width / 2; color: Theme.statusNormal
@@ -98,15 +99,15 @@ Rectangle {
             }
             // 安全等级
             RowLayout {
-                spacing: 6 * UiMetrics.uiScale
-                Text { text: "安全等级"; color: Theme.textSecondary; font.pixelSize: ((12) * UiMetrics.uiScale) }
+                spacing: Theme.space8 * UiMetrics.uiScale
+                Text { text: "安全等级"; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale }
                 Text {
                     text: "⛨"
                     color: Theme.statusWarning
-                    font.pixelSize: ((13) * UiMetrics.uiScale)
-                    style: Text.Sunken; styleColor: "#66F2B84B"
+                    font.pixelSize: Theme.fontSizeAlarm * UiMetrics.uiScale
+                    style: Text.Sunken; styleColor: Theme.warningAmberBorder
                 }
-                Text { text: SafetyController.safetyLevelLabel; color: Theme.textSecondary; font.pixelSize: ((12) * UiMetrics.uiScale) }
+                Text { text: SafetyController.safetyLevelLabel; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale }
             }
         }
     }

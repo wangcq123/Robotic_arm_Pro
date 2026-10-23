@@ -14,8 +14,8 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.preferredHeight: 200 * UiMetrics.uiScale
-            cardColorTop: "#0A2440"
-            cardColorBottom: "#051428"
+            cardColorTop: Theme.bgCardTop
+            cardColorBottom: Theme.bgCardBottom
 
             Text {
                 anchors.centerIn: parent
@@ -50,7 +50,7 @@ Item {
             }
             TechButton {
                 text: "生成轨迹"
-                Layout.preferredHeight: 36 * UiMetrics.uiScale
+                Layout.preferredHeight: Theme.heightControlPrimary * UiMetrics.uiScale
                 enabled: WorkflowController.currentStep === 3 && !WorkflowController.busy
                 onClicked: WorkflowController.generateTrajectory()
             }
@@ -58,7 +58,7 @@ Item {
                 text: "进入仿真"
                 enabled: WorkflowController.currentStep >= 4
                 onClicked: WorkflowController.openStep(4)
-                Layout.preferredHeight: 36 * UiMetrics.uiScale
+                Layout.preferredHeight: Theme.heightControlPrimary * UiMetrics.uiScale
             }
         }
     }

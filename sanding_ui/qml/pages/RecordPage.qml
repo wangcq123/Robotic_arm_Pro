@@ -21,7 +21,7 @@ Item {
         // 发光 TabBar
         Rectangle {
             Layout.fillWidth: true
-            height: 40 * UiMetrics.uiScale
+            height: Theme.heightControl * UiMetrics.uiScale
             color: "transparent"
             radius: ((Theme.radiusMedium) * UiMetrics.uiScale)
 
@@ -29,8 +29,8 @@ Item {
                 anchors.fill: parent
                 radius: parent.radius
                 gradient: Gradient {
-                    GradientStop { position: 0.0; color: "#0A2440" }
-                    GradientStop { position: 1.0; color: "#051428" }
+                    GradientStop { position: 0.0; color: Theme.bgCardTop }
+                    GradientStop { position: 1.0; color: Theme.bgCardBottom }
                 }
                 border.color: Theme.divider
                 border.width: 1
@@ -39,7 +39,7 @@ Item {
             TabBar {
                 id: recordTabs
                 anchors.fill: parent
-                anchors.margins: 3 * UiMetrics.uiScale
+                anchors.margins: 4 * UiMetrics.uiScale
                 background: Rectangle { color: "transparent" }
 
                 TabButton { text: "作业记录" }
@@ -54,16 +54,16 @@ Item {
             currentIndex: recordTabs.currentIndex
 
             TechCard {
-                cardColorTop: "#0A2440"
-                cardColorBottom: "#051428"
+                cardColorTop: Theme.bgCardTop
+                cardColorBottom: Theme.bgCardBottom
                 Text {
                     anchors.centerIn: parent; text: "作业记录列表"
                     color: Theme.textDisabled; font.pixelSize: ((Theme.fontSizeNormal) * UiMetrics.uiScale)
                 }
             }
             TechCard {
-                cardColorTop: "#0A2440"
-                cardColorBottom: "#051428"
+                cardColorTop: Theme.bgCardTop
+                cardColorBottom: Theme.bgCardBottom
                 ColumnLayout {
                     anchors.centerIn: parent
                     Text { text: "工艺配方列表"; color: Theme.textDisabled; font.pixelSize: ((Theme.fontSizeNormal) * UiMetrics.uiScale) }
@@ -74,8 +74,8 @@ Item {
                 }
             }
             TechCard {
-                cardColorTop: "#0A2440"
-                cardColorBottom: "#051428"
+                cardColorTop: Theme.bgCardTop
+                cardColorBottom: Theme.bgCardBottom
                 Text {
                     anchors.centerIn: parent; text: "报警记录列表"
                     color: Theme.textDisabled; font.pixelSize: ((Theme.fontSizeNormal) * UiMetrics.uiScale)
@@ -85,8 +85,8 @@ Item {
 
         RowLayout {
             spacing: 8 * UiMetrics.uiScale
-            TechButton { text: "保存演示结果"; enabled: WorkflowController.currentStep === 6 && !WorkflowController.busy; onClicked: resultDialog.open(); Layout.preferredHeight: 36 * UiMetrics.uiScale }
-            TechButton { text: "导出YAML"; Layout.preferredHeight: 36 * UiMetrics.uiScale }
+            TechButton { text: "保存演示结果"; enabled: WorkflowController.currentStep === 6 && !WorkflowController.busy; onClicked: resultDialog.open(); Layout.preferredHeight: Theme.heightControlPrimary * UiMetrics.uiScale }
+            TechButton { text: "导出YAML"; Layout.preferredHeight: Theme.heightControlPrimary * UiMetrics.uiScale }
             Item { Layout.fillWidth: true }
         }
     }

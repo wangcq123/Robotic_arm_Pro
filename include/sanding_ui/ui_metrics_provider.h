@@ -26,6 +26,7 @@ class UiMetricsProvider : public QObject
     Q_PROPERTY(qreal maxScale READ maxScale NOTIFY configChanged)
     Q_PROPERTY(QString themeName READ themeName NOTIFY configChanged)
     Q_PROPERTY(QString fontFamily READ fontFamily NOTIFY configChanged)
+    Q_PROPERTY(QString fontFamilyMono READ fontFamilyMono NOTIFY configChanged)
     Q_PROPERTY(qreal pointCloudPointSize READ pointCloudPointSize NOTIFY configChanged)
     Q_PROPERTY(qreal trajectoryLineWidth READ trajectoryLineWidth NOTIFY configChanged)
     Q_PROPERTY(int curveRefreshHz READ curveRefreshHz NOTIFY configChanged)
@@ -41,6 +42,7 @@ public:
     qreal maxScale() const { return m_maxScale; }
     QString themeName() const { return m_themeName; }
     QString fontFamily() const { return m_fontFamily; }
+    QString fontFamilyMono() const { return m_fontFamilyMono; }
     qreal pointCloudPointSize() const { return m_pointCloudPointSize; }
     qreal trajectoryLineWidth() const { return m_trajectoryLineWidth; }
     int curveRefreshHz() const { return m_curveRefreshHz; }
@@ -72,7 +74,8 @@ private:
     qreal m_minScale = 0.75;
     qreal m_maxScale = 1.6;
     QString m_themeName = QStringLiteral("dark");
-    QString m_fontFamily = QStringLiteral("Noto Sans CJK SC");
+    QString m_fontFamily = QStringLiteral("HarmonyOS Sans SC");
+    QString m_fontFamilyMono = QStringLiteral("JetBrains Mono");
     qreal m_pointCloudPointSize = 2.0;
     qreal m_trajectoryLineWidth = 2.0;
     int m_curveRefreshHz = 20;

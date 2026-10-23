@@ -14,8 +14,8 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.preferredHeight: 200 * UiMetrics.uiScale
-            cardColorTop: "#0A2440"
-            cardColorBottom: "#051428"
+            cardColorTop: Theme.bgCardTop
+            cardColorBottom: Theme.bgCardBottom
 
             Text {
                 anchors.centerIn: parent
@@ -50,15 +50,15 @@ Item {
             TechButton {
                 text: "开始演示"
                 enabled: WorkflowController.currentStep === 5 && !WorkflowController.busy
-                Layout.preferredHeight: 40 * UiMetrics.uiScale
+                Layout.preferredHeight: Theme.heightControlPrimary * UiMetrics.uiScale
                 onClicked: startDialog.open()
             }
             TechButton {
                 text: ExecutionController.executionState === "PAUSED" ? "继续" : "暂停"
                 enabled: ExecutionController.executionState === "RUNNING" || ExecutionController.executionState === "PAUSED"
-                buttonColor: "#2E6DA4"
-                buttonColor2: "#1B4A78"
-                Layout.preferredHeight: 40 * UiMetrics.uiScale
+                buttonColor: Theme.primaryCyan
+                buttonColor2: Theme.accentDeep
+                Layout.preferredHeight: Theme.heightControlPrimary * UiMetrics.uiScale
                 onClicked: ExecutionController.executionState === "PAUSED"
                            ? ExecutionController.resumeExecution() : ExecutionController.pauseExecution()
             }
@@ -66,16 +66,16 @@ Item {
                 text: "退刀演示"
                 enabled: ExecutionController.executionState === "RUNNING" || ExecutionController.executionState === "PAUSED"
                 buttonColor: Theme.statusWarning
-                buttonColor2: "#B8860B"
-                Layout.preferredHeight: 40 * UiMetrics.uiScale
+                buttonColor2: Theme.warningAmber
+                Layout.preferredHeight: Theme.heightControlPrimary * UiMetrics.uiScale
                 onClicked: ExecutionController.safeRetract()
             }
             TechButton {
                 text: "停止"
                 enabled: ExecutionController.executionState === "RUNNING" || ExecutionController.executionState === "PAUSED"
                 buttonColor: Theme.statusFault
-                buttonColor2: "#B03030"
-                Layout.preferredHeight: 40 * UiMetrics.uiScale
+                buttonColor2: Theme.dangerRed
+                Layout.preferredHeight: Theme.heightControlPrimary * UiMetrics.uiScale
                 onClicked: ExecutionController.stopExecution()
             }
             TechButton {
@@ -94,55 +94,55 @@ Item {
             TechButton {
                 text: RsiTrajectoryController.mode === "demo" ? "进入监视" : "退出监视"
                 enabled: RsiTrajectoryController.mode !== "rsi_trajectory"
-                Layout.preferredHeight: 36 * UiMetrics.uiScale
+                Layout.preferredHeight: Theme.heightControlPrimary * UiMetrics.uiScale
                 onClicked: RsiTrajectoryController.setMode(RsiTrajectoryController.mode === "demo" ? "monitor" : "demo")
             }
             TechButton {
                 text: "真实轨迹模式"
                 enabled: RsiTrajectoryController.profileEnabled && RsiTrajectoryController.mode !== "rsi_trajectory"
-                Layout.preferredHeight: 36 * UiMetrics.uiScale
+                Layout.preferredHeight: Theme.heightControlPrimary * UiMetrics.uiScale
                 onClicked: RsiTrajectoryController.setMode("rsi_trajectory")
             }
             TechButton {
                 text: "加载轨迹"
                 enabled: RsiTrajectoryController.mode === "rsi_trajectory"
-                Layout.preferredHeight: 36 * UiMetrics.uiScale
+                Layout.preferredHeight: Theme.heightControlPrimary * UiMetrics.uiScale
                 onClicked: rsiTrajectoryDialog.open()
             }
             TechButton {
                 text: "准备"
                 enabled: RsiTrajectoryController.trajectoryLoaded
-                Layout.preferredHeight: 36 * UiMetrics.uiScale
+                Layout.preferredHeight: Theme.heightControlPrimary * UiMetrics.uiScale
                 onClicked: RsiTrajectoryController.prepareTrajectory()
             }
             TechButton {
                 text: "启动真实轨迹"
                 enabled: RsiTrajectoryController.prepared
                 buttonColor: Theme.statusFault
-                buttonColor2: "#B03030"
-                Layout.preferredHeight: 36 * UiMetrics.uiScale
+                buttonColor2: Theme.dangerRed
+                Layout.preferredHeight: Theme.heightControlPrimary * UiMetrics.uiScale
                 onClicked: rsiStartDialog.open()
             }
             TechButton {
                 text: "暂停"
                 enabled: RsiTrajectoryController.running
-                buttonColor: "#2E6DA4"
-                buttonColor2: "#1B4A78"
-                Layout.preferredHeight: 36 * UiMetrics.uiScale
+                buttonColor: Theme.primaryCyan
+                buttonColor2: Theme.accentDeep
+                Layout.preferredHeight: Theme.heightControlPrimary * UiMetrics.uiScale
                 onClicked: RsiTrajectoryController.pauseTrajectory()
             }
             TechButton {
                 text: "停止"
                 enabled: RsiTrajectoryController.running
                 buttonColor: Theme.statusFault
-                buttonColor2: "#B03030"
-                Layout.preferredHeight: 36 * UiMetrics.uiScale
+                buttonColor2: Theme.dangerRed
+                Layout.preferredHeight: Theme.heightControlPrimary * UiMetrics.uiScale
                 onClicked: RsiTrajectoryController.stopTrajectory()
             }
             TechButton {
                 text: "复位故障"
                 visible: RsiTrajectoryController.runtimeState === "FAULT"
-                Layout.preferredHeight: 36 * UiMetrics.uiScale
+                Layout.preferredHeight: Theme.heightControlPrimary * UiMetrics.uiScale
                 onClicked: RsiTrajectoryController.resetFault()
             }
         }
@@ -156,7 +156,7 @@ Item {
                   + (RsiTrajectoryController.permitActive ? " · 许可有效" : " · 无真实许可")
                   + (RsiTrajectoryController.errorMessage.length > 0 ? " · " + RsiTrajectoryController.errorMessage : "")
             color: RsiTrajectoryController.errorMessage.length > 0 ? Theme.statusFault : Theme.textDisabled
-            font.pixelSize: 12 * UiMetrics.uiScale
+            font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale
             elide: Text.ElideRight
         }
     }

@@ -6,7 +6,10 @@
 #include "sanding_ui/config_loader.h"
 
 #include <QDebug>
+#include <QFont>
+#include <QFontDatabase>
 #include <QSettings>
+#include <QStringList>
 
 namespace
 {
@@ -17,6 +20,22 @@ namespace
     constexpr qreal kDefaultPointSize = 2.0;
     constexpr qreal kDefaultTrajectoryWidth = 2.0;
     constexpr int kDefaultRefreshHz = 20;
+
+    QString resolveInstalledFont(const QString &requested,
+                                 const QStringList &fallbacks,
+                                 QFontDatabase::SystemFont systemFallback)
+    {
+        static const QStringList installed = QFontDatabase().families();
+        const QString trimmed = requested.trimmed();
+        if (!trimmed.isEmpty() && installed.contains(trimmed, Qt::CaseInsensitive))
+            return trimmed;
+        for (const QString &candidate : fallbacks)
+        {
+            if (installed.contains(candidate, Qt::CaseInsensitive))
+                return candidate;
+        }
+        return QFontDatabase::systemFont(systemFallback).family();
+    }
 } // namespace
 
 UiMetricsProvider::UiMetricsProvider(QObject *parent) : QObject(parent)
@@ -73,9 +92,26 @@ void UiMetricsProvider::loadConfiguration(const QString &path)
     const QString theme = sanding_ui::ConfigLoader::resolveString(
         QStringLiteral("SANDING_UI_THEME"), settings, QStringLiteral("ui/theme"),
         document, QStringLiteral("theme"), QStringLiteral("dark"));
-    const QString font = sanding_ui::ConfigLoader::resolveString(
+    const QString requestedUiFont = sanding_ui::ConfigLoader::resolveString(
         QStringLiteral("SANDING_UI_FONT_FAMILY"), settings, QStringLiteral("ui/fontFamily"),
-        document, QStringLiteral("fontFamily"), QStringLiteral("Noto Sans CJK SC"));
+        document, QStringLiteral("fontFamily"), QStringLiteral("HarmonyOS Sans SC"));
+    const QString requestedMonoFont = sanding_ui::ConfigLoader::resolveString(
+        QStringLiteral("SANDING_UI_FONT_MONO"), settings, QStringLiteral("ui/fontFamilyMono"),
+        document, QStringLiteral("fontFamilyMono"), QStringLiteral("JetBrains Mono"));
+    const QString font = resolveInstalledFont(
+        requestedUiFont,
+        {QStringLiteral("HarmonyOS Sans SC"), QStringLiteral("Microsoft YaHei"),
+         QStringLiteral("Noto Sans CJK SC"), QStringLiteral("DejaVu Sans")},
+        QFontDatabase::GeneralFont);
+    const QString monoFont = resolveInstalledFont(
+        requestedMonoFont,
+        {QStringLiteral("JetBrains Mono"), QStringLiteral("Consolas"),
+         QStringLiteral("DejaVu Sans Mono"), QStringLiteral("Noto Sans Mono")},
+        QFontDatabase::FixedFont);
+    if (font.compare(requestedUiFont, Qt::CaseInsensitive) != 0)
+        qWarning().noquote() << "[config] 字体" << requestedUiFont << "不可用，回退为" << font;
+    if (monoFont.compare(requestedMonoFont, Qt::CaseInsensitive) != 0)
+        qWarning().noquote() << "[config] 等宽字体" << requestedMonoFont << "不可用，回退为" << monoFont;
     const qreal pointSize = sanding_ui::ConfigLoader::resolveDouble(
         QStringLiteral("SANDING_UI_POINT_SIZE"), settings,
         QStringLiteral("ui/pointCloudPointSize"), document,
@@ -91,6 +127,7 @@ void UiMetricsProvider::loadConfiguration(const QString &path)
 
     if (m_designWidth == width && m_designHeight == height && m_minScale == minScale
         && m_maxScale == maxScale && m_themeName == theme && m_fontFamily == font
+        && m_fontFamilyMono == monoFont
         && m_pointCloudPointSize == pointSize && m_trajectoryLineWidth == trajectoryWidth
         && m_curveRefreshHz == refreshHz)
     {
@@ -103,6 +140,7 @@ void UiMetricsProvider::loadConfiguration(const QString &path)
     m_maxScale = maxScale;
     m_themeName = theme;
     m_fontFamily = font;
+    m_fontFamilyMono = monoFont;
     m_pointCloudPointSize = pointSize;
     m_trajectoryLineWidth = trajectoryWidth;
     m_curveRefreshHz = refreshHz;

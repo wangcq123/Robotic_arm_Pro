@@ -3,25 +3,24 @@
 
 /**
  * @file theme_provider.h
- * @brief 视觉主题单例 — 深色配色与字号常量
+ * @brief 视觉主题单例 — 赛博工业暗黑风设计令牌。
+ *
+ * 颜色、间距与控件高度集中在本类，QML 通过 `Theme` 只读引用。
+ * 旧属性保留并映射到新令牌，迁移完成前不得删除。
  */
-#include <QObject>
 #include <QColor>
-#include <QQmlEngine>
+#include <QObject>
 #include <QJSEngine>
+#include <QQmlEngine>
 
 /**
  * @brief 视觉主题提供者类（QML 单例）
- *
- * 提供深色工业风格的全局视觉配色和尺寸常量，包括：
- * - 背景/面板/分隔线颜色
- * - 主操作色和状态色（正常/警告/故障）
- * - 文字颜色（主/次/禁用）
- * - 各级字号和圆角半径
  */
 class ThemeProvider : public QObject
 {
     Q_OBJECT
+
+    // ── 旧属性（兼容期保留）──────────────────────
     Q_PROPERTY(QColor bgMain      READ bgMain      CONSTANT)
     Q_PROPERTY(QColor bgPanel1    READ bgPanel1    CONSTANT)
     Q_PROPERTY(QColor bgPanel2    READ bgPanel2    CONSTANT)
@@ -51,42 +50,150 @@ class ThemeProvider : public QObject
     Q_PROPERTY(int radiusMedium READ radiusMedium CONSTANT)
     Q_PROPERTY(int radiusLarge  READ radiusLarge  CONSTANT)
 
+    // ── 背景层级 ──────────────────────────────────
+    Q_PROPERTY(QColor bgCanvas     READ bgCanvas     CONSTANT)
+    Q_PROPERTY(QColor bgCardTop    READ bgCardTop    CONSTANT)
+    Q_PROPERTY(QColor bgCardBottom READ bgCardBottom CONSTANT)
+    Q_PROPERTY(QColor bgSlot       READ bgSlot       CONSTANT)
+    Q_PROPERTY(QColor bgHudOverlay READ bgHudOverlay CONSTANT)
+
+    // ── 语义与发光色 ──────────────────────────────
+    Q_PROPERTY(QColor primaryCyan    READ primaryCyan    CONSTANT)
+    Q_PROPERTY(QColor successGreen   READ successGreen   CONSTANT)
+    Q_PROPERTY(QColor warningAmber   READ warningAmber   CONSTANT)
+    Q_PROPERTY(QColor dangerRed      READ dangerRed      CONSTANT)
+    Q_PROPERTY(QColor borderMuted    READ borderMuted    CONSTANT)
+    Q_PROPERTY(QColor primaryCyanSoft   READ primaryCyanSoft   CONSTANT)
+    Q_PROPERTY(QColor primaryCyanBorder READ primaryCyanBorder CONSTANT)
+    Q_PROPERTY(QColor successGreenSoft   READ successGreenSoft   CONSTANT)
+    Q_PROPERTY(QColor successGreenBorder READ successGreenBorder CONSTANT)
+    Q_PROPERTY(QColor warningAmberSoft   READ warningAmberSoft   CONSTANT)
+    Q_PROPERTY(QColor warningAmberBorder READ warningAmberBorder CONSTANT)
+    Q_PROPERTY(QColor dangerRedSoft   READ dangerRedSoft   CONSTANT)
+    Q_PROPERTY(QColor dangerRedBorder READ dangerRedBorder CONSTANT)
+
+    // ── 文字层级 ──────────────────────────────────
+    Q_PROPERTY(QColor textTitle READ textTitle CONSTANT)
+    Q_PROPERTY(QColor textBody  READ textBody  CONSTANT)
+    Q_PROPERTY(QColor textLabel READ textLabel CONSTANT)
+    Q_PROPERTY(QColor textUnit  READ textUnit  CONSTANT)
+
+    // ── 字号层级 ──────────────────────────────────
+    Q_PROPERTY(int fontSizeMetric READ fontSizeMetric CONSTANT)
+    Q_PROPERTY(int fontSizeUnit   READ fontSizeUnit   CONSTANT)
+
+    // ── 间距模数与控件高度（设计基准像素）────────
+    Q_PROPERTY(int space4  READ space4  CONSTANT)
+    Q_PROPERTY(int space8  READ space8  CONSTANT)
+    Q_PROPERTY(int space12 READ space12 CONSTANT)
+    Q_PROPERTY(int space16 READ space16 CONSTANT)
+    Q_PROPERTY(int space24 READ space24 CONSTANT)
+    Q_PROPERTY(int space32 READ space32 CONSTANT)
+    Q_PROPERTY(int heightTopBar        READ heightTopBar        CONSTANT)
+    Q_PROPERTY(int heightStatusBar     READ heightStatusBar     CONSTANT)
+    Q_PROPERTY(int heightPanelHeader   READ heightPanelHeader   CONSTANT)
+    Q_PROPERTY(int heightControl       READ heightControl       CONSTANT)
+    Q_PROPERTY(int heightControlPrimary READ heightControlPrimary CONSTANT)
+
+    // ── 三维模型材质（与 UI 令牌分组）────────────
+    Q_PROPERTY(QColor modelDiffuse  READ modelDiffuse  CONSTANT)
+    Q_PROPERTY(QColor modelAmbient  READ modelAmbient  CONSTANT)
+    Q_PROPERTY(QColor modelSpecular READ modelSpecular CONSTANT)
+    Q_PROPERTY(int modelShininess   READ modelShininess CONSTANT)
+
 public:
     explicit ThemeProvider(QObject *parent = nullptr) : QObject(parent) {}
 
-    QColor bgMain()      const { return QColor("#010A18"); }
-    QColor bgPanel1()    const { return QColor("#04101E"); }
-    QColor bgPanel2()    const { return QColor("#071A2C"); }
-    QColor divider()     const { return QColor("#0E3D63"); }
-    QColor accent()      const { return QColor("#00C8FF"); }
+    // 旧属性：映射到新令牌
+    QColor bgMain()      const { return bgCanvas(); }
+    QColor bgPanel1()    const { return bgCardTop(); }
+    QColor bgPanel2()    const { return bgSlot(); }
+    QColor divider()     const { return borderMuted(); }
+    QColor accent()      const { return primaryCyan(); }
     QColor accentHover() const { return QColor("#4ADBFF"); }
     QColor accentPress() const { return QColor("#0090F0"); }
-    QColor accentSoft()  const { return QColor("#00E5FF"); }
+    QColor accentSoft()  const { return primaryCyan(); }
     QColor accentDeep()  const { return QColor("#0088E8"); }
-    QColor glowColor()   const { return QColor("#00C8FF"); }
+    QColor glowColor()   const { return primaryCyan(); }
     QColor bgGlow()      const { return QColor("#062A52"); }
-    QColor statusNormal()  const { return QColor("#27E59A"); }
-    QColor statusWarning() const { return QColor("#F2B84B"); }
-    QColor statusFault()   const { return QColor("#F04444"); }
+    QColor statusNormal()  const { return successGreen(); }
+    QColor statusWarning() const { return warningAmber(); }
+    QColor statusFault()   const { return dangerRed(); }
     QColor statusIdle()    const { return QColor("#6686A8"); }
-    QColor textPrimary()   const { return QColor("#F0F6FF"); }
-    QColor textSecondary() const { return QColor("#9CB5D2"); }
-    QColor textDisabled()  const { return QColor("#536E8C"); }
-    int fontSizePageTitle() const { return 24; }
-    int fontSizeLargeData() const { return 30; }
-    int fontSizeCardTitle() const { return 17; }
-    int fontSizeNormal()    const { return 15; }
-    int fontSizeButton()    const { return 16; }
-    int fontSizeSmall()     const { return 13; }
-    int fontSizeAlarm()     const { return 17; }
+    QColor textPrimary()   const { return textTitle(); }
+    QColor textSecondary() const { return textBody(); }
+    QColor textDisabled()  const { return textUnit(); }
+    int fontSizePageTitle() const { return 20; }
+    int fontSizeLargeData() const { return 22; }
+    int fontSizeCardTitle() const { return 15; }
+    int fontSizeNormal()    const { return 14; }
+    int fontSizeButton()    const { return 14; }
+    int fontSizeSmall()     const { return 12; }
+    int fontSizeAlarm()     const { return 13; }
     int radiusSmall()  const { return 4; }
     int radiusMedium() const { return 6; }
     int radiusLarge()  const { return 8; }
+
+    // 背景层级
+    QColor bgCanvas()     const { return QColor("#050A10"); }
+    QColor bgCardTop()    const { return QColor("#0E1A2B"); }
+    QColor bgCardBottom() const { return QColor("#08111C"); }
+    QColor bgSlot()       const { return QColor("#060D16"); }
+    QColor bgHudOverlay() const { return QColor(10, 22, 36, 179); } // 70%
+
+    // 语义色
+    QColor primaryCyan()  const { return QColor("#00E5FF"); }
+    QColor successGreen() const { return QColor("#00FF9D"); }
+    QColor warningAmber() const { return QColor("#FFB020"); }
+    QColor dangerRed()    const { return QColor("#FF4D4F"); }
+    QColor borderMuted()  const { return QColor("#162C46"); }
+    QColor primaryCyanSoft()   const { return withAlpha(primaryCyan(), 0x26); }
+    QColor primaryCyanBorder() const { return withAlpha(primaryCyan(), 0x73); }
+    QColor successGreenSoft()   const { return withAlpha(successGreen(), 0x26); }
+    QColor successGreenBorder() const { return withAlpha(successGreen(), 0x73); }
+    QColor warningAmberSoft()   const { return withAlpha(warningAmber(), 0x26); }
+    QColor warningAmberBorder() const { return withAlpha(warningAmber(), 0x73); }
+    QColor dangerRedSoft()   const { return withAlpha(dangerRed(), 0x26); }
+    QColor dangerRedBorder() const { return withAlpha(dangerRed(), 0x73); }
+
+    // 文字层级
+    QColor textTitle() const { return QColor("#E6F4FF"); }
+    QColor textBody()  const { return QColor("#C4D9ED"); }
+    QColor textLabel() const { return QColor("#7A99B8"); }
+    QColor textUnit()  const { return QColor("#4B6B8A"); }
+
+    // 字号层级
+    int fontSizeMetric() const { return 22; }
+    int fontSizeUnit()   const { return 11; }
+
+    // 间距与高度（设计基准）
+    int space4()  const { return 4; }
+    int space8()  const { return 8; }
+    int space12() const { return 12; }
+    int space16() const { return 16; }
+    int space24() const { return 24; }
+    int space32() const { return 32; }
+    int heightTopBar()         const { return 48; }
+    int heightStatusBar()      const { return 56; }
+    int heightPanelHeader()    const { return 36; }
+    int heightControl()        const { return 32; }
+    int heightControlPrimary() const { return 36; }
+
+    // 三维模型材质
+    QColor modelDiffuse()  const { return QColor("#F26A21"); }
+    QColor modelAmbient()  const { return QColor("#7B2C08"); }
+    QColor modelSpecular() const { return QColor("#FFD0A8"); }
+    int modelShininess()   const { return 45; }
 
     static QObject *singleton(QQmlEngine *, QJSEngine *) {
         static ThemeProvider instance;
         return &instance;
     }
+
+private:
+    static QColor withAlpha(const QColor &color, int alpha) {
+        return QColor(color.red(), color.green(), color.blue(), alpha);
+    }
 };
 
-#endif
+#endif // THEME_PROVIDER_H

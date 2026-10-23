@@ -17,7 +17,7 @@ Rectangle {
 
     signal actionTriggered()
 
-    color: "#061326"
+    color: Theme.bgSlot
     border.color: card.connected ? Theme.statusNormal : Theme.divider
     border.width: 1
     radius: ((Theme.radiusMedium) * UiMetrics.uiScale)
@@ -29,12 +29,12 @@ Rectangle {
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.margins: 10 * UiMetrics.uiScale
-        spacing: 6 * UiMetrics.uiScale
+        anchors.margins: 12 * UiMetrics.uiScale
+        spacing: 8 * UiMetrics.uiScale
 
         RowLayout {
             Layout.fillWidth: true
-            spacing: 6 * UiMetrics.uiScale
+            spacing: 8 * UiMetrics.uiScale
 
             Rectangle {
                 Layout.alignment: Qt.AlignVCenter

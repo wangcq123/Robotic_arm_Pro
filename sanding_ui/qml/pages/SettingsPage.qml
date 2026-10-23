@@ -13,7 +13,7 @@ Item {
         // 发光 TabBar
         Rectangle {
             Layout.fillWidth: true
-            height: 40 * UiMetrics.uiScale
+            height: Theme.heightControl * UiMetrics.uiScale
             color: "transparent"
             radius: ((Theme.radiusMedium) * UiMetrics.uiScale)
 
@@ -21,8 +21,8 @@ Item {
                 anchors.fill: parent
                 radius: parent.radius
                 gradient: Gradient {
-                    GradientStop { position: 0.0; color: "#0A2440" }
-                    GradientStop { position: 1.0; color: "#051428" }
+                    GradientStop { position: 0.0; color: Theme.bgCardTop }
+                    GradientStop { position: 1.0; color: Theme.bgCardBottom }
                 }
                 border.color: Theme.divider
                 border.width: 1
@@ -31,7 +31,7 @@ Item {
             TabBar {
                 id: settingsTabs
                 anchors.fill: parent
-                anchors.margins: 3 * UiMetrics.uiScale
+                anchors.margins: 4 * UiMetrics.uiScale
                 background: Rectangle { color: "transparent" }
 
                 TabButton { text: "设备" }
@@ -51,7 +51,7 @@ Item {
                 ScrollBar.vertical: ScrollBar {}
                 ColumnLayout {
                     id: deviceCol; width: parent.width
-                    spacing: 6 * UiMetrics.uiScale
+                    spacing: 8 * UiMetrics.uiScale
                     ParameterInput { paramLabel: "KUKA IP"; paramValue: MachineController.ipAddress; paramUnit: "" }
                     ParameterInput { paramLabel: "端口"; paramValue: MachineController.port.toString(); paramUnit: "" }
                     ParameterInput { paramLabel: "相机设备"; paramValue: "M2600"; paramUnit: "" }
@@ -69,7 +69,7 @@ Item {
                 ScrollBar.vertical: ScrollBar {}
                 ColumnLayout {
                     id: displayCol; width: parent.width
-                    spacing: 6 * UiMetrics.uiScale
+                    spacing: 8 * UiMetrics.uiScale
                     ParameterInput { paramLabel: "主题"; paramValue: "深色"; paramUnit: "" }
                     ParameterInput { paramLabel: "缩放倍率"; paramValue: "1.0"; paramUnit: "" }
                 }
@@ -80,7 +80,7 @@ Item {
                 ScrollBar.vertical: ScrollBar {}
                 ColumnLayout {
                     id: logCol; width: parent.width
-                    spacing: 6 * UiMetrics.uiScale
+                    spacing: 8 * UiMetrics.uiScale
                     ParameterInput { paramLabel: "日志等级"; paramValue: Logger.logLevel; paramUnit: "" }
                     ParameterInput { paramLabel: "最大行数"; paramValue: Logger.maxLogLines.toString(); paramUnit: "" }
                 }

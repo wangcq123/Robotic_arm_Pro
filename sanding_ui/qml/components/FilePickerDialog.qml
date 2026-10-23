@@ -73,11 +73,11 @@ Dialog {
         }
         Rectangle {
             anchors.fill: parent
-            anchors.margins: 2
+            anchors.margins: 4
             radius: ((Theme.radiusMedium) * UiMetrics.uiScale)
             gradient: Gradient {
-                GradientStop { position: 0.0; color: "#0A2844" }
-                GradientStop { position: 1.0; color: "#041024" }
+                GradientStop { position: 0.0; color: Theme.bgCardTop }
+                GradientStop { position: 1.0; color: Theme.bgCardBottom }
             }
             border.color: Theme.divider
             border.width: 1
@@ -95,7 +95,7 @@ Dialog {
             font.pixelSize: ((Theme.fontSizeCardTitle) * UiMetrics.uiScale)
             font.bold: true
             style: Text.Sunken
-            styleColor: "#4D00C8FF"
+            styleColor: Theme.primaryCyanBorder
         }
     }
 
@@ -105,13 +105,13 @@ Dialog {
         // 地址栏 + 向上按钮
         RowLayout {
             Layout.fillWidth: true
-            spacing: 6 * UiMetrics.uiScale
+            spacing: 8 * UiMetrics.uiScale
 
             Rectangle {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 30 * UiMetrics.uiScale
-                color: "#061326"
-                border.color: "#123451"
+                Layout.preferredHeight: Theme.heightControl * UiMetrics.uiScale
+                color: Theme.bgSlot
+                border.color: Theme.borderMuted
                 radius: 4
                 Text {
                     anchors.fill: parent
@@ -136,7 +136,7 @@ Dialog {
         Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            color: "#04101E"
+            color: Theme.bgCardTop
             border.color: Theme.divider
             radius: 4
 
@@ -163,13 +163,13 @@ Dialog {
                     Rectangle {
                         anchors.fill: parent
                         color: listView.currentIndex === index
-                               ? "#1B3A5C" : (fileItemMouse.containsMouse ? "#0E2440" : "transparent")
+                               ? Theme.borderMuted : (fileItemMouse.containsMouse ? Theme.bgCardTop : "transparent")
                     }
                     RowLayout {
                         anchors.fill: parent
                         anchors.leftMargin: 8 * UiMetrics.uiScale
                         anchors.rightMargin: 8 * UiMetrics.uiScale
-                        spacing: 6 * UiMetrics.uiScale
+                        spacing: 8 * UiMetrics.uiScale
 
                         Text {
                             text: model.fileIsDir ? "▸" : "▪"
@@ -227,8 +227,8 @@ Dialog {
             font.pixelSize: ((Theme.fontSizeNormal) * UiMetrics.uiScale)
             onTextChanged: root.selectedFileName = text
             background: Rectangle {
-                color: "#061326"
-                border.color: "#123451"
+                color: Theme.bgSlot
+                border.color: Theme.borderMuted
                 radius: 4
             }
         }

@@ -2,8 +2,10 @@ import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
 
+// 参数行：标签 + 内凹数值槽；标准高度 32，同一行严格等高
 RowLayout {
-    spacing: 8 * UiMetrics.uiScale
+    id: parameterInput
+    spacing: Theme.space8 * UiMetrics.uiScale
 
     property string paramLabel: ""
     property string paramValue: ""
@@ -14,52 +16,53 @@ RowLayout {
 
     signal valueChanged(string newValue)
 
-    implicitHeight: 40 * UiMetrics.uiScale
+    implicitHeight: Theme.heightControl * UiMetrics.uiScale
 
     Text {
-        text: paramLabel
-        color: Theme.textSecondary
-        font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
-        Layout.preferredWidth: 80 * UiMetrics.uiScale
+        text: parameterInput.paramLabel
+        color: Theme.textLabel
+        font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale
+        Layout.preferredWidth: 96 * UiMetrics.uiScale
         Layout.alignment: Qt.AlignVCenter
+        elide: Text.ElideRight
     }
 
     TextField {
         id: inputField
-        text: paramValue
-        color: Theme.textPrimary
-        font.pixelSize: ((Theme.fontSizeNormal) * UiMetrics.uiScale)
-        readOnly: !editable
+        text: parameterInput.paramValue
+        color: Theme.textBody
+        font.family: UiMetrics.fontFamilyMono
+        font.pixelSize: Theme.fontSizeNormal * UiMetrics.uiScale
+        readOnly: !parameterInput.editable
         Layout.fillWidth: true
+        Layout.preferredHeight: Theme.heightControl * UiMetrics.uiScale
         Layout.alignment: Qt.AlignVCenter
+        verticalAlignment: TextInput.AlignVCenter
+        leftPadding: Theme.space8 * UiMetrics.uiScale
+        rightPadding: Theme.space8 * UiMetrics.uiScale
+        topPadding: 0
+        bottomPadding: 0
+        selectByMouse: true
 
         background: Rectangle {
-            id: inputBg
-            color: Theme.bgPanel2
+            color: Theme.bgSlot
             radius: ((Theme.radiusSmall) * UiMetrics.uiScale)
-            border.color: inputField.activeFocus ? Theme.accent : Theme.divider
-
-            // 聚焦发光外框
-            Rectangle {
-                visible: inputField.activeFocus
-                anchors.fill: parent
-                anchors.margins: -2 * UiMetrics.uiScale
-                radius: inputBg.radius + 2
-                color: "transparent"
-                border.color: Theme.accent
-                border.width: 2 * UiMetrics.uiScale
-                opacity: 0.35
-            }
+            border.color: inputField.activeFocus ? Theme.primaryCyan : Theme.borderMuted
+            border.width: 1
         }
 
-        onEditingFinished: valueChanged(text)
+        onTextChanged: {
+            if (parameterInput.editable)
+                parameterInput.valueChanged(text)
+        }
     }
 
     Text {
-        text: paramUnit
-        color: Theme.textSecondary
-        font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
-        Layout.preferredWidth: 40 * UiMetrics.uiScale
+        text: parameterInput.paramUnit
+        color: Theme.textUnit
+        font.family: UiMetrics.fontFamilyMono
+        font.pixelSize: Theme.fontSizeUnit * UiMetrics.uiScale
         Layout.alignment: Qt.AlignVCenter
+        Layout.preferredWidth: 32 * UiMetrics.uiScale
     }
 }
