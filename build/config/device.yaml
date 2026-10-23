@@ -3,6 +3,7 @@ robot:
   ip: "192.168.1.100"
   port: 54600
   protocol: "eki"  # eki / rsi
+  heartbeat_ms: 100
 camera:
   vendor: "alson"        # rvc / alson
   # ALSON 专用配置
@@ -23,10 +24,25 @@ camera:
 force_sensor:
   ip: "192.168.1.60"
   port: 63351
+  target_force_n: 30.0
+  max_force_n: 80.0
 spindle:
   ip: "192.168.1.70"
   port: 502
   protocol: "modbus"
+  rpm: 6000
+  min_rpm: 0
+  max_rpm: 24000
+
+# 打磨工艺参数（演示/规划读取；真实力控执行仍待接入）
+sanding:
+  path_type: "parallel_raster"   # parallel_raster / contour / surface
+  tool_diameter_mm: 80.0
+  overlap_ratio: 35.0            # %
+  path_spacing_mm: 52.0
+  sanding_speed_mm_s: 80.0
+  tool_tilt_deg: 5.0
+  normal_offset_mm: 0.0
 calibration:
   tcp:
     min_samples: 4

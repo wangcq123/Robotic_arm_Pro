@@ -16,8 +16,10 @@
 #include <QUrl>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QStandardPaths>
 #include "sanding_ui/workflow_controller.h"
 #include "sanding_ui/calibration_controller.h"
+#include "sanding_ui/config_loader.h"
 #include "sanding_ui/camera_controller.h"
 #include "sanding_ui/perception_controller.h"
 #include "sanding_ui/planning_controller.h"
@@ -560,6 +562,205 @@ private slots:
         cam.disconnectCamera(); QVERIFY(cam.busy());
         probe->gate.release(); QTRY_VERIFY(!cam.busy()); QVERIFY(!cam.isConnected());
     }
+    void configPriorityAndDeviceParameters() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("device.yaml");
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(R"(robot:
+  ip: "10.1.2.3"
+  port: 12345
+  protocol: "rsi"
+  heartbeat_ms: 250
+force_sensor:
+  ip: "10.1.2.4"
+  port: 4000
+  target_force_n: 12.5
+  max_force_n: 40
+spindle:
+  rpm: 9000
+  min_rpm: 1000
+  max_rpm: 12000
+sanding:
+  path_type: "contour"
+  tool_diameter_mm: 120
+  overlap_ratio: 40
+  path_spacing_mm: 60
+  sanding_speed_mm_s: 55
+  tool_tilt_deg: 7
+  normal_offset_mm: 2
+)");
+        file.close();
+
+        MachineController robot;
+        robot.loadConfiguration(path);
+        QCOMPARE(robot.ipAddress(), QString("10.1.2.3"));
+        QCOMPARE(robot.port(), 12345);
+        QCOMPARE(robot.protocol(), QString("rsi"));
+
+        ForceController force;
+        force.loadConfiguration(path);
+        QCOMPARE(force.sensorIp(), QString("10.1.2.4"));
+        QCOMPARE(force.sensorPort(), 4000);
+        QVERIFY(qAbs(force.targetForce() - 12.5) < 1e-9);
+        QVERIFY(qAbs(force.maxForce() - 40.0) < 1e-9);
+
+        PlanningController plan;
+        plan.loadConfiguration(path);
+        QCOMPARE(plan.pathType(), QString("contour"));
+        QVERIFY(qAbs(plan.toolDiameter() - 120.0) < 1e-9);
+        QVERIFY(qAbs(plan.overlapRatio() - 40.0) < 1e-9);
+        QVERIFY(qAbs(plan.pathSpacing() - 60.0) < 1e-9);
+        QVERIFY(qAbs(plan.sandingSpeed() - 55.0) < 1e-9);
+        QVERIFY(qAbs(plan.toolTiltAngle() - 7.0) < 1e-9);
+        QVERIFY(qAbs(plan.normalOffset() - 2.0) < 1e-9);
+        QCOMPARE(plan.spindleSpeed(), 9000.0);
+        // 力值以 force_sensor 段为单一来源。
+        QVERIFY(qAbs(plan.targetForce() - 12.5) < 1e-9);
+        QVERIFY(qAbs(plan.maxForce() - 40.0) < 1e-9);
+
+        // 优先级：环境变量 > QSettings > YAML。
+        qputenv("SANDING_ROBOT_IP", "10.9.9.9");
+        robot.loadConfiguration(path);
+        QCOMPARE(robot.ipAddress(), QString("10.9.9.9"));
+        qunsetenv("SANDING_ROBOT_IP");
+        QSettings().setValue("device/robot/ip", "10.8.8.8");
+        robot.loadConfiguration(path);
+        QCOMPARE(robot.ipAddress(), QString("10.8.8.8"));
+        QSettings().remove("device/robot/ip");
+        robot.loadConfiguration(path);
+        QCOMPARE(robot.ipAddress(), QString("10.1.2.3"));
+    }
+    void configValidationAndFallback() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString devicePath = dir.filePath("device.yaml");
+        QFile device(devicePath);
+        QVERIFY(device.open(QIODevice::WriteOnly));
+        device.write(R"(robot:
+  ip: "999.1.1.1"
+  port: 70000
+force_sensor:
+  max_force_n: -1
+  target_force_n: 500
+spindle:
+  rpm: 90000
+  min_rpm: 5000
+  max_rpm: 1000
+sanding:
+  tool_diameter_mm: 0
+  overlap_ratio: 120
+  tool_tilt_deg: 200
+)");
+        device.close();
+
+        MachineController robot;
+        const QString previousIp = robot.ipAddress();
+        const int previousPort = robot.port();
+        robot.loadConfiguration(devicePath);
+        // 非法地址/端口被拒绝，保留此前有效值。
+        QCOMPARE(robot.ipAddress(), previousIp);
+        QCOMPARE(robot.port(), previousPort);
+
+        ForceController force;
+        force.loadConfiguration(devicePath);
+        QVERIFY(qAbs(force.maxForce() - 80.0) < 1e-9);
+        QVERIFY(qAbs(force.targetForce() - 30.0) < 1e-9);
+        QSignalSpy forceErrors(&force, &ForceController::forceError);
+        force.setTargetForce(-1.0);
+        QCOMPARE(forceErrors.count(), 1);
+        QVERIFY(force.targetForce() >= 0.0);
+
+        PlanningController plan;
+        plan.loadConfiguration(devicePath);
+        QVERIFY(qAbs(plan.toolDiameter() - 80.0) < 1e-9);
+        QVERIFY(qAbs(plan.overlapRatio() - 35.0) < 1e-9);
+        QVERIFY(qAbs(plan.toolTiltAngle() - 5.0) < 1e-9);
+        QCOMPARE(plan.spindleSpeed(), 6000.0);
+        QSignalSpy planningErrors(&plan, &PlanningController::planningError);
+        plan.setSpindleSpeed(70000.0);
+        QCOMPARE(planningErrors.count(), 1);
+        plan.setToolDiameter(-5.0);
+        QCOMPARE(planningErrors.count(), 2);
+
+        const QString uiPath = dir.filePath("ui.yaml");
+        QFile ui(uiPath);
+        QVERIFY(ui.open(QIODevice::WriteOnly));
+        ui.write(R"(designWidth: 10
+designHeight: 10
+minScale: 3.0
+maxScale: 0.5
+theme: ""
+fontFamily: ""
+pointCloudPointSize: 99
+curveRefreshHz: 0
+)");
+        ui.close();
+        UiMetricsProvider metrics;
+        metrics.loadConfiguration(uiPath);
+        QCOMPARE(metrics.designWidth(), 1280);
+        QCOMPARE(metrics.designHeight(), 800);
+        QVERIFY(qAbs(metrics.minScale() - 0.75) < 1e-9);
+        QVERIFY(qAbs(metrics.maxScale() - 1.6) < 1e-9);
+        QCOMPARE(metrics.themeName(), QString("dark"));
+        QVERIFY(qAbs(metrics.pointCloudPointSize() - 2.0) < 1e-9);
+        QCOMPARE(metrics.curveRefreshHz(), 20);
+    }
+    void configUiMetricsAndNameWhitelist() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString uiPath = dir.filePath("ui.yaml");
+        QFile ui(uiPath);
+        QVERIFY(ui.open(QIODevice::WriteOnly));
+        ui.write(R"(designWidth: 1600
+designHeight: 900
+minScale: 0.8
+maxScale: 2.0
+theme: "dark"
+fontFamily: "Test Font"
+pointCloudPointSize: 3
+trajectoryLineWidth: 4
+curveRefreshHz: 30
+)");
+        ui.close();
+        UiMetricsProvider metrics;
+        metrics.loadConfiguration(uiPath);
+        QCOMPARE(metrics.designWidth(), 1600);
+        QCOMPARE(metrics.designHeight(), 900);
+        QVERIFY(qAbs(metrics.minScale() - 0.8) < 1e-9);
+        QVERIFY(qAbs(metrics.maxScale() - 2.0) < 1e-9);
+        QCOMPARE(metrics.fontFamily(), QString("Test Font"));
+        QVERIFY(qAbs(metrics.pointCloudPointSize() - 3.0) < 1e-9);
+        QVERIFY(qAbs(metrics.trajectoryLineWidth() - 4.0) < 1e-9);
+        QCOMPARE(metrics.curveRefreshHz(), 30);
+        QVERIFY(qAbs(metrics.computeScale(1600, 900) - 1.0) < 1e-9);
+
+        RecipeManager recipes;
+        QSignalSpy recipeErrors(&recipes, &RecipeManager::recipeError);
+        recipes.saveRecipe("../evil", QJsonObject());
+        QCOMPARE(recipeErrors.count(), 1);
+        QVERIFY(!recipes.recipeNames().contains("../evil"));
+        recipes.saveRecipe("recipe_ok-1", QJsonObject());
+        QVERIFY(recipes.recipeNames().contains("recipe_ok-1"));
+        QFile saved(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+                    + "/recipes/recipe_ok-1.json");
+        QVERIFY(saved.exists());
+        recipes.deleteRecipe("recipe_ok-1");
+        QVERIFY(!recipes.recipeNames().contains("recipe_ok-1"));
+
+        TaskManager tasks;
+        QSignalSpy taskErrors(&tasks, &TaskManager::taskError);
+        tasks.resumeTask("../bad");
+        QCOMPARE(taskErrors.count(), 1);
+        tasks.resumeTask("TASK-abc_1");
+        QCOMPARE(tasks.taskId(), QString("TASK-abc_1"));
+        tasks.newTask("工件A", "操作员");
+        QVERIFY(tasks.taskId().startsWith("TASK-"));
+        const int before = taskErrors.count();
+        tasks.newTask(QString(80, 'x'), "操作员");
+        QCOMPARE(taskErrors.count(), before + 1);
+    }
     void uiLayouts() {
         ForceController force; RecipeManager recipes; Logger logger;
         ThemeProvider theme; UiMetricsProvider metrics;
@@ -679,6 +880,7 @@ int main(int argc, char **argv) {
     QTemporaryDir settingsRoot;
     qputenv("XDG_CONFIG_HOME", settingsRoot.path().toUtf8());
     qputenv("XDG_CACHE_HOME", settingsRoot.path().toUtf8());
+    qputenv("XDG_DATA_HOME", settingsRoot.path().toUtf8());
     QGuiApplication app(argc, argv);
     app.setOrganizationName("SandingTeamTests");
     app.setApplicationName("workflow-tests");

@@ -24,6 +24,7 @@ Robotic_arm_Pro/
 │   └── sanding_ui                 # 编译生成的可执行文件
 ├── include/sanding_ui/             # C++ 头文件
 │   ├── machine_controller.h        # 机械臂状态和 KUKA 通信
+│   ├── config_loader.h             # 统一配置查找、优先级、校验与路径安全
 │   ├── camera_backend.h            # 相机后端接口（ICameraBackend）
 │   ├── camera_backend_rvc.h        # RVC 相机后端
 │   ├── camera_backend_alson.h      # ALSON 相机后端（SDK 可选）
@@ -48,8 +49,9 @@ Robotic_arm_Pro/
 │   ├── theme_provider.h            # 视觉主题配色单例
 │   └── ui_metrics_provider.h       # 响应式缩放计算单例
 ├── sanding_ui/                     # UI 源码目录
-│   ├── src/                        # C++ 源文件 (13个)
+│   ├── src/                        # C++ 源文件 (26个)
 │   │   ├── main.cpp                # 入口，注册控制器和单例
+│   │   ├── config_loader.cpp       # 配置查找、YAML 读取与优先级解析
 │   │   └── *_controller.cpp        # 各控制器实现
 │   ├── qml.qrc                     # Qt 资源文件
 │   └── qml/                        # QML 界面文件
@@ -174,6 +176,7 @@ sudo apt-get install qml-module-qtquick-controls2 \
 
 | 类名 | 职责 | QML 访问名 |
 |------|------|-----------|
+| `ConfigLoader` / `ConfigDocument` | 配置查找、优先级解析、数值与路径校验（非 QML） | — |
 | `MachineController` | 机械臂状态 / KUKA 通信 | `MachineController` |
 | `CameraController` | 相机连接 / 点云采集（RVC/ALSON 后端） | `CameraController` |
 | `PerceptionController` | 点云处理 / 区域结果 | `PerceptionController` |
@@ -190,6 +193,28 @@ sudo apt-get install qml-module-qtquick-controls2 \
 | `ThemeProvider` | 视觉主题配色 | `Theme` |
 | `UiMetricsProvider` | 缩放计算 | `UiMetrics` |
 
+## 配置体系
+
+配置文件位于 `build/config/`，是设备与界面参数的权威来源：
+
+| 文件 | 内容 |
+|------|------|
+| `device.yaml` | `robot`、`camera`、`force_sensor`、`spindle`、`sanding`、`calibration`、`rsi` |
+| `ui.yaml` | 设计基准、缩放范围、主题、字体、点云点大小、轨迹线宽、曲线刷新频率 |
+| `alarm.yaml` | 报警定义与等级（加载接线见安全联锁变更） |
+
+加载优先级固定为：
+
+```
+环境变量 > QSettings > YAML > 代码内置安全默认
+```
+
+- 配置缺失时使用内置默认并记录提示；显式提供但越界的值被拒绝，不会静默采用。
+- 常用环境变量：`SANDING_CONFIG_DIR`、`SANDING_ROBOT_IP`、`SANDING_ROBOT_PORT`、
+  `SANDING_FORCE_IP`、`SANDING_UI_DESIGN_WIDTH`、`SANDING_UI_POINT_SIZE`。
+- QSettings 键示例：`device/robot/ip`、`device/force/max_force_n`、`ui/designWidth`。
+- 配方名与任务 ID 仅允许字母、数字、下划线与连字符，防止路径穿越。
+
 ## 业务流程
 
 ```
@@ -200,8 +225,8 @@ sudo apt-get install qml-module-qtquick-controls2 \
 
 ## 代码统计
 
-- C++ 头文件: 23 个
-- C++ 源文件: 21 个（含独立 `sanding_rsi_runtime` 运行进程）
+- C++ 头文件: 27 个
+- C++ 源文件: 26 个（含独立 `sanding_rsi_runtime` 运行进程）
 - QML 文件: 29 个
 - 配置文件: 3 个（`ui.yaml` / `device.yaml` / `alarm.yaml`）
 - 测试: `tests/tst_workflow.cpp`（流程、标定与界面集成）、`tests/tst_rsi.cpp`（RSI 离线核心与 loopback）
@@ -287,6 +312,7 @@ CMake 会补充当前用户 `anaconda3/envs/qt515`、`miniconda3/envs/qt515` 的
 
 | 2026-10-09 | 文档 V0.1 | 新增设备标定分区与 RSI/EKI 按钮控制开发说明及 OpenSpec proposal/design/tasks、六份行为规格；仅文档，未实施或开展设备验证 |
 | 2026-10-09 | V1.8 | 设备标定页拆为相机/机械臂标定/机械臂控制/参数四标签；CalibrationController 改为 TCP/手眼独立会话并支持设备变更失效；新增 `RobotConnectionCard` 并登记 qml.qrc；离线构建与 CTest 回归通过，真实运动/EKI/现场验证仍待办 |
+| 2026-10-23 | V1.9 | 新增统一 `ConfigLoader`/`ConfigDocument`：env > QSettings > YAML > 默认，机器人/力传感器/主轴/工艺/UI 参数接线，数值与路径白名单校验；执行页主轴转速改读配置；新增配置回归测试 |
 
 ## V1.6 修复验证与运行
 

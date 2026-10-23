@@ -79,6 +79,7 @@ set(UI_HEADERS
     ${UI_INCLUDE_DIR}/sanding_ui/workflow_controller.h
     ${UI_INCLUDE_DIR}/sanding_ui/calibration_controller.h
     ${UI_INCLUDE_DIR}/sanding_ui/machine_controller.h
+    ${UI_INCLUDE_DIR}/sanding_ui/config_loader.h
     ${UI_INCLUDE_DIR}/sanding_ui/camera_backend.h
     ${UI_INCLUDE_DIR}/sanding_ui/camera_backend_rvc.h
     ${UI_INCLUDE_DIR}/sanding_ui/camera_controller.h
@@ -104,6 +105,8 @@ set(UI_SOURCES
     ${UI_SOURCE_DIR}/src/calibration_controller.cpp
     ${UI_SOURCE_DIR}/src/main.cpp
     ${UI_SOURCE_DIR}/src/machine_controller.cpp
+    ${UI_SOURCE_DIR}/src/config_loader.cpp
+    ${UI_SOURCE_DIR}/src/ui_metrics_provider.cpp
     ${UI_SOURCE_DIR}/src/camera_backend_rvc.cpp
     ${UI_SOURCE_DIR}/src/camera_controller.cpp
     ${UI_SOURCE_DIR}/src/perception_controller.cpp

@@ -3,15 +3,79 @@
  * @brief 机械臂控制器 — 连接/断开、使能/禁用实现
  */
 #include "sanding_ui/machine_controller.h"
+#include "sanding_ui/config_loader.h"
 
 #include <QDateTime>
+#include <QDebug>
+#include <QHostAddress>
+#include <QSettings>
 
 namespace sanding_ui
 {
 
     MachineController::MachineController(QObject *parent) : QObject(parent)
     {
-        connect(&m_heartbeatTimer, &QTimer::timeout, this, [this]() {});
+        connect(&m_heartbeatTimer, &QTimer::timeout, this, [this]() {
+            // 真实 EKI/RSI 心跳待通信层接入；此处不伪造在线状态。
+            Q_UNUSED(m_connected);
+        });
+        loadConfiguration();
+    }
+
+    void MachineController::loadConfiguration(const QString &path)
+    {
+        ConfigDocument document;
+        if (path.isEmpty())
+        {
+            document = ConfigLoader::load(QStringLiteral("device.yaml"), nullptr, &m_configPath);
+        }
+        else
+        {
+            m_configPath = path;
+            QString error;
+            if (!document.loadFile(path, &error))
+                qWarning().noquote() << "[config] device.yaml:" << error;
+        }
+
+        if (!document.isLoaded())
+        {
+            qWarning().noquote() << "[config] 未读取 device.yaml 的 robot 段，机器人连接保持未配置";
+            emit robotError(QStringLiteral("ROBOT_CONFIG_MISSING"),
+                            QStringLiteral("未找到设备配置，机器人地址与端口保持未配置"));
+            return;
+        }
+
+        const QSettings settings;
+        const QString ip = ConfigLoader::resolveString(
+            QStringLiteral("SANDING_ROBOT_IP"), settings, QStringLiteral("device/robot/ip"),
+            document, QStringLiteral("robot.ip"), QString());
+        const int port = ConfigLoader::resolveInt(
+            QStringLiteral("SANDING_ROBOT_PORT"), settings, QStringLiteral("device/robot/port"),
+            document, QStringLiteral("robot.port"), 0, 1, 65535);
+        QString protocol = ConfigLoader::resolveString(
+            QStringLiteral("SANDING_ROBOT_PROTOCOL"), settings,
+            QStringLiteral("device/robot/protocol"), document, QStringLiteral("robot.protocol"),
+            QStringLiteral("eki"));
+        protocol = protocol.trimmed().toLower();
+        if (protocol != QStringLiteral("eki") && protocol != QStringLiteral("rsi"))
+        {
+            qWarning().noquote() << "[config] robot.protocol 非 eki/rsi，采用 eki";
+            protocol = QStringLiteral("eki");
+        }
+        const int heartbeat = ConfigLoader::resolveInt(
+            QStringLiteral("SANDING_ROBOT_HEARTBEAT_MS"), settings,
+            QStringLiteral("device/robot/heartbeat_ms"), document,
+            QStringLiteral("robot.heartbeat_ms"), 100, 10, 60000);
+
+        setIpAddress(ip);
+        if (port > 0)
+            setPort(port);
+        if (m_protocol != protocol)
+        {
+            m_protocol = protocol;
+            emit protocolChanged();
+        }
+        m_heartbeatMs = heartbeat;
     }
 
     /** @brief 获取机器人状态 */
@@ -22,6 +86,8 @@ namespace sanding_ui
     QString MachineController::ipAddress() const { return m_ipAddress; }
     /** @brief 获取通信端口 */
     int MachineController::port() const { return m_port; }
+    /** @brief 获取通信协议 */
+    QString MachineController::protocol() const { return m_protocol; }
     /** @brief 查询是否已连接 */
     bool MachineController::isConnected() const { return m_connected; }
     /** @brief 当前法兰位姿 */
@@ -44,18 +110,42 @@ namespace sanding_ui
     /** @brief 反馈来源标识 */
     QString MachineController::feedbackSource() const { return m_feedbackSource; }
 
-    /** @brief 设置控制器IP地址 */
+    /** @brief 设置控制器IP地址（校验 IPv4/IPv6，非法值拒绝） */
     void MachineController::setIpAddress(const QString &ip)
     {
-        if (m_ipAddress != ip)
+        const QString normalized = ip.trimmed();
+        if (normalized.isEmpty())
         {
-            m_ipAddress = ip;
+            if (m_ipAddress.isEmpty())
+                return;
+            m_ipAddress.clear();
+            emit ipAddressChanged();
+            return;
+        }
+        QHostAddress address;
+        if (!address.setAddress(normalized))
+        {
+            qWarning().noquote() << "[config] 机器人地址非法，保留原值";
+            emit robotError(QStringLiteral("INVALID_ROBOT_IP"),
+                            QStringLiteral("机器人地址不是有效的 IPv4/IPv6 地址"));
+            return;
+        }
+        if (m_ipAddress != normalized)
+        {
+            m_ipAddress = normalized;
             emit ipAddressChanged();
         }
     }
-    /** @brief 设置通信端口 */
+    /** @brief 设置通信端口（1..65535，非法值拒绝） */
     void MachineController::setPort(int port)
     {
+        if (port < 1 || port > 65535)
+        {
+            qWarning().noquote() << "[config] 机器人端口超出范围，保留原值";
+            emit robotError(QStringLiteral("INVALID_ROBOT_PORT"),
+                            QStringLiteral("机器人端口必须在 1-65535 之间"));
+            return;
+        }
         if (m_port != port)
         {
             m_port = port;
@@ -63,17 +153,23 @@ namespace sanding_ui
         }
     }
 
-    /** @brief 建立与 KUKA 控制器的以太网连接，启动心跳定时器 */
-    /** @brief 建立与KUKA控制器的以太网连接，启动心跳 */
+    /** @brief 建立与 KUKA 控制器的以太网连接，启动心跳 */
     void MachineController::connectToRobot()
     {
+        // 本阶段尚无真实 EKI/RSI 传输，未配置地址时明确拒绝，避免伪造连接。
+        if (m_ipAddress.isEmpty() || m_port <= 0)
+        {
+            emit robotError(QStringLiteral("ROBOT_NOT_CONFIGURED"),
+                            QStringLiteral("机器人地址或端口未配置，无法建立连接"));
+            return;
+        }
         m_connectionState = "CONNECTING";
         emit connectionStateChanged();
         m_connected = true;
         m_connectionState = "CONNECTED";
         emit connectedChanged();
         emit connectionStateChanged();
-        m_heartbeatTimer.start(100);
+        m_heartbeatTimer.start(m_heartbeatMs);
     }
 
     /** @brief 断开连接，停止心跳 */

@@ -6,6 +6,8 @@ Rectangle {
     radius: ((Theme.radiusMedium) * UiMetrics.uiScale)
 
     property string chartTitle: "力控曲线"
+    // 实时力曲线接入后按 ui.yaml 的 curveRefreshHz 刷新；当前仍为静态演示数据。
+    readonly property int refreshHz: UiMetrics.curveRefreshHz
 
     implicitHeight: 150 * UiMetrics.uiScale
     implicitWidth: 400 * UiMetrics.uiScale

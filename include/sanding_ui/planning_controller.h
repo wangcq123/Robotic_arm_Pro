@@ -87,6 +87,8 @@ public:
     void setToolTiltAngle(double a);
 /** @brief 设置法向偏置 */
     void setNormalOffset(double o);
+    /** @brief 从 device.yaml 的 sanding / force_sensor / spindle 段加载工艺参数 */
+    void loadConfiguration(const QString &path = QString());
 
 public slots:
 /** @brief 生成打磨轨迹 */

@@ -36,7 +36,7 @@ Item {
                 value: ForceController.currentForceZ.toFixed(1)
                 unit: "N"
             }
-            MetricCard { label: "主轴转速"; value: "6000"; unit: "rpm" }
+            MetricCard { label: "主轴转速"; value: PlanningController.spindleSpeed.toFixed(0); unit: "rpm" }
         }
 
         ForceChart {

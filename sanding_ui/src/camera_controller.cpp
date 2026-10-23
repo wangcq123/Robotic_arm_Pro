@@ -7,6 +7,7 @@
  */
 #include "sanding_ui/camera_controller.h"
 #include "sanding_ui/camera_backend_rvc.h"
+#include "sanding_ui/config_loader.h"
 #ifdef SANDING_UI_HAS_ALSON
 #include "sanding_ui/camera_backend_alson.h"
 #endif
@@ -17,30 +18,16 @@
 #include <QImage>
 #include <QDir>
 #include <QFileInfo>
+#include <QHostAddress>
 #include <QSettings>
 #include <QUrl>
 #include <QtConcurrent/QtConcurrentRun>
-#include <yaml-cpp/yaml.h>
+#include <QtMath>
 #include <cmath>
 #include <limits>
 
 namespace sanding_ui
 {
-
-    // ── 配置文件查找 ─────────────────────────────
-    static QString findConfigFile(const QString &name)
-    {
-        const QStringList candidates = {
-            QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("../config/") + name),
-            QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("config/") + name),
-            QDir::current().absoluteFilePath(QStringLiteral("build/config/") + name),
-            QDir::current().absoluteFilePath(QStringLiteral("config/") + name),
-        };
-        for (const QString &c : candidates)
-            if (QFileInfo::exists(c))
-                return c;
-        return {};
-    }
 
     // ── 后端工厂 ────────────────────────────────
     std::unique_ptr<ICameraBackend> createCameraBackend(const QString &vendor)
@@ -189,23 +176,20 @@ namespace sanding_ui
     // ── 配置加载 ────────────────────────────────
     void CameraController::loadDeviceConfig()
     {
-        const QString path = findConfigFile(QStringLiteral("device.yaml"));
-        if (path.isEmpty())
-            return;
-        try
+        QString error;
+        const ConfigDocument document = ConfigLoader::load(QStringLiteral("device.yaml"), &error);
+        if (!document.isLoaded())
         {
-            const YAML::Node root = YAML::LoadFile(path.toStdString());
-            if (!root["camera"])
-                return;
-            const YAML::Node cam = root["camera"];
-            if (cam["vendor"])
-                m_vendor = QString::fromStdString(cam["vendor"].as<std::string>());
-        }
-        catch (const std::exception &e)
-        {
-            qWarning().noquote() << "无法解析 device.yaml:" << e.what();
+            if (!error.isEmpty())
+                qWarning().noquote() << "[config] device.yaml:" << error;
             return;
         }
+        const QString vendor = document.stringValue(QStringLiteral("camera.vendor"), m_vendor)
+                                   .trimmed().toLower();
+        if (!vendor.isEmpty())
+            m_vendor = vendor;
+        else
+            qWarning().noquote() << "[config] camera.vendor 为空，保留当前品牌";
         loadVendorSection(m_vendor);
     }
 
@@ -217,44 +201,47 @@ namespace sanding_ui
         m_port = 0;
         m_exposureTime = 0;
         m_gain = 0.0;
-        const QString path = findConfigFile(QStringLiteral("device.yaml"));
-        if (path.isEmpty())
+
+        QString error;
+        const ConfigDocument document = ConfigLoader::load(QStringLiteral("device.yaml"), &error);
+        if (!document.isLoaded())
+        {
+            if (!error.isEmpty())
+                qWarning().noquote() << "[config] device.yaml:" << error;
             return;
-        try
-        {
-            const YAML::Node root = YAML::LoadFile(path.toStdString());
-            const YAML::Node cam = root["camera"];
-            if (!cam)
-                return;
-            const YAML::Node section = cam[vendor.toStdString()];
-            if (!section)
-                return;
-
-            m_vendorConfig.clear();
-            if (section["ip"])
-                m_ipAddress = QString::fromStdString(section["ip"].as<std::string>());
-            if (section["port"])
-                m_port = section["port"].as<int>();
-            if (section["exposure_us"])
-                m_exposureTime = section["exposure_us"].as<int>();
-            if (section["gain"])
-                m_gain = section["gain"].as<double>();
-
-            if (section["heartbeat_ms"])
-                m_vendorConfig[QStringLiteral("heartbeat_ms")] = section["heartbeat_ms"].as<int>();
-            if (section["log_config"])
-                m_vendorConfig[QStringLiteral("log_config")] = QString::fromStdString(section["log_config"].as<std::string>());
-            if (section["exposure_mode"])
-                m_vendorConfig[QStringLiteral("exposure_mode")] = QString::fromStdString(section["exposure_mode"].as<std::string>());
-            if (section["exposure_us"])
-                m_vendorConfig[QStringLiteral("exposure_us")] = section["exposure_us"].as<int>();
-            if (section["gain"])
-                m_vendorConfig[QStringLiteral("gain")] = section["gain"].as<double>();
         }
-        catch (const std::exception &e)
+
+        const QString prefix = QStringLiteral("camera.") + vendor + QLatin1Char('.');
+        QString ip = document.stringValue(prefix + QStringLiteral("ip"), QString()).trimmed();
+        if (!ip.isEmpty())
         {
-            qWarning().noquote() << "无法解析 device.yaml 厂商段:" << e.what();
+            QHostAddress address;
+            if (!address.setAddress(ip))
+            {
+                qWarning().noquote() << "[config] camera 地址非法，保持未配置";
+                emit cameraError(QStringLiteral("INVALID_CAMERA_CONFIG"),
+                                 QStringLiteral("相机地址不是有效的 IPv4/IPv6 地址"));
+                ip.clear();
+            }
         }
+        m_ipAddress = ip;
+        m_port = document.intValue(prefix + QStringLiteral("port"), 0, 0, 65535);
+        m_exposureTime = document.intValue(prefix + QStringLiteral("exposure_us"), 0, 0, 10000000);
+        m_gain = document.doubleValue(prefix + QStringLiteral("gain"), 0.0, 0.0, 1000.0);
+
+        if (document.contains(prefix + QStringLiteral("heartbeat_ms")))
+            m_vendorConfig[QStringLiteral("heartbeat_ms")] =
+                document.intValue(prefix + QStringLiteral("heartbeat_ms"), 3000, 10, 600000);
+        const QString logConfig = document.stringValue(prefix + QStringLiteral("log_config"), QString());
+        if (!logConfig.isEmpty())
+            m_vendorConfig[QStringLiteral("log_config")] = logConfig;
+        const QString exposureMode = document.stringValue(prefix + QStringLiteral("exposure_mode"), QString());
+        if (!exposureMode.isEmpty())
+            m_vendorConfig[QStringLiteral("exposure_mode")] = exposureMode;
+        if (document.contains(prefix + QStringLiteral("exposure_us")))
+            m_vendorConfig[QStringLiteral("exposure_us")] = m_exposureTime;
+        if (document.contains(prefix + QStringLiteral("gain")))
+            m_vendorConfig[QStringLiteral("gain")] = m_gain;
     }
 
     /** @brief 依据厂商标识重建后端，成功返回 true */
@@ -340,11 +327,37 @@ namespace sanding_ui
     {
         if (!requireIdle() || m_connected) return;
         const QString normalized = ip.trimmed();
-        if (!normalized.isEmpty() && m_ipAddress != normalized)
+        if (!normalized.isEmpty())
+        {
+            QHostAddress address;
+            if (!address.setAddress(normalized))
+            {
+                emit cameraError(QStringLiteral("INVALID_IP"),
+                                 QStringLiteral("相机地址不是有效的 IPv4/IPv6 地址"));
+                return;
+            }
+        }
+        if (m_ipAddress != normalized)
         {
             m_ipAddress = normalized;
             emit ipAddressChanged();
         }
+    }
+
+    void CameraController::setPointCloudPointSize(qreal size)
+    {
+        if (!std::isfinite(static_cast<double>(size)) || size < 1.0 || size > 6.0)
+        {
+            emit cameraError(QStringLiteral("INVALID_POINT_SIZE"),
+                             QStringLiteral("点云点大小必须在 1-6 像素之间"));
+            return;
+        }
+        if (m_pointCloudPointSize == size)
+            return;
+        m_pointCloudPointSize = size;
+        emit pointCloudPointSizeChanged();
+        if (m_pointCloudView)
+            renderPointCloudPreview();
     }
 
     // ── 连接/断开 ───────────────────────────────
@@ -658,6 +671,8 @@ namespace sanding_ui
         const double scale = std::min(900.0 / rangeX, 660.0 / rangeY);
         const double midX = (minX + maxX) * 0.5;
         const double midY = (minY + maxY) * 0.5;
+        const int pointSize = qBound(1, qRound(m_pointCloudPointSize), 6);
+        const int pointOffset = (pointSize - 1) / 2;
         for (int i = 0; i < total; i += stride)
         {
             if (!std::isfinite(points[i * 3]) || !std::isfinite(points[i * 3 + 1]) ||
@@ -668,7 +683,19 @@ namespace sanding_ui
             const int imageX = qBound(0, static_cast<int>(480.0 + (x - midX) * scale), 959);
             const int imageY = qBound(0, static_cast<int>(360.0 - (y - midY) * scale), 719);
             const int depth = qBound(0, static_cast<int>((z - minZ) / rangeZ * 255.0), 255);
-            preview.setPixelColor(imageX, imageY, QColor(0, 100 + depth / 2, 255 - depth / 3));
+            const QColor color(0, 100 + depth / 2, 255 - depth / 3);
+            for (int dy = 0; dy < pointSize; ++dy)
+            {
+                const int py = imageY - pointOffset + dy;
+                if (py < 0 || py >= 720)
+                    continue;
+                for (int dx = 0; dx < pointSize; ++dx)
+                {
+                    const int px = imageX - pointOffset + dx;
+                    if (px >= 0 && px < 960)
+                        preview.setPixelColor(px, py, color);
+                }
+            }
         }
 
         QByteArray png;

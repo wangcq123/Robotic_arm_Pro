@@ -46,6 +46,7 @@ namespace sanding_ui
         Q_PROPERTY(bool pointCloudView READ isPointCloudView NOTIFY pointCloudViewChanged)
         Q_PROPERTY(QString deviceName READ deviceName NOTIFY deviceNameChanged)
         Q_PROPERTY(QString vendor READ vendor WRITE setVendor NOTIFY vendorChanged)
+        Q_PROPERTY(qreal pointCloudPointSize READ pointCloudPointSize WRITE setPointCloudPointSize NOTIFY pointCloudPointSizeChanged)
 
     public:
         using BackendFactory = std::function<std::unique_ptr<ICameraBackend>(const QString &)>;
@@ -78,6 +79,8 @@ namespace sanding_ui
         QString deviceName() const;
         /** @brief 当前相机厂商标识："rvc" / "alson" */
         QString vendor() const;
+        /** @brief 点云预览点大小（像素，来自 ui.yaml） */
+        qreal pointCloudPointSize() const { return m_pointCloudPointSize; }
         /** @brief 当前编译可用的相机厂商标识列表 */
         Q_INVOKABLE QStringList availableVendors() const;
         /** @brief 厂商标识对应的显示名称 */
@@ -91,6 +94,8 @@ namespace sanding_ui
         void setIpAddress(const QString &ip);
         /** @brief 切换相机品牌：断开当前相机并重建后端，选择持久化到 QSettings */
         void setVendor(const QString &vendor);
+        /** @brief 设置点云预览点大小（1-6 像素），非法值拒绝 */
+        void setPointCloudPointSize(qreal size);
 
     public slots:
         /** @brief 连接相机设备 */
@@ -125,6 +130,7 @@ namespace sanding_ui
         void pointCloudViewChanged();
         void deviceNameChanged();
         void vendorChanged();
+        void pointCloudPointSizeChanged();
         void pointCloudSaved(const QString &filePath);
         void cameraError(const QString &code, const QString &message);
 
@@ -173,6 +179,7 @@ namespace sanding_ui
         bool m_pointCloudView = false;
         double m_pointCloudYaw = 0.0;
         double m_pointCloudPitch = 0.0;
+        qreal m_pointCloudPointSize = 2.0;
         QString m_deviceName;
         QString m_pendingLoadName;     ///< 加载点云时待显示的文件名
         QString m_pendingSavePath;    ///< 保存点云时待发射的目标路径

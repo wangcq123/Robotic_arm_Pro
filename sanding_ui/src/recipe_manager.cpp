@@ -3,7 +3,9 @@
  * @brief 配方管理 — JSON读写实现
  */
 #include "sanding_ui/recipe_manager.h"
+#include "sanding_ui/config_loader.h"
 #include <QDir>
+#include <QDebug>
 #include <QFile>
 #include <QJsonDocument>
 #include <QStandardPaths>
@@ -23,6 +25,8 @@ QString RecipeManager::currentRecipe() const { return m_currentRecipe; }
 
 /** @brief 获取配方JSON对象 */
 QJsonObject RecipeManager::getRecipe(const QString &name) const {
+    if (!sanding_ui::ConfigLoader::isSafeName(name))
+        return {};
     QFile file(m_recipeDir + "/" + name + ".json");
     if (!file.open(QIODevice::ReadOnly)) return {};
     return QJsonDocument::fromJson(file.readAll()).object();
@@ -35,6 +39,10 @@ QStringList RecipeManager::getRecipeFields(const QString &name) const {
 
 /** @brief 加载配方 */
 void RecipeManager::loadRecipe(const QString &name) {
+    if (!sanding_ui::ConfigLoader::isSafeName(name)) {
+        emit recipeError("INVALID_NAME", sanding_ui::ConfigLoader::safeNameError("配方名"));
+        return;
+    }
     m_currentRecipe = name;
     emit currentRecipeChanged(); emit recipeLoaded(name);
 }
@@ -44,6 +52,10 @@ void RecipeManager::loadRecipe(const QString &name) {
  *  @param data 配方数据 */
 /** @brief 保存配方到JSON */
 void RecipeManager::saveRecipe(const QString &name, const QJsonObject &data) {
+    if (!sanding_ui::ConfigLoader::isSafeName(name)) {
+        emit recipeError("INVALID_NAME", sanding_ui::ConfigLoader::safeNameError("配方名"));
+        return;
+    }
     QFile file(m_recipeDir + "/" + name + ".json");
     if (file.open(QIODevice::WriteOnly)) {
         file.write(QJsonDocument(data).toJson()); file.close();
@@ -54,6 +66,10 @@ void RecipeManager::saveRecipe(const QString &name, const QJsonObject &data) {
 
 /** @brief 删除配方 */
 void RecipeManager::deleteRecipe(const QString &name) {
+    if (!sanding_ui::ConfigLoader::isSafeName(name)) {
+        emit recipeError("INVALID_NAME", sanding_ui::ConfigLoader::safeNameError("配方名"));
+        return;
+    }
     QFile::remove(m_recipeDir + "/" + name + ".json");
     m_recipeNames.removeAll(name);
     if (m_currentRecipe == name) m_currentRecipe.clear();
@@ -61,7 +77,13 @@ void RecipeManager::deleteRecipe(const QString &name) {
 }
 
 /** @brief 创建新配方 */
-void RecipeManager::newRecipe(const QString &name) { loadRecipe(name); }
+void RecipeManager::newRecipe(const QString &name) {
+    if (!sanding_ui::ConfigLoader::isSafeName(name)) {
+        emit recipeError("INVALID_NAME", sanding_ui::ConfigLoader::safeNameError("配方名"));
+        return;
+    }
+    loadRecipe(name);
+}
 
 /** @brief 刷新配方列表，扫描配方目录中的 JSON 文件 */
 void RecipeManager::refreshList() {

@@ -32,7 +32,7 @@
 - [ ] 执行反馈：状态、进度、暂停恢复、安全退刀
 
 ### P2 数据与追溯
-- [ ] 配置贯通：machine/force 等控制器改为从 `build/config/*.yaml` 读取
+- [x] 配置贯通：machine/force/planning/UI 等控制器已从 `build/config/*.yaml` 读取（V1.9，`alarm.yaml` 待安全联锁变更）
 - [ ] 任务持久化与完整报告生成（TaskManager）
 - [ ] 工艺配方 CRUD 完善（RecipeManager）
 - [ ] 报警分级与记录导出（Logger / AlarmBar）
@@ -45,7 +45,7 @@
 ## 3. 技术债 / 待清理
 
 - [x] `README.md` 统计更新为 14 头/13 源/28 QML（2026-09-09）
-- [ ] 控制器内置硬编码默认值（如 machine `192.168.1.100`）需改为配置读取；camera 已接入 device.yaml
+- [x] 控制器内置硬编码默认值（如 machine `192.168.1.100`）需改为配置读取；camera 已接入 device.yaml（V1.9 完成，默认未配置时拒绝连接）
 - [ ] `machine_controller.cpp` 存在重复浮点注释
 
 ## 4. 依赖关系
@@ -124,3 +124,17 @@ V1.4.1：修复标定对话框首次打开时步骤面板塌缩/内容溢出，�
 - [ ] PLC/机器人/力传感器真实反馈、超时策略、alarm.yaml 完整报警定义接线与现场安全验收。
 
 变更记录：2026-09-28，V1.6，修复六项优先问题；未启用真实运动、未调整工艺限值。
+
+## 11. 2026-10-23 V1.9 配置集中化与基线整理
+
+- [x] 提交 V1.8 当前开发基线，新增 `.gitignore`：忽略构建产物、本地 IDE 与 ALSON SDK 二进制，保留 `build/config`。
+- [x] 新增 `ConfigLoader`/`ConfigDocument`：统一配置查找、YAML 读取、env > QSettings > YAML > 默认优先级。
+- [x] `MachineController` 读取 `robot` 段（IP/端口/协议/心跳）；未配置时拒绝连接，不伪造在线状态。
+- [x] `ForceController` 读取 `force_sensor` 段（地址、端口、目标力/最大力）并校验范围。
+- [x] `PlanningController` 读取 `sanding`/`force_sensor`/`spindle` 段；执行页主轴转速改为配置值。
+- [x] `UiMetricsProvider` 读取 `ui.yaml`；点云预览点大小接入配置。
+- [x] 配方名/任务 ID 白名单校验，阻止路径穿越；数值范围校验失败保留原有效值或安全默认。
+- [x] 新增配置优先级、非法值回退、UI 参数与名称白名单回归；`ctest` 全绿。
+- [x] 核对并勾选 `enforce-calibration-sample-integrity` 与 `fix-camera-backend-lifecycle` 中已实现项。
+- [ ] `alarm.yaml` 实际加载与安全输入接线（转入 `activate-safety-interlock`）。
+- [ ] 真实 EKI/力传感器通信与现场验证（不在本次范围）。

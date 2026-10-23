@@ -3,18 +3,16 @@
  * @brief 标定控制器实现 — TCP 四点法拟合与手眼 AX=XB 求解
  */
 #include "sanding_ui/calibration_controller.h"
+#include "sanding_ui/config_loader.h"
 #include "sanding_ui/machine_controller.h"
 
-#include <QCoreApplication>
 #include <QDateTime>
 #include <QDebug>
-#include <QDir>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
 #include <QUrl>
-#include <yaml-cpp/yaml.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -26,21 +24,6 @@ namespace sanding_ui
     namespace
     {
         constexpr double kPi = 3.14159265358979323846;
-
-        /** @brief 与 CameraController 一致的配置文件查找（源码树 / 工作目录） */
-        QString findConfigFile(const QString &name)
-        {
-            const QStringList candidates = {
-                QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("../config/") + name),
-                QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("config/") + name),
-                QDir::current().absoluteFilePath(QStringLiteral("build/config/") + name),
-                QDir::current().absoluteFilePath(QStringLiteral("config/") + name),
-            };
-            for (const QString &c : candidates)
-                if (QFileInfo::exists(c))
-                    return c;
-            return {};
-        }
 
         QString sampleStepName(int index, bool handEye)
         {
@@ -432,53 +415,42 @@ namespace sanding_ui
 
     void CalibrationController::loadConfig()
     {
-        const QString path = findConfigFile(QStringLiteral("device.yaml"));
-        if (path.isEmpty())
+        QString error;
+        const ConfigDocument document = ConfigLoader::load(QStringLiteral("device.yaml"), &error);
+        if (!document.isLoaded())
+        {
+            if (!error.isEmpty())
+                qWarning().noquote() << "[config] device.yaml:" << error;
             return;
-        try
-        {
-            const YAML::Node root = YAML::LoadFile(path.toStdString());
-            const YAML::Node cal = root["calibration"];
-            if (!cal)
-                return;
-            if (const YAML::Node tcp = cal["tcp"])
-            {
-                if (tcp["min_samples"])
-                    m_tcpMinSamples = qMax(3, tcp["min_samples"].as<int>());
-                if (tcp["error_threshold_mm"])
-                    m_tcpThresholdMm = tcp["error_threshold_mm"].as<double>();
-                if (const YAML::Node load = tcp["tool_load"])
-                {
-                    if (load["mass_kg"])
-                        m_toolMass = load["mass_kg"].as<double>();
-                    if (load["cog_x_mm"])
-                        m_toolCogX = load["cog_x_mm"].as<double>();
-                    if (load["cog_y_mm"])
-                        m_toolCogY = load["cog_y_mm"].as<double>();
-                    if (load["cog_z_mm"])
-                        m_toolCogZ = load["cog_z_mm"].as<double>();
-                }
-            }
-            if (const YAML::Node he = cal["hand_eye"])
-            {
-                if (he["min_samples"])
-                    m_handEyeMinSamples = qMax(4, he["min_samples"].as<int>());
-                if (he["max_samples"])
-                    m_handEyeMaxSamples = qMax(m_handEyeMinSamples, he["max_samples"].as<int>());
-                if (he["error_threshold_mm"])
-                    m_handEyeThresholdMm = he["error_threshold_mm"].as<double>();
-                if (he["mounting"])
-                {
-                    const QString m = QString::fromStdString(he["mounting"].as<std::string>()).trimmed().toLower();
-                    if (m == QStringLiteral("eye_in_hand") || m == QStringLiteral("eye_to_hand"))
-                        m_mounting = m;
-                }
-            }
         }
-        catch (const std::exception &e)
-        {
-            qWarning().noquote() << "无法解析 device.yaml 标定配置:" << e.what();
-        }
+
+        m_tcpMinSamples = document.intValue(
+            QStringLiteral("calibration.tcp.min_samples"), m_tcpMinSamples, 3, 100);
+        m_tcpThresholdMm = document.doubleValue(
+            QStringLiteral("calibration.tcp.error_threshold_mm"), m_tcpThresholdMm, 0.001, 100.0);
+        m_toolMass = document.doubleValue(
+            QStringLiteral("calibration.tcp.tool_load.mass_kg"), m_toolMass, 0.0, 1000.0);
+        m_toolCogX = document.doubleValue(
+            QStringLiteral("calibration.tcp.tool_load.cog_x_mm"), m_toolCogX, -10000.0, 10000.0);
+        m_toolCogY = document.doubleValue(
+            QStringLiteral("calibration.tcp.tool_load.cog_y_mm"), m_toolCogY, -10000.0, 10000.0);
+        m_toolCogZ = document.doubleValue(
+            QStringLiteral("calibration.tcp.tool_load.cog_z_mm"), m_toolCogZ, -10000.0, 10000.0);
+
+        m_handEyeMinSamples = document.intValue(
+            QStringLiteral("calibration.hand_eye.min_samples"), m_handEyeMinSamples, 4, 50);
+        m_handEyeMaxSamples = document.intValue(
+            QStringLiteral("calibration.hand_eye.max_samples"), m_handEyeMaxSamples,
+            m_handEyeMinSamples, 100);
+        m_handEyeThresholdMm = document.doubleValue(
+            QStringLiteral("calibration.hand_eye.error_threshold_mm"), m_handEyeThresholdMm,
+            0.001, 100.0);
+        const QString mounting = document.stringValue(
+            QStringLiteral("calibration.hand_eye.mounting"), m_mounting).trimmed().toLower();
+        if (mounting == QStringLiteral("eye_in_hand") || mounting == QStringLiteral("eye_to_hand"))
+            m_mounting = mounting;
+        else if (!mounting.isEmpty())
+            qWarning().noquote() << "[config] calibration.hand_eye.mounting 非法，保留原值";
     }
 
     QString CalibrationController::calibrationType() const

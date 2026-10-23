@@ -3,9 +3,20 @@
  * @brief 任务管理 — 任务创建实现
  */
 #include "sanding_ui/task_manager.h"
+#include "sanding_ui/config_loader.h"
+#include <QDebug>
+#include <QRegularExpression>
 #include <QUuid>
 
 namespace sanding_ui {
+
+namespace {
+bool hasControlCharacters(const QString &text)
+{
+    static const QRegularExpression pattern(QStringLiteral("[\\x00-\\x1F\\x7F]"));
+    return pattern.match(text).hasMatch();
+}
+} // namespace
 
 TaskManager::TaskManager(QObject *parent) : QObject(parent) { m_taskState = "IDLE"; }
 
@@ -23,6 +34,11 @@ QString TaskManager::operatorName() const  { return m_operatorName; }
  *  @param opName 操作人员姓名 */
 /** @brief 创建新任务，生成UUID */
 void TaskManager::newTask(const QString &workpiece, const QString &opName) {
+    if (workpiece.size() > 64 || opName.size() > 64
+        || hasControlCharacters(workpiece) || hasControlCharacters(opName)) {
+        emit taskError("INVALID_TASK_INPUT", "工件型号和操作人员名称不得超过 64 字符且不能包含控制字符");
+        return;
+    }
     m_workpieceModel = workpiece; m_operatorName = opName;
     m_taskId = "TASK-" + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
     m_taskState = "CREATED"; m_startTime = QDateTime::currentDateTime();
@@ -30,8 +46,12 @@ void TaskManager::newTask(const QString &workpiece, const QString &opName) {
     emit taskIdChanged(); emit taskStateChanged(); emit taskCreated(m_taskId);
 }
 
-/** @brief 恢复历史任务 */
+/** @brief 恢复历史任务（任务 ID 作为文件标识，必须通过白名单） */
 void TaskManager::resumeTask(const QString &taskId) {
+    if (!ConfigLoader::isSafeName(taskId)) {
+        emit taskError("INVALID_TASK_ID", ConfigLoader::safeNameError("任务 ID "));
+        return;
+    }
     m_taskId = taskId; m_taskState = "RESUMED";
     emit taskIdChanged(); emit taskStateChanged();
 }

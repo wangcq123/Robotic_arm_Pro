@@ -31,6 +31,7 @@ class MachineController : public QObject
     Q_PROPERTY(QString connectionState READ connectionState NOTIFY connectionStateChanged)
     Q_PROPERTY(QString ipAddress      READ ipAddress     WRITE setIpAddress NOTIFY ipAddressChanged)
     Q_PROPERTY(int     port           READ port          WRITE setPort      NOTIFY portChanged)
+    Q_PROPERTY(QString protocol       READ protocol      NOTIFY protocolChanged)
     Q_PROPERTY(bool    connected      READ isConnected   NOTIFY connectedChanged)
     Q_PROPERTY(QVariantMap flangePose READ flangePose    NOTIFY flangePoseChanged)
     Q_PROPERTY(QVariantMap toolFrame  READ toolFrame     NOTIFY toolFrameChanged)
@@ -51,6 +52,8 @@ public:
     QString ipAddress() const;
 /** @brief 获取通信端口 */
     int port() const;
+/** @brief 获取通信协议："eki" / "rsi" */
+    QString protocol() const;
 /** @brief 查询是否已连接 */
     bool isConnected() const;
 /** @brief 当前法兰位姿 x/y/z/a/b/c，valid=false 表示暂无有效反馈 */
@@ -72,6 +75,8 @@ public:
     void setIpAddress(const QString &ip);
 /** @brief 设置通信端口 */
     void setPort(int port);
+    /** @brief 从 device.yaml 的 robot 段加载连接参数（空路径按统一顺序查找） */
+    void loadConfiguration(const QString &path = QString());
 
 public slots:
 /** @brief 建立与KUKA控制器的以太网连接，启动心跳 */
@@ -105,6 +110,7 @@ signals:
     void connectionStateChanged();
     void ipAddressChanged();
     void portChanged();
+    void protocolChanged();
     void connectedChanged();
     void flangePoseChanged();
     void toolFrameChanged();
@@ -117,8 +123,11 @@ signals:
 private:
     QString m_robotState     = "DISABLED";
     QString m_connectionState = "DISCONNECTED";
-    QString m_ipAddress      = "192.168.1.100";
-    int     m_port           = 54600;
+    QString m_ipAddress;                  ///< 空表示未配置，禁止建立连接
+    int     m_port           = 0;
+    QString m_protocol       = "eki";
+    int     m_heartbeatMs    = 100;
+    QString m_configPath;
     bool    m_connected      = false;
     QVariantMap m_flangePose{{"valid", false}};
     QVariantMap m_toolFrame;

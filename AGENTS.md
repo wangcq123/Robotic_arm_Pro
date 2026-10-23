@@ -24,8 +24,9 @@ Robotic_arm_Pro/
 ├── package.xml               # ROS 包描述
 ├── launch/
 │   └── sanding_ui.launch     # ROS 启动文件
-├── include/sanding_ui/       # C++ 头文件（17 个）
+├── include/sanding_ui/       # C++ 头文件（27 个）
 │   ├── machine_controller.h      # 机械臂状态/KUKA通信
+│   ├── config_loader.h           # 统一配置查找/优先级/校验/路径白名单
 │   ├── camera_backend.h          # 相机后端接口（ICameraBackend / BackendImage / BackendPointCloud）
 │   ├── camera_backend_rvc.h      # RVC 相机后端（GigE 结构光）
 │   ├── camera_backend_alson.h    # ALSON 相机后端（A/C 系列，SDK 可选）
@@ -52,7 +53,7 @@ Robotic_arm_Pro/
 │   ├── ui_metrics_provider.h     # 响应式缩放单例
 │   └── step_geometry.h           # STEP→Qt3D 几何
 ├── sanding_ui/
-│   ├── src/                  # C++ 源文件（21 个，含独立 RSI 运行进程；含 ALSON 时再 +1）
+│   ├── src/                  # C++ 源文件（26 个，含独立 RSI 运行进程；含 ALSON 时再 +1）
 │   ├── qml/                  # QML 界面
 │   │   ├── App.qml               # 主窗口，响应式布局
 │   │   ├── components/           # 可复用组件（16 个）
@@ -189,9 +190,12 @@ Robotic_arm_Pro/
   safety/execution 已建立软件联锁：默认未知且禁止，main 显式选择演示输入；
   启动/恢复需安全门、急停、示教、通信、力值、报警和演示预检共同允许。
   异常锁定 ESTOP，输入恢复后仍需显式重置与重新预检，非演示模式始终禁止执行。
-- 配置贯通现状：build/config/{ui,device,alarm}.yaml 已存在，但部分控制器仍使用
-  代码内置默认值（如 machine 192.168.1.100），尚未统一改为从 config 读取，
-  后续应接线以满足「可配置参数进入 config」约束。
+- 配置贯通现状：`build/config/{ui,device,alarm}.yaml` 已存在；`ConfigLoader`/
+  `ConfigDocument`（config_loader.h/.cpp）提供 env > QSettings > YAML > 默认真实优先级、
+  数值范围校验、名称白名单与配置文件大小上限。machine（robot 段）、force
+  （force_sensor 段）、planning（sanding/force_sensor/spindle 段）、calibration、
+  camera 与 UiMetrics（ui.yaml）均已接线；alarm.yaml 仍待安全联锁变更接入。
+  配置缺失使用内置默认并记录提示，非法值拒绝且不写越界值；RVC/ALSON 段语义保持不变。
 
 - RSI 连续轨迹（离线核心，真实运动默认关闭）：新增独立进程 `sanding_rsi_runtime`
   与静态库 `sanding_rsi_core`。`JointTrajectory`/`TrajectoryValidator`/`TrajectorySampler`
@@ -274,6 +278,7 @@ ctest --test-dir build/qt515 --output-on-failure
 | 2026-09-29 | V1.6.1 | 明确 OpenSpec 变更撰写、拆解、实施、验证与归档流程，并保留用户要求先确认时的暂停边界 |
 | 2026-09-29 | V1.7 | 实现 KUKA RSI 连续轨迹离线核心（关节轨迹/受限协议/UDP 会话/独立运行进程与 loopback 模拟/真实许可隔离）；真实运动默认关闭，现场适配与机器人端工程待确认 |
 | 2026-10-09 | V1.8 | 设备标定页拆为相机/机械臂标定/机械臂控制/参数四标签；CalibrationController 改为 TCP 与手眼独立会话并提供摘要与 `invalidateSession`/`notifyDeviceChanged` 失效接口；新增 `RobotConnectionCard` 并登记 qml.qrc；对应 OpenSpec change `separate-calibration-and-add-dual-protocol-robot-control` 阶段3，EKI/安全/按钮接线与现场验证仍待办 |
+| 2026-10-23 | V1.9 | 建立 V1.8 开发基线提交与 `.gitignore`（忽略构建产物、本地 IDE 与厂商 SDK 二进制，保留 build/config）；新增统一 `ConfigLoader`/`ConfigDocument`，接通机器人/力传感器/主轴/工艺/UI 参数并校验范围与路径；新增配置优先级、回退与白名单回归；`centralize-device-configuration` 完成并归档 |
 
 > 更新约定：新增/修改代码后，在本表追加一行，记录日期、版本与改动要点。
 

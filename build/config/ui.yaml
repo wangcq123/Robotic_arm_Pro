@@ -4,6 +4,8 @@ language: "zh_CN"
 fontFamily: "Noto Sans CJK SC"
 designWidth: 1280
 designHeight: 800
+minScale: 0.75
+maxScale: 1.6
 minWidth: 1024
 minHeight: 640
 autoFullscreen: false

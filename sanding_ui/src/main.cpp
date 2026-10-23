@@ -9,6 +9,7 @@
 #include <QDir>
 #include <QCoreApplication>
 #include <QQuickWindow>
+#include <QtMath>
 #include "sanding_ui/machine_controller.h"
 #include "sanding_ui/camera_controller.h"
 #include "sanding_ui/perception_controller.h"
@@ -66,6 +67,8 @@ int main(int argc, char *argv[])
     auto *logger         = new Logger(&app);
     auto *theme          = new ThemeProvider(&app);
     auto *uiMetrics      = new UiMetricsProvider(&app);
+    // 点云预览点大小属于渲染参数，由 ui.yaml 统一读取后注入相机控制器。
+    cameraCtrl->setPointCloudPointSize(qRound(uiMetrics->pointCloudPointSize()));
     auto *calibrationCtrl = new CalibrationController(machineCtrl, &app);
 
     // RSI 连续轨迹协调器：默认为 demo，真实运动默认关闭（无真实输入/许可）。

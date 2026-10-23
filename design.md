@@ -134,12 +134,19 @@ STEP 文件
 
 | 文件 | 内容 |
 |------|------|
-| `ui.yaml` | 主题、语言、字号、设计基准、窗口、3D 渲染、启动项 |
-| `device.yaml` | 机器人、相机（vendor/alson/rvc 段）、力传感器、主轴地址与协议 |
-| `alarm.yaml` | 报警定义与等级 |
+| `ui.yaml` | 主题、语言、字体、设计基准、缩放范围、窗口、3D 渲染、启动项 |
+| `device.yaml` | 机器人、相机（vendor/alson/rvc 段）、力传感器、主轴、工艺（sanding）、标定、RSI |
+| `alarm.yaml` | 报警定义与等级（加载接线见安全联锁变更） |
 
 约束：设备地址、端口、工艺参数一律进 config/QSettings；禁止在代码硬编码。
-现状：部分控制器仍用内置默认值，需接线（见 `tasks.md`）。
+
+实现（V1.9）：`ConfigLoader`/`ConfigDocument` 统一文件查找与读取，优先级为
+环境变量 > QSettings > YAML > 内置安全默认。`MachineController` 读取 `robot` 段
+（地址、端口、协议、心跳），`ForceController` 读取 `force_sensor`（地址、端口、
+目标/最大力），`PlanningController` 读取 `sanding`、`force_sensor` 与 `spindle`，
+`CalibrationController` 读取 `calibration`，`CameraController` 读取 `camera`，
+`UiMetricsProvider` 读取 `ui.yaml`。数值读取带范围校验，非法值拒绝并记录提示；
+配方名与任务 ID 采用白名单。`alarm.yaml` 仍由后续安全联锁变更接入。
 
 ## 6. 安全设计
 
