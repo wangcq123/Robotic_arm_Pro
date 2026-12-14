@@ -11,13 +11,14 @@ Item {
         target: CameraController
         function onCameraError(code, message) { scanPage.cameraMessage = message }
         function onCaptureCompleted() { scanPage.cameraMessage = "" }
+        function onPointCloudPreviewError(message) { scanPage.cameraMessage = message }
         function onPointCloudSaved(filePath) { scanPage.cameraMessage = "点云已保存：" + filePath }
     }
 
     FilePickerDialog {
         id: pointCloudDialog
         dialogTitle: "选择点云文件"
-        nameFilters: ["*.ply", "*"]
+        nameFilters: ["*.ply", "*.pcd"]
         selectExisting: true
         startFolder: (typeof AppDataDir === "string") ? AppDataDir : ""
         onFileAccepted: CameraController.loadPointCloud(fileUrl)
@@ -34,7 +35,7 @@ Item {
             spacing: 8 * UiMetrics.uiScale
 
             MetricCard { label: "原始点数"; value: CameraController.pointCloudCount.toString(); unit: "" }
-            MetricCard { label: "覆盖率"; value: PerceptionController.workpieceLocated ? (PerceptionController.coverageRatio * 100).toFixed(0) : "—"; unit: "%" }
+            MetricCard { label: "点数保留率"; value: PerceptionController.workpieceLocated ? (PerceptionController.coverageRatio * 100).toFixed(0) : "—"; unit: "%" }
             MetricCard { label: "处理时间"; value: PerceptionController.workpieceLocated ? PerceptionController.processingTimeMs.toFixed(0) : "—"; unit: "ms" }
         }
 
@@ -47,6 +48,7 @@ Item {
 
             Image {
                 id: previewImage
+                objectName: "scanPointCloudPreview"
                 anchors.fill: parent
                 anchors.margins: ((12) * UiMetrics.uiScale)
                 visible: CameraController.frameSource !== ""
@@ -58,9 +60,11 @@ Item {
 
             MouseArea {
                 id: pointCloudRotationArea
+                objectName: "scanPointCloudMouseArea"
                 anchors.fill: previewImage
                 enabled: CameraController.pointCloudView
-                acceptedButtons: Qt.MiddleButton
+                acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+                preventStealing: true
                 cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
                 property real previousX: 0
                 property real previousY: 0
@@ -68,15 +72,23 @@ Item {
                 onPressed: {
                     previousX = mouse.x
                     previousY = mouse.y
+                    CameraController.beginPointCloudInteraction()
                 }
+                onReleased: CameraController.endPointCloudInteraction()
+                onCanceled: CameraController.endPointCloudInteraction()
                 onPositionChanged: {
-                    if (!(mouse.buttons & Qt.MiddleButton)) return
+                    if (!pressed) return
                     CameraController.rotatePointCloud((mouse.x - previousX) * 0.35,
                                                       (mouse.y - previousY) * 0.35)
                     previousX = mouse.x
                     previousY = mouse.y
                 }
                 onDoubleClicked: CameraController.resetPointCloudView()
+                onWheel: {
+                    if (!CameraController.pointCloudView) return
+                    CameraController.zoomPointCloud(wheel.angleDelta.y)
+                    wheel.accepted = true
+                }
             }
 
             Text {
@@ -84,7 +96,7 @@ Item {
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
                 anchors.margins: ((16) * UiMetrics.uiScale)
-                text: "按住鼠标滚轮拖动旋转 · 双击滚轮恢复视角"
+                text: "左键或中键拖动旋转 · 滚轮缩放 · 双击复位"
                 color: Theme.textSecondary
                 font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
             }
@@ -94,7 +106,8 @@ Item {
                 visible: CameraController.frameSource === ""
                 text: scanPage.cameraMessage !== ""
                       ? scanPage.cameraMessage
-                      : (CameraController.connected ? "等待相机采集..." : "请先连接相机")
+                      : (CameraController.pointCloudPreviewBusy ? "正在准备点云预览…"
+                         : (CameraController.connected ? "等待相机采集..." : "加载 PLY/PCD 离线点云，或连接相机采集"))
                 color: Theme.textDisabled
                 font.pixelSize: ((Theme.fontSizeNormal) * UiMetrics.uiScale)
                 wrapMode: Text.WordWrap
@@ -124,9 +137,17 @@ Item {
             }
         }
 
+        PointCloudProcessingPanel { objectName: "scanProcessingPanel"; Layout.fillWidth: true; showParameters: false }
+
         Flow {
             Layout.fillWidth: true
-            spacing: 8 * UiMetrics.uiScale
+            spacing: Theme.space8 * UiMetrics.uiScale
+            TechButton {
+                text: CameraController.offlineUnit === "m" ? "单位：米" : "单位：毫米"
+                primary: CameraController.offlineUnit === "m"
+                enabled: !CameraController.busy
+                onClicked: CameraController.offlineUnit = CameraController.offlineUnit === "m" ? "mm" : "m"
+            }
             Text {
                 text: "相机 " + CameraController.ipAddress + (CameraController.parametersApplied ? " · 参数已用于采集" : " · 参数待采集验证")
                 color: Theme.textSecondary

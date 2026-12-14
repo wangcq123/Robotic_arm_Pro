@@ -60,6 +60,7 @@ Item {
 
             StepGeometry {
                 id: robotGeometry
+                objectName: "robotStepGeometry"
                 source: Qt.resolvedUrl("../../../../resources/KR_210_R2700-2_F_V00.stp")
             }
             Entity {
@@ -120,8 +121,8 @@ Item {
         anchors.top: parent.top
         anchors.margins: 16 * UiMetrics.uiScale
         spacing: 4 * UiMetrics.uiScale
-        Text { text: "KUKA  KR 210 R2700-2"; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeLargeData * UiMetrics.uiScale; font.bold: true }
-        Text { text: "STEP CAD MODEL  ·  DIRECT RUNTIME LOAD"; color: Theme.accent; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale }
+        Text { text: "3D 数字孪生工作站 · KUKA KR 210"; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeCardTitle * UiMetrics.uiScale; font.bold: true }
+        Text { text: "STEP CAD MODEL  ·  DIRECT RUNTIME LOAD"; color: Theme.accent; font.pixelSize: Theme.fontSizeUnit * UiMetrics.uiScale }
         Text {
             text: robotGeometry.ready ? ("已加载  ·  " + robotGeometry.triangleCount + " triangles") : (robotGeometry.errorString.length ? robotGeometry.errorString : "后台优化并加载 STEP 模型…")
             color: robotGeometry.ready ? Theme.successGreen : Theme.warningAmber
@@ -133,11 +134,11 @@ Item {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.margins: 16 * UiMetrics.uiScale
-        width: hint.width + 20 * UiMetrics.uiScale
-        height: 30 * UiMetrics.uiScale
+        width: hint.width + 16 * UiMetrics.uiScale
+        height: Theme.heightControl * UiMetrics.uiScale
         radius: 4 * UiMetrics.uiScale
-        color: Theme.borderMuted
-        border.color: Theme.successGreen
+        color: Theme.bgHudOverlay
+        border.color: Theme.borderMuted
         Text { id: hint; anchors.centerIn: parent; text: "拖动旋转  ·  滚轮缩放"; color: Theme.textBody; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale }
     }
 }

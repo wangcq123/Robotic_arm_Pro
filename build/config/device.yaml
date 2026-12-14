@@ -108,3 +108,34 @@ rsi:
   # limits.axis 留空表示未配置运动限制；启用真实执行前必须填写六轴限制。
   limits:
     axis: []
+
+# 结构光点云预处理：XYZ 内部统一毫米，候选区域不代表 CAD 配准或机器人定位。
+perception:
+  max_file_mb: 256
+  max_input_points: 2000000
+  max_working_points: 500000
+  max_neighbor_checks: 300000000
+  # 区域规划第1步固定体素质心降采样；通用扫描预处理也复用此参数（mm）。
+  voxel_mm: 1.0
+  radius_mm: 3.0
+  min_neighbors: 2
+  cluster_radius_mm: 5.0
+  largest_cluster: true
+  min_region_points: 3
+  roi_enabled: false
+  roi_min_x: -10000.0
+  roi_min_y: -10000.0
+  roi_min_z: -10000.0
+  roi_max_x: 10000.0
+  roi_max_y: 10000.0
+  roi_max_z: 10000.0
+
+# 离线平面检查默认规则；来源、夹具、参考面需在当前会话显式确认。
+inspection:
+  statistical_k: 16
+  stddev_multiplier: 1.5
+  normal_k: 16
+  normal_radius_mm: 5.0
+  min_coverage: 0.95
+  min_normal_ratio: 0.9
+  max_residual_mm: 1.0

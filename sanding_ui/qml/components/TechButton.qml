@@ -5,8 +5,8 @@ import QtQuick.Controls 2.15
 Button {
     id: techButton
 
-    property color buttonColor: Theme.primaryCyan
-    property color buttonColor2: Theme.primaryCyan
+    property color buttonColor: Theme.primaryBlue
+    property color buttonColor2: Theme.primaryBlue
     property bool glow: false
     property bool primary: false
 
@@ -25,7 +25,8 @@ Button {
                 position: 0.0
                 color: Qt.rgba(techButton.buttonColor.r, techButton.buttonColor.g,
                                techButton.buttonColor.b,
-                               techButton.pressed ? 0.28 : (techButton.hovered ? 0.22 : 0.14))
+                               techButton.primary ? (techButton.pressed ? 0.72 : (techButton.hovered ? 0.92 : 0.82))
+                                                  : (techButton.pressed ? 0.28 : (techButton.hovered ? 0.22 : 0.14)))
             }
             GradientStop {
                 position: 1.0

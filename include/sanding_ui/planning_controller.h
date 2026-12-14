@@ -7,9 +7,19 @@
  */
 #include <QObject>
 #include <QString>
+#include <QPointer>
+#include <QVariantMap>
+#include <QFutureWatcher>
+#include <QPointF>
+#include <array>
+#include <memory>
+#include <vector>
+#include "sanding_ui/grinding_target.h"
 
 namespace sanding_ui {
-
+class PerceptionController;
+class CameraController;
+struct PointCloudPlanningInput;
 /**
  * @brief 工艺规划控制器类
  *
@@ -37,7 +47,95 @@ class PlanningController : public QObject
     Q_PROPERTY(double  estimatedTimeSec READ estimatedTimeSec NOTIFY estimatedTimeSecChanged)
     Q_PROPERTY(double  pathLengthM      READ pathLengthM      NOTIFY pathLengthMChanged)
 
+    Q_PROPERTY(bool planningInputValid READ planningInputValid NOTIFY planningInputChanged)
+    Q_PROPERTY(QString selectionTool READ selectionTool NOTIFY selectionChanged)
+    Q_PROPERTY(bool selectionActive READ selectionActive NOTIFY selectionChanged)
+    Q_PROPERTY(QString selectionHint READ selectionHint NOTIFY selectionChanged)
+    Q_PROPERTY(int selectionPointCount READ selectionPointCount NOTIFY selectionChanged)
+    Q_PROPERTY(int facePointCount READ facePointCount NOTIFY selectionChanged)
+    Q_PROPERTY(int faceComponentCount READ faceComponentCount NOTIFY selectionChanged)
+    Q_PROPERTY(QString faceComponentSummary READ faceComponentSummary NOTIFY selectionChanged)
+    Q_PROPERTY(int polygonPointCount READ polygonPointCount NOTIFY selectionChanged)
+    Q_PROPERTY(QVariantList polygonPoints READ polygonPoints NOTIFY selectionChanged)
+    Q_PROPERTY(QString selectionCombineMode READ selectionCombineMode NOTIFY selectionChanged)
+    Q_PROPERTY(int exclusionCount READ exclusionCount NOTIFY selectionChanged)
+    Q_PROPERTY(QVariantMap selectionBounds READ selectionBounds NOTIFY selectionChanged)
+    Q_PROPERTY(QVariantList targets READ targets NOTIFY targetsChanged)
+    Q_PROPERTY(int targetCount READ targetCount NOTIFY targetsChanged)
+    Q_PROPERTY(QString selectedTargetId READ selectedTargetId NOTIFY targetsChanged)
+    Q_PROPERTY(QVariantMap selectedTarget READ selectedTarget NOTIFY targetsChanged)
+    Q_PROPERTY(bool canUndoTargets READ canUndoTargets NOTIFY targetsChanged)
+    Q_PROPERTY(bool canRedoTargets READ canRedoTargets NOTIFY targetsChanged)
+    Q_PROPERTY(QVariantList linePoints READ linePoints NOTIFY selectionChanged)
+    Q_PROPERTY(int selectedLinePoint READ selectedLinePoint NOTIFY selectionChanged)
+    Q_PROPERTY(bool lineClosed READ lineClosed NOTIFY selectionChanged)
+    Q_PROPERTY(bool lineFitValid READ lineFitValid NOTIFY selectionChanged)
+    Q_PROPERTY(bool lineFitBusy READ lineFitBusy NOTIFY selectionChanged)
+    Q_PROPERTY(QString lineFitMessage READ lineFitMessage NOTIFY selectionChanged)
+    Q_PROPERTY(bool roiSelectionAvailable READ roiSelectionAvailable NOTIFY selectionAvailabilityChanged)
+    Q_PROPERTY(bool faceSelectionAvailable READ faceSelectionAvailable NOTIFY selectionAvailabilityChanged)
+    Q_PROPERTY(bool lineSelectionAvailable READ lineSelectionAvailable NOTIFY selectionAvailabilityChanged)
 public:
+    void setPerceptionController(PerceptionController *perception);
+    void setCameraController(CameraController *camera);
+    bool planningInputValid() const;
+    bool acceptPlanningInput();
+    QString selectionTool() const;
+    bool selectionActive() const { return m_tool != SelectionTool::Browse; }
+    QString selectionHint() const { return m_hint; }
+    int selectionPointCount() const { return int(m_linePoints.size()); }
+    int facePointCount() const { return m_facePointCount; }
+    int faceComponentCount() const { return int(m_faceComponents.size()); }
+    QString faceComponentSummary() const { return m_faceComponentSummary; }
+    int polygonPointCount() const { return int(m_polygonPoints.size()); }
+    QVariantList polygonPoints() const;
+    QString selectionCombineMode() const { return m_combineMode; }
+    int exclusionCount() const { return int(m_exclusionBoxes.size()); }
+    QVariantMap selectionBounds() const;
+    QVariantList targets() const;
+    int targetCount() const { return int(m_targets.size()); }
+    QString selectedTargetId() const { return m_selectedTargetId; }
+    QVariantMap selectedTarget() const;
+    bool canUndoTargets() const { return !m_undo.empty(); }
+    bool canRedoTargets() const { return !m_redo.empty(); }
+    QVariantList linePoints() const;
+    int selectedLinePoint() const { return m_selectedLinePoint; }
+    bool lineClosed() const { return m_lineClosed; }
+    bool lineFitValid() const { return m_lineFit && m_lineFit->ok; }
+    bool lineFitBusy() const { return m_lineFitBusy; }
+    QString lineFitMessage() const { return m_lineFitMessage; }
+    bool roiSelectionAvailable() const;
+    bool faceSelectionAvailable() const;
+    bool lineSelectionAvailable() const;
+    Q_INVOKABLE bool beginSelectionTool(const QString &tool);
+    Q_INVOKABLE void cancelSelectionTool();
+    Q_INVOKABLE bool finishSelectionTool();
+    Q_INVOKABLE bool addLinePoint(double u, double v, quint64 frameId);
+    Q_INVOKABLE void undoLastLinePoint();
+    Q_INVOKABLE void selectLinePoint(int index);
+    Q_INVOKABLE bool insertLinePoint(int afterIndex, double u, double v, quint64 frameId);
+    Q_INVOKABLE bool moveLinePoint(int index, double u, double v, quint64 frameId);
+    Q_INVOKABLE bool removeLinePoint(int index);
+    Q_INVOKABLE bool reverseLine();
+    Q_INVOKABLE bool setLineClosed(bool closed);
+    Q_INVOKABLE bool submitRectangleSelection(double u1, double v1, double u2, double v2, quint64 frameId);
+    Q_INVOKABLE bool addPolygonPoint(double u, double v);
+    Q_INVOKABLE void undoLastPolygonPoint();
+    Q_INVOKABLE bool finishPolygonSelection(quint64 frameId);
+    Q_INVOKABLE bool setSelectionCombineMode(const QString &mode);
+    Q_INVOKABLE bool expandFromSeed(double u, double v, quint64 frameId);
+    Q_INVOKABLE void clearExclusions();
+    Q_INVOKABLE bool commitFaceDraftAsTargets();
+    Q_INVOKABLE bool commitLineDraftAsTarget();
+    Q_INVOKABLE void selectTarget(const QString &id);
+    Q_INVOKABLE bool renameTarget(const QString &id, const QString &name);
+    Q_INVOKABLE bool setTargetEnabled(const QString &id, bool enabled);
+    Q_INVOKABLE bool moveTarget(const QString &id, int delta);
+    Q_INVOKABLE bool duplicateTarget(const QString &id);
+    Q_INVOKABLE bool removeTarget(const QString &id);
+    Q_INVOKABLE void undoTargets();
+    Q_INVOKABLE void redoTargets();
+    Q_INVOKABLE void clearTargets();
     explicit PlanningController(QObject *parent = nullptr);
 
 /** @brief 获取路径类型 */
@@ -97,6 +195,11 @@ public slots:
     void clearTrajectory();
 
 signals:
+    void planningInputChanged();
+    void selectionChanged();
+    void selectionAvailabilityChanged();
+    void selectionError(const QString &code, const QString &message);
+    void targetsChanged();
     void pathTypeChanged();
     void toolDiameterChanged();
     void overlapRatioChanged();
@@ -114,6 +217,81 @@ signals:
     void planningError(const QString &code, const QString &message);
 
 private:
+    enum class SelectionTool { Browse, Roi, FaceRect, FacePolygon, FaceSeed, LineManual };
+    static QString toolName(SelectionTool tool);
+    static bool toolFromName(const QString &name, SelectionTool &tool);
+    void setTool(SelectionTool tool, const QString &hint);
+    void handlePointPicked(const QVariantMap &result);
+    void handlePointPickRejected(const QString &code, const QString &message);
+    void handleVisiblePointsSelected(const QVariantMap &result);
+    void handleVisiblePointsRejected(const QString &code, const QString &message);
+    void handleSplitFinished();
+    void handleSeedFinished();
+    void handleLineFitFinished();
+    void invalidateSplit();
+    void invalidateSeed();
+    void invalidateLineFit();
+    void applyFaceSelection(const std::vector<int> &incoming, const std::shared_ptr<const BackendPointCloud> &cloud,
+                            const QString &sourceLabel, bool truncated);
+    void startFaceSplit(const std::shared_ptr<const BackendPointCloud> &cloud);
+    void notifyAvailability();
+    GeometryContext buildGeometryContext(const BackendPointCloud &cloud) const;
+    void pushTargetHistory();
+    void markTargetsStale(const QString &reason);
+    void renumberTargets();
+    int targetIndex(const QString &id) const;
+    QPointer<PerceptionController> m_perception;
+    QPointer<CameraController> m_camera;
+    std::shared_ptr<const PointCloudPlanningInput> m_input;
+    SelectionTool m_tool = SelectionTool::Browse;
+    QString m_hint;
+    QString m_lastApplyNote;
+    std::vector<std::array<double, 3>> m_linePoints;
+    std::vector<int> m_linePointIndices;
+    int m_selectedLinePoint = -1;
+    bool m_lineClosed = false;
+    enum class LinePickAction { Append, Insert, Move };
+    LinePickAction m_linePickAction = LinePickAction::Append;
+    int m_linePickIndex = -1;
+    std::shared_ptr<LineFitResult> m_lineFit;
+    mutable bool m_lineFitBusy = false;
+    QString m_lineFitMessage;
+    quint64 m_lineFitRequestId = 0;
+    QFutureWatcher<std::shared_ptr<LineFitResult>> m_lineWatcher;
+    std::shared_ptr<std::atomic_bool> m_lineFitCancel;
+    double m_lineSampleStepMm = 1.0, m_lineMaxProjectionMm = 3.0, m_lineMaxGapMm = 5.0;
+    double m_lineMaxNormalDeg = 45.0;
+    int m_lineMinNeighbors = 3;
+    std::vector<int> m_facePointIndices;
+    std::vector<FaceComponent> m_faceComponents;
+    QString m_faceComponentSummary;
+    int m_facePointCount = 0;
+    std::array<double, 3> m_faceMin{{0, 0, 0}}, m_faceMax{{0, 0, 0}};
+    std::vector<QPointF> m_polygonPoints;
+    std::vector<TargetBox> m_exclusionBoxes;
+    std::shared_ptr<const BackendPointCloud> m_faceDraftCloud;
+    std::shared_ptr<const BackendPointCloud> m_lineDraftCloud;
+    QString m_faceSelectionMode = QStringLiteral("rect");
+    std::vector<GrindingTarget> m_targets;
+    std::vector<std::vector<GrindingTarget>> m_undo, m_redo;
+    QString m_selectedTargetId;
+    QString m_combineMode = QStringLiteral("replace");
+    double m_faceConnectRadiusMm = 2.5;
+    int m_faceMinComponentPoints = 10;
+    int m_faceMaxComponents = 64;
+    double m_faceAreaCellMm = 1.0;
+    double m_faceAreaMaxResidualMm = 1.0;
+    double m_seedMaxNormalDeg = 30.0;
+    int m_seedMinNeighbors = 6;
+    double m_seedBoundaryRatio = 0.35;
+    int m_seedMaxPoints = 200000;
+    qint64 m_seedMaxChecks = 50000000;
+    quint64 m_pendingPickRequest = 0, m_pendingRectRequest = 0, m_splitRequestId = 0;
+    quint64 m_pendingSeedRequest = 0, m_seedRequestId = 0;
+    QFutureWatcher<std::shared_ptr<FaceComponentSplit>> m_splitWatcher;
+    QFutureWatcher<std::shared_ptr<FaceSeedExpansion>> m_seedWatcher;
+    std::shared_ptr<const BackendPointCloud> m_seedCloud;
+    std::shared_ptr<std::atomic_bool> m_splitCancel, m_seedCancel;
     QString m_pathType       = "parallel_raster";
     double  m_toolDiameter   = 80.0;
     double  m_overlapRatio   = 35.0;

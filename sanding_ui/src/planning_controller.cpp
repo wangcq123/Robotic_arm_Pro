@@ -3,18 +3,1247 @@
  * @brief 规划控制器 — 工艺参数配置与轨迹生成。
  */
 #include "sanding_ui/planning_controller.h"
+#include "sanding_ui/perception_controller.h"
+#include "sanding_ui/camera_controller.h"
 #include "sanding_ui/config_loader.h"
 
 #include <QDebug>
 #include <QRegularExpression>
 #include <QSettings>
+#include <QUuid>
+#include <QVariantList>
+#include <QtConcurrent/QtConcurrentRun>
+#include <algorithm>
+#include <unordered_set>
 
 #include <cmath>
 
 namespace sanding_ui {
 
+QString PlanningController::toolName(SelectionTool tool) {
+    switch (tool) {
+    case SelectionTool::Browse: return QStringLiteral("browse");
+    case SelectionTool::Roi: return QStringLiteral("roi");
+    case SelectionTool::FaceRect: return QStringLiteral("faceRect");
+    case SelectionTool::FacePolygon: return QStringLiteral("facePolygon");
+    case SelectionTool::FaceSeed: return QStringLiteral("faceSeed");
+    case SelectionTool::LineManual: return QStringLiteral("line");
+    }
+    return QStringLiteral("browse");
+}
+
+bool PlanningController::toolFromName(const QString &name, SelectionTool &tool) {
+    if (name == QStringLiteral("browse")) { tool = SelectionTool::Browse; return true; }
+    if (name == QStringLiteral("roi")) { tool = SelectionTool::Roi; return true; }
+    if (name == QStringLiteral("faceRect")) { tool = SelectionTool::FaceRect; return true; }
+    if (name == QStringLiteral("facePolygon")) { tool = SelectionTool::FacePolygon; return true; }
+    if (name == QStringLiteral("faceSeed")) { tool = SelectionTool::FaceSeed; return true; }
+    if (name == QStringLiteral("line")) { tool = SelectionTool::LineManual; return true; }
+    return false;
+}
+
+QString PlanningController::selectionTool() const { return toolName(m_tool); }
+
+QVariantMap PlanningController::selectionBounds() const {
+    return {{QStringLiteral("min"), QVariantList{m_faceMin[0], m_faceMin[1], m_faceMin[2]}},
+            {QStringLiteral("max"), QVariantList{m_faceMax[0], m_faceMax[1], m_faceMax[2]}},
+            {QStringLiteral("count"), m_facePointCount}};
+}
+
+QVariantList PlanningController::polygonPoints() const {
+    QVariantList list;
+    list.reserve(int(m_polygonPoints.size()));
+    for (const auto &point : m_polygonPoints) list.push_back(QVariantList{point.x(), point.y()});
+    return list;
+}
+
+QVariantList PlanningController::linePoints() const {
+    QVariantList list;
+    list.reserve(int(m_linePoints.size()));
+    for (const auto &point : m_linePoints)
+        list.push_back(QVariantList{point[0], point[1], point[2]});
+    return list;
+}
+
+int PlanningController::targetIndex(const QString &id) const {
+    for (size_t i = 0; i < m_targets.size(); ++i)
+        if (m_targets[i].id == id) return int(i);
+    return -1;
+}
+
+QVariantList PlanningController::targets() const {
+    QVariantList list;
+    list.reserve(int(m_targets.size()));
+    for (const auto &target : m_targets) {
+        QVariantMap item{{QStringLiteral("id"), target.id},
+                         {QStringLiteral("name"), target.name},
+                         {QStringLiteral("kind"), grindingTargetKindName(target.kind)},
+                         {QStringLiteral("state"), grindingTargetStateName(target.state)},
+                         {QStringLiteral("enabled"), target.enabled},
+                         {QStringLiteral("order"), target.order},
+                         {QStringLiteral("source"), target.source},
+                         {QStringLiteral("selectionMode"), target.selectionMode},
+                         {QStringLiteral("pointCount"), int(target.pointIndices.size())},
+                         {QStringLiteral("controlPointCount"), int(target.controlPoints.size())},
+                         {QStringLiteral("samplePointCount"), int(target.sampledPoints.size())},
+                         {QStringLiteral("lengthMm"), target.lengthMm},
+                         {QStringLiteral("areaMm2"), target.areaMm2},
+                         {QStringLiteral("areaMethod"), target.areaMethod},
+                         {QStringLiteral("boundaryCount"), target.quality.boundaryCount},
+                         {QStringLiteral("widthMm"), target.widthMm},
+                         {QStringLiteral("qualityChecked"), target.quality.checked},
+                         {QStringLiteral("qualityPassed"), target.quality.passed},
+                         {QStringLiteral("qualityMessage"), target.quality.message}};
+        list.push_back(item);
+    }
+    return list;
+}
+
+QVariantMap PlanningController::selectedTarget() const {
+    const int index = targetIndex(m_selectedTargetId);
+    if (index < 0) return {};
+    return targets().at(index).toMap();
+}
+
+void PlanningController::renumberTargets() {
+    for (size_t i = 0; i < m_targets.size(); ++i) m_targets[i].order = int(i);
+}
+
+void PlanningController::pushTargetHistory() {
+    if (m_undo.size() >= 50) m_undo.erase(m_undo.begin());
+    m_undo.push_back(m_targets);
+    m_redo.clear();
+}
+
+GeometryContext PlanningController::buildGeometryContext(const BackendPointCloud &cloud) const {
+    GeometryContext context;
+    context.geometryDigest = pointCloudDigest(cloud);
+    context.sourceFrame = QStringLiteral("source");
+    context.sourceUnit = QStringLiteral("mm");
+    context.algorithmVersion = QStringLiteral("grinding-target-v1");
+    if (m_camera) context.inputRevision = m_camera->pointCloudRevision();
+    if (m_perception) {
+        const QVariantMap report = m_perception->qualityReport();
+        const QVariantMap parameters = m_perception->inspectionParameters();
+        context.parametersRevision = report.value(QStringLiteral("parametersRevision")).toULongLong();
+        context.calibrationRevision = report.value(QStringLiteral("calibrationRevision")).toULongLong();
+        context.geometryRevision = report.value(QStringLiteral("revision")).toULongLong();
+        const QString frame = parameters.value(QStringLiteral("sourceFrame")).toString();
+        if (!frame.isEmpty()) context.sourceFrame = frame;
+        const QString unit = report.value(QStringLiteral("unit")).toString();
+        if (!unit.isEmpty()) context.sourceUnit = unit;
+        const QStringList keys{QStringLiteral("poseX"), QStringLiteral("poseY"), QStringLiteral("poseZ"),
+                               QStringLiteral("poseA"), QStringLiteral("poseB"), QStringLiteral("poseC")};
+        for (int i = 0; i < 6; ++i) context.pose[size_t(i)] = parameters.value(keys[i]).toDouble();
+    }
+    if (m_input) context.taskId = m_input->taskId;
+    return context;
+}
+
+void PlanningController::markTargetsStale(const QString &reason) {
+    if (m_targets.empty()) return;
+    bool changed = false;
+    for (auto &target : m_targets) {
+        if (target.state == GrindingTargetState::Stale) continue;
+        target.state = GrindingTargetState::Stale;
+        changed = true;
+    }
+    if (changed) {
+        m_hint = reason.isEmpty() ? QStringLiteral("点云或处理版本已变化，已有目标标记为待更新")
+                                  : reason + QStringLiteral("，已有目标标记为待更新");
+        emit targetsChanged();
+        emit selectionChanged();
+    }
+}
+
+bool PlanningController::commitFaceDraftAsTargets() {
+    if (!m_faceDraftCloud || m_faceComponents.empty()) {
+        emit selectionError(QStringLiteral("TARGET_DRAFT_EMPTY"), QStringLiteral("没有可提交的选面草稿或连通面尚未分离完成"));
+        return false;
+    }
+    const GeometryContext context = buildGeometryContext(*m_faceDraftCloud);
+    QString error;
+    if (!context.validate(error)) {
+        emit selectionError(QStringLiteral("TARGET_CONTEXT_INVALID"), error);
+        return false;
+    }
+    std::vector<GrindingTarget> created;
+    for (const auto &component : m_faceComponents) {
+        if (m_targets.size() + created.size() >= size_t(kMaxTargetCount)) break;
+        if (component.pointIndices.empty()) continue;
+        GrindingTarget target;
+        target.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        target.name = QStringLiteral("打磨面 %1").arg(int(m_targets.size() + created.size()) + 1);
+        target.kind = GrindingTargetKind::Face;
+        target.state = GrindingTargetState::Draft;
+        target.enabled = true;
+        target.order = int(m_targets.size() + created.size());
+        target.context = context;
+        target.selectionMode = m_faceSelectionMode;
+        target.source = QStringLiteral("manual");
+        target.pointIndices = component.pointIndices;
+        target.normalSide = {{0, 0, 1}};
+        target.areaMm2 = component.areaValid ? component.areaMm2 : -1.0;
+        target.areaMethod = component.areaValid ? component.areaMethod : QStringLiteral("unavailable_curved");
+        target.quality.areaMm2 = target.areaMm2;
+        target.quality.boundaryCount = component.boundaryCount;
+        target.quality.message = component.areaValid
+            ? QStringLiteral("面积估计 %1 mm²（平面网格投影）").arg(component.areaMm2, 0, 'f', 1)
+            : QStringLiteral("面积待计算：%1").arg(component.areaResidualMm > 0.0
+                ? QStringLiteral("平面残差 %1 mm").arg(component.areaResidualMm, 0, 'f', 2)
+                : QStringLiteral("无平面参考"));
+        if (!target.validate(error)) {
+            emit selectionError(QStringLiteral("TARGET_INVALID"), error);
+            return false;
+        }
+        created.push_back(std::move(target));
+    }
+    if (created.empty()) {
+        emit selectionError(QStringLiteral("TARGET_DRAFT_EMPTY"), QStringLiteral("连通面没有有效支持点"));
+        return false;
+    }
+    pushTargetHistory();
+    for (auto &target : created) m_targets.push_back(std::move(target));
+    renumberTargets();
+    m_selectedTargetId = m_targets[size_t(m_targets.size() - created.size())].id;
+    m_facePointIndices.clear();
+    m_faceComponents.clear();
+    m_faceComponentSummary.clear();
+    m_facePointCount = 0;
+    m_faceDraftCloud.reset();
+    m_hint = QStringLiteral("已添加 %1 个打磨面目标；启用的有效目标才可交接").arg(created.size());
+    emit targetsChanged();
+    emit selectionChanged();
+    return true;
+}
+
+bool PlanningController::commitLineDraftAsTarget() {
+    if (m_linePoints.size() < (m_lineClosed ? 3u : 2u)) {
+        emit selectionError(QStringLiteral("TARGET_LINE_SHORT"), QStringLiteral("手动线控制点数量不足"));
+        return false;
+    }
+    if (!m_lineFit) {
+        emit selectionError(QStringLiteral("TARGET_LINE_UNVALIDATED"),
+                            QStringLiteral("请先点击“完成”执行整段贴面校验"));
+        return false;
+    }
+    const auto cloud = m_lineDraftCloud ? m_lineDraftCloud
+                                        : (m_camera ? m_camera->pointCloudForFrame(m_camera->pointCloudFrameId())
+                                                    : std::shared_ptr<const BackendPointCloud>());
+    if (!cloud) {
+        emit selectionError(QStringLiteral("TARGET_CONTEXT_INVALID"), QStringLiteral("线草稿缺少当前点云，请重新选择"));
+        return false;
+    }
+    const GeometryContext context = buildGeometryContext(*cloud);
+    QString error;
+    if (!context.validate(error)) {
+        emit selectionError(QStringLiteral("TARGET_CONTEXT_INVALID"), error);
+        return false;
+    }
+    GrindingTarget target;
+    target.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    target.name = QStringLiteral("打磨线 %1").arg(m_targets.size() + 1);
+    target.kind = GrindingTargetKind::Line;
+    target.state = m_lineFit->ok ? GrindingTargetState::Draft : GrindingTargetState::Invalid;
+    target.enabled = true;
+    target.order = int(m_targets.size());
+    target.context = context;
+    target.selectionMode = QStringLiteral("manual");
+    target.source = QStringLiteral("manual");
+    target.controlPoints = m_linePoints;
+    target.sampledPoints = m_lineFit->samplePoints;
+    target.closed = m_lineClosed;
+    target.widthMm = -1.0;
+    target.normalSide = {{0, 0, 1}};
+    target.lengthMm = m_lineFit->lengthMm;
+    target.quality.checked = true;
+    target.quality.passed = m_lineFit->ok;
+    target.quality.lengthMm = m_lineFit->lengthMm;
+    target.quality.message = m_lineFit->ok ? QStringLiteral("整段贴面校验通过") : m_lineFit->error;
+    if (!target.validate(error)) {
+        emit selectionError(QStringLiteral("TARGET_INVALID"), error);
+        return false;
+    }
+    pushTargetHistory();
+    m_targets.push_back(std::move(target));
+    renumberTargets();
+    m_selectedTargetId = m_targets.back().id;
+    const bool valid = m_lineFit->ok;
+    m_linePoints.clear();
+    m_linePointIndices.clear();
+    m_selectedLinePoint = -1;
+    m_lineClosed = false;
+    invalidateLineFit();
+    m_hint = valid ? QStringLiteral("已添加手动打磨线目标（贴面校验通过，宽度待配置）")
+                   : QStringLiteral("已添加打磨线目标，但整段校验未通过，不能交接");
+    emit targetsChanged();
+    emit selectionChanged();
+    return true;
+}
+
+void PlanningController::selectTarget(const QString &id) {
+    if (!id.isEmpty() && targetIndex(id) < 0) return;
+    m_selectedTargetId = id;
+    emit targetsChanged();
+}
+
+bool PlanningController::renameTarget(const QString &id, const QString &name) {
+    const int index = targetIndex(id);
+    const QString trimmed = name.trimmed();
+    if (index < 0 || trimmed.isEmpty() || trimmed.size() > 128) {
+        emit selectionError(QStringLiteral("TARGET_RENAME_INVALID"), QStringLiteral("目标名称不能为空且不超过 128 字符"));
+        return false;
+    }
+    pushTargetHistory();
+    m_targets[size_t(index)].name = trimmed;
+    m_hint = QStringLiteral("已重命名目标");
+    emit targetsChanged();
+    return true;
+}
+
+bool PlanningController::setTargetEnabled(const QString &id, bool enabled) {
+    const int index = targetIndex(id);
+    if (index < 0) return false;
+    if (m_targets[size_t(index)].enabled == enabled) return true;
+    pushTargetHistory();
+    m_targets[size_t(index)].enabled = enabled;
+    m_hint = enabled ? QStringLiteral("目标已启用") : QStringLiteral("目标已禁用；禁用目标不参与交接");
+    emit targetsChanged();
+    return true;
+}
+
+bool PlanningController::moveTarget(const QString &id, int delta) {
+    const int index = targetIndex(id);
+    const int destination = index + delta;
+    if (index < 0 || delta == 0 || destination < 0 || destination >= int(m_targets.size())) return false;
+    pushTargetHistory();
+    std::swap(m_targets[size_t(index)], m_targets[size_t(destination)]);
+    renumberTargets();
+    m_hint = QStringLiteral("已调整目标顺序");
+    emit targetsChanged();
+    return true;
+}
+
+bool PlanningController::duplicateTarget(const QString &id) {
+    const int index = targetIndex(id);
+    if (index < 0 || m_targets.size() >= size_t(kMaxTargetCount)) return false;
+    GrindingTarget copy = m_targets[size_t(index)];
+    copy.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    copy.name = copy.name + QStringLiteral(" 副本");
+    copy.order = int(m_targets.size());
+    copy.state = GrindingTargetState::Draft;
+    copy.quality = TargetQuality{};
+    QString error;
+    if (!copy.validate(error)) {
+        emit selectionError(QStringLiteral("TARGET_INVALID"), error);
+        return false;
+    }
+    pushTargetHistory();
+    m_targets.push_back(std::move(copy));
+    renumberTargets();
+    m_selectedTargetId = m_targets.back().id;
+    m_hint = QStringLiteral("已复制目标");
+    emit targetsChanged();
+    return true;
+}
+
+bool PlanningController::removeTarget(const QString &id) {
+    const int index = targetIndex(id);
+    if (index < 0) return false;
+    pushTargetHistory();
+    m_targets.erase(m_targets.begin() + index);
+    renumberTargets();
+    if (m_selectedTargetId == id) m_selectedTargetId = m_targets.empty() ? QString() : m_targets.front().id;
+    m_hint = QStringLiteral("已删除目标");
+    emit targetsChanged();
+    return true;
+}
+
+void PlanningController::undoTargets() {
+    if (m_undo.empty()) return;
+    m_redo.push_back(m_targets);
+    m_targets = m_undo.back();
+    m_undo.pop_back();
+    renumberTargets();
+    if (targetIndex(m_selectedTargetId) < 0)
+        m_selectedTargetId = m_targets.empty() ? QString() : m_targets.front().id;
+    m_hint = QStringLiteral("已撤销目标编辑；不会自动恢复任何确认");
+    emit targetsChanged();
+}
+
+void PlanningController::redoTargets() {
+    if (m_redo.empty()) return;
+    m_undo.push_back(m_targets);
+    m_targets = m_redo.back();
+    m_redo.pop_back();
+    renumberTargets();
+    if (targetIndex(m_selectedTargetId) < 0)
+        m_selectedTargetId = m_targets.empty() ? QString() : m_targets.front().id;
+    m_hint = QStringLiteral("已重做目标编辑；仍需重新检查确认");
+    emit targetsChanged();
+}
+
+void PlanningController::clearTargets() {
+    if (m_targets.empty()) return;
+    pushTargetHistory();
+    m_targets.clear();
+    m_selectedTargetId.clear();
+    m_hint = QStringLiteral("已清空目标；撤销可恢复编辑内容，但不恢复确认");
+    emit targetsChanged();
+}
+
+bool PlanningController::roiSelectionAvailable() const {
+    return m_camera && m_camera->isPointCloudView() && m_perception && m_perception->inputAvailable() &&
+           !m_perception->busy() && !m_camera->busy();
+}
+bool PlanningController::faceSelectionAvailable() const {
+    return m_camera && m_camera->isPointCloudView() &&
+           m_camera->pointCloudLayer() == QStringLiteral("processed") &&
+           m_perception && m_perception->processedSnapshot() && !m_perception->busy() && !m_camera->busy();
+}
+bool PlanningController::lineSelectionAvailable() const { return faceSelectionAvailable(); }
+
+void PlanningController::notifyAvailability() {
+    if (m_tool == SelectionTool::Roi && !roiSelectionAvailable()) {
+        setTool(SelectionTool::Browse, QStringLiteral("点云输入不可用，已退出 ROI 工具"));
+    } else if ((m_tool == SelectionTool::FaceRect || m_tool == SelectionTool::FacePolygon ||
+                m_tool == SelectionTool::FaceSeed || m_tool == SelectionTool::LineManual) &&
+               !faceSelectionAvailable()) {
+        setTool(SelectionTool::Browse, QStringLiteral("处理点云预览不可用，已退出选择工具"));
+    }
+    emit selectionAvailabilityChanged();
+}
+
+void PlanningController::setTool(SelectionTool tool, const QString &hint) {
+    m_tool = tool;
+    m_hint = hint;
+    emit selectionChanged();
+    emit selectionAvailabilityChanged();
+}
+
+void PlanningController::setCameraController(CameraController *camera) {
+    if (m_camera) disconnect(m_camera, nullptr, this, nullptr);
+    m_camera = camera;
+    if (camera) {
+        connect(camera, &CameraController::pointPicked, this, &PlanningController::handlePointPicked);
+        connect(camera, &CameraController::pointPickRejected, this, &PlanningController::handlePointPickRejected);
+        connect(camera, &CameraController::visiblePointsSelected, this, &PlanningController::handleVisiblePointsSelected);
+        connect(camera, &CameraController::visiblePointsSelectionRejected, this,
+                &PlanningController::handleVisiblePointsRejected);
+        connect(camera, &CameraController::pointCloudPickFrameChanged, this, &PlanningController::notifyAvailability);
+        connect(camera, &CameraController::pointCloudViewChanged, this, &PlanningController::notifyAvailability);
+        connect(camera, &CameraController::cameraStateChanged, this, &PlanningController::notifyAvailability);
+        connect(camera, &CameraController::pointCloudChanged, this, [this] {
+            markTargetsStale(QStringLiteral("点云输入已变化"));
+        });
+    }
+    notifyAvailability();
+}
+
+void PlanningController::setPerceptionController(PerceptionController *perception) {
+    if(m_perception) disconnect(m_perception,nullptr,this,nullptr);
+    m_perception=perception;
+    connect(perception,&PerceptionController::inspectionInvalidated,this,[this]{m_input.reset();clearTrajectory();markTargetsStale(QStringLiteral("点云或处理参数已变化"));emit planningInputChanged();});
+    connect(perception,&PerceptionController::planningInputConfirmed,this,[this]{acceptPlanningInput();});
+    connect(perception,&PerceptionController::inspectionChanged,this,&PlanningController::notifyAvailability);
+    connect(perception,&PerceptionController::inputChanged,this,&PlanningController::notifyAvailability);
+    connect(perception,&PerceptionController::processingStateChanged,this,&PlanningController::notifyAvailability);
+    notifyAvailability();
+}
+
+bool PlanningController::beginSelectionTool(const QString &tool) {
+    SelectionTool target = SelectionTool::Browse;
+    if (!toolFromName(tool, target)) {
+        emit selectionError(QStringLiteral("SELECTION_TOOL_INVALID"), QStringLiteral("未知的选择工具"));
+        return false;
+    }
+    if (target == m_tool) {
+        if (target == SelectionTool::Browse) return true;
+        cancelSelectionTool();
+        return true;
+    }
+    if (target == SelectionTool::Roi && !roiSelectionAvailable()) {
+        emit selectionError(QStringLiteral("SELECTION_ROI_UNAVAILABLE"),
+                            QStringLiteral("当前没有可用的点云输入或预览"));
+        return false;
+    }
+    if ((target == SelectionTool::FaceRect || target == SelectionTool::FacePolygon ||
+         target == SelectionTool::FaceSeed || target == SelectionTool::LineManual) && !faceSelectionAvailable()) {
+        emit selectionError(QStringLiteral("SELECTION_FACE_UNAVAILABLE"),
+                            QStringLiteral("请先在处理结果图层完成点云处理并等待预览"));
+        return false;
+    }
+    m_pendingPickRequest = 0;
+    m_pendingRectRequest = 0;
+    m_pendingSeedRequest = 0;
+    invalidateSplit();
+    invalidateSeed();
+    const QString combine = m_combineMode == QStringLiteral("add") ? QStringLiteral("添加")
+                          : m_combineMode == QStringLiteral("subtract") ? QStringLiteral("减去")
+                          : m_combineMode == QStringLiteral("exclude") ? QStringLiteral("禁磨区")
+                                                                       : QStringLiteral("替换");
+    if (target == SelectionTool::LineManual) {
+        m_linePickAction = LinePickAction::Append;
+        m_linePickIndex = -1;
+        m_selectedLinePoint = int(m_linePoints.size()) - 1;
+        invalidateLineFit();
+        setTool(target, m_linePoints.empty()
+            ? QStringLiteral("手动选线：点击可见表面添加控制点；完成后点“完成”，取消丢弃草稿")
+            : QStringLiteral("手动选线：继续编辑 %1 个控制点；完成后重新校验").arg(m_linePoints.size()));
+    } else if (target == SelectionTool::FaceRect) {
+        m_polygonPoints.clear();
+        setTool(target, QStringLiteral("矩形选面（%1）：拖动框选可见前表面，松开后返回浏览").arg(combine));
+    } else if (target == SelectionTool::FacePolygon) {
+        m_polygonPoints.clear();
+        setTool(target, QStringLiteral("多边形选面（%1）：依次点击顶点，闭合后提交").arg(combine));
+    } else if (target == SelectionTool::FaceSeed) {
+        setTool(target, QStringLiteral("种子选面（%1）：点击可见表面一点，在有界邻域内扩展").arg(combine));
+    } else if (target == SelectionTool::Roi) {
+        setTool(target, QStringLiteral("框选 ROI：拖动一次，松开恢复浏览"));
+    } else {
+        setTool(target, QString());
+    }
+    return true;
+}
+
+void PlanningController::cancelSelectionTool() {
+    m_pendingPickRequest = 0;
+    m_pendingRectRequest = 0;
+    m_pendingSeedRequest = 0;
+    invalidateSplit();
+    invalidateSeed();
+    m_linePoints.clear();
+    m_linePointIndices.clear();
+    m_selectedLinePoint = -1;
+    m_lineClosed = false;
+    invalidateLineFit();
+    m_facePointIndices.clear();
+    m_faceComponents.clear();
+    m_faceComponentSummary.clear();
+    m_facePointCount = 0;
+    m_polygonPoints.clear();
+    m_exclusionBoxes.clear();
+    m_faceDraftCloud.reset();
+    m_faceMin = {{0, 0, 0}};
+    m_faceMax = {{0, 0, 0}};
+    setTool(SelectionTool::Browse, QStringLiteral("已取消当前选择工具，草稿已丢弃"));
+}
+
+bool PlanningController::finishSelectionTool() {
+    if (m_tool != SelectionTool::LineManual) {
+        emit selectionError(QStringLiteral("SELECTION_NOT_LINE"), QStringLiteral("当前不是手动选线工具"));
+        return false;
+    }
+    if (m_lineFitBusy) return false;
+    if (m_linePoints.size() < (m_lineClosed ? 3u : 2u)) {
+        emit selectionError(QStringLiteral("SELECTION_LINE_TOO_SHORT"),
+                            m_lineClosed ? QStringLiteral("闭合打磨线至少需要三个不同控制点")
+                                         : QStringLiteral("开放打磨线至少需要两个不同控制点"));
+        return false;
+    }
+    const auto cloud = m_lineDraftCloud ? m_lineDraftCloud
+                                        : (m_camera ? m_camera->pointCloudForFrame(m_camera->pointCloudFrameId())
+                                                    : std::shared_ptr<const BackendPointCloud>());
+    if (!cloud) {
+        emit selectionError(QStringLiteral("SELECTION_NO_FRAME"), QStringLiteral("线草稿缺少当前点云，请重新拾取控制点"));
+        return false;
+    }
+    invalidateLineFit();
+    const quint64 requestId = m_lineFitRequestId;
+    auto cancel = std::make_shared<std::atomic_bool>(false);
+    m_lineFitCancel = cancel;
+    m_lineFitBusy = true;
+    m_lineFitMessage = QStringLiteral("正在校验整段贴面…");
+    const std::vector<std::array<double, 3>> points = m_linePoints;
+    const bool closed = m_lineClosed;
+    const double step = m_lineSampleStepMm;
+    const double projection = m_lineMaxProjectionMm;
+    const double gap = m_lineMaxGapMm;
+    const double normal = m_lineMaxNormalDeg;
+    const int minNeighbors = m_lineMinNeighbors;
+    const std::vector<TargetBox> exclusions = m_exclusionBoxes;
+    m_hint = m_lineFitMessage;
+    emit selectionChanged();
+    m_lineWatcher.setFuture(QtConcurrent::run(
+        [cloud, points, closed, step, projection, gap, normal, minNeighbors, exclusions, cancel, requestId]() {
+            auto fit = std::make_shared<LineFitResult>(
+                fitSurfaceLine(*cloud, points, closed, step, projection, gap, normal, minNeighbors,
+                               50000000, exclusions, cancel));
+            fit->requestId = requestId;
+            return fit;
+        }));
+    return true;
+}
+
+bool PlanningController::addLinePoint(double u, double v, quint64 frameId) {
+    if (m_tool != SelectionTool::LineManual) {
+        emit selectionError(QStringLiteral("SELECTION_NOT_LINE"), QStringLiteral("当前不是手动选线工具"));
+        return false;
+    }
+    m_linePickAction = LinePickAction::Append;
+    m_linePickIndex = -1;
+    if (!m_camera || frameId == 0) {
+        emit selectionError(QStringLiteral("SELECTION_NO_FRAME"), QStringLiteral("点云预览尚未就绪"));
+        return false;
+    }
+    const quint64 requestId = m_camera->pickPointCloud(u, v, frameId);
+    if (requestId == 0) {
+        m_hint = QStringLiteral("拾取请求被拒绝，请等待预览完成");
+        emit selectionChanged();
+        return false;
+    }
+    m_pendingPickRequest = requestId;
+    m_hint = QStringLiteral("拾取控制点…");
+    emit selectionChanged();
+    return true;
+}
+
+void PlanningController::undoLastLinePoint() {
+    if (m_linePoints.empty()) {
+        emit selectionError(QStringLiteral("SELECTION_LINE_EMPTY"), QStringLiteral("没有可撤销的线控制点"));
+        return;
+    }
+    m_linePoints.pop_back();
+    if (!m_linePointIndices.empty()) m_linePointIndices.pop_back();
+    m_selectedLinePoint = int(m_linePoints.size()) - 1;
+    invalidateLineFit();
+    m_hint = QStringLiteral("手动线草稿：%1 个控制点").arg(m_linePoints.size());
+    emit selectionChanged();
+}
+
+void PlanningController::selectLinePoint(int index) {
+    if (index < -1 || index >= int(m_linePoints.size())) return;
+    m_selectedLinePoint = index;
+    emit selectionChanged();
+}
+
+bool PlanningController::insertLinePoint(int afterIndex, double u, double v, quint64 frameId) {
+    if (m_tool != SelectionTool::LineManual) {
+        emit selectionError(QStringLiteral("SELECTION_NOT_LINE"), QStringLiteral("当前不是手动选线工具"));
+        return false;
+    }
+    if (afterIndex < 0 || afterIndex >= int(m_linePoints.size())) {
+        emit selectionError(QStringLiteral("SELECTION_LINE_INDEX"), QStringLiteral("请选择一个有效控制点"));
+        return false;
+    }
+    if (!m_camera || frameId == 0) {
+        emit selectionError(QStringLiteral("SELECTION_NO_FRAME"), QStringLiteral("点云预览尚未就绪"));
+        return false;
+    }
+    const quint64 requestId = m_camera->pickPointCloud(u, v, frameId);
+    if (requestId == 0) return false;
+    m_linePickAction = LinePickAction::Insert;
+    m_linePickIndex = afterIndex;
+    m_pendingPickRequest = requestId;
+    m_hint = QStringLiteral("拾取插入点…");
+    emit selectionChanged();
+    return true;
+}
+
+bool PlanningController::moveLinePoint(int index, double u, double v, quint64 frameId) {
+    if (m_tool != SelectionTool::LineManual) {
+        emit selectionError(QStringLiteral("SELECTION_NOT_LINE"), QStringLiteral("当前不是手动选线工具"));
+        return false;
+    }
+    if (index < 0 || index >= int(m_linePoints.size())) {
+        emit selectionError(QStringLiteral("SELECTION_LINE_INDEX"), QStringLiteral("请选择一个有效控制点"));
+        return false;
+    }
+    if (!m_camera || frameId == 0) {
+        emit selectionError(QStringLiteral("SELECTION_NO_FRAME"), QStringLiteral("点云预览尚未就绪"));
+        return false;
+    }
+    const quint64 requestId = m_camera->pickPointCloud(u, v, frameId);
+    if (requestId == 0) return false;
+    m_linePickAction = LinePickAction::Move;
+    m_linePickIndex = index;
+    m_pendingPickRequest = requestId;
+    m_hint = QStringLiteral("拾取新的控制点位置…");
+    emit selectionChanged();
+    return true;
+}
+
+bool PlanningController::removeLinePoint(int index) {
+    if (index < 0 || index >= int(m_linePoints.size())) return false;
+    if (m_lineClosed && m_linePoints.size() <= 3) {
+        emit selectionError(QStringLiteral("SELECTION_LINE_CLOSED_SHORT"),
+                            QStringLiteral("闭合线至少需要三个控制点；请先改为开放线"));
+        return false;
+    }
+    m_linePoints.erase(m_linePoints.begin() + index);
+    if (index < int(m_linePointIndices.size())) m_linePointIndices.erase(m_linePointIndices.begin() + index);
+    m_selectedLinePoint = qMin(index, int(m_linePoints.size()) - 1);
+    invalidateLineFit();
+    m_hint = QStringLiteral("手动线草稿：%1 个控制点").arg(m_linePoints.size());
+    emit selectionChanged();
+    return true;
+}
+
+bool PlanningController::reverseLine() {
+    if (m_linePoints.size() < 2) return false;
+    std::reverse(m_linePoints.begin(), m_linePoints.end());
+    std::reverse(m_linePointIndices.begin(), m_linePointIndices.end());
+    if (m_selectedLinePoint >= 0)
+        m_selectedLinePoint = int(m_linePoints.size()) - 1 - m_selectedLinePoint;
+    invalidateLineFit();
+    m_hint = QStringLiteral("已反转打磨线方向");
+    emit selectionChanged();
+    return true;
+}
+
+bool PlanningController::setLineClosed(bool closed) {
+    if (closed && m_linePoints.size() < 3) {
+        emit selectionError(QStringLiteral("SELECTION_LINE_CLOSED_SHORT"),
+                            QStringLiteral("闭合线至少需要三个控制点"));
+        return false;
+    }
+    if (m_lineClosed == closed) return true;
+    m_lineClosed = closed;
+    invalidateLineFit();
+    m_hint = closed ? QStringLiteral("打磨线已设为闭合") : QStringLiteral("打磨线已设为开放");
+    emit selectionChanged();
+    return true;
+}
+
+void PlanningController::handlePointPicked(const QVariantMap &result) {
+    const quint64 requestId = result.value(QStringLiteral("requestId")).toULongLong();
+    if (requestId == 0) return;
+    if (m_pendingSeedRequest != 0 && requestId == m_pendingSeedRequest &&
+        m_tool == SelectionTool::FaceSeed) {
+        m_pendingSeedRequest = 0;
+        if (!result.value(QStringLiteral("ok")).toBool()) {
+            const QString message = result.value(QStringLiteral("message")).toString();
+            setTool(SelectionTool::Browse, message.isEmpty() ? QStringLiteral("种子点未命中可见表面") : message);
+            return;
+        }
+        const quint64 frameId = result.value(QStringLiteral("frameId")).toULongLong();
+        const auto cloud = m_camera ? m_camera->pointCloudForFrame(frameId)
+                                    : std::shared_ptr<const BackendPointCloud>();
+        const int seedIndex = result.value(QStringLiteral("pointIndex")).toInt();
+        if (!cloud || seedIndex < 0) {
+            setTool(SelectionTool::Browse, QStringLiteral("种子点对应的预览点云已失效"));
+            return;
+        }
+        invalidateSeed();
+        const quint64 seedRequestId = m_seedRequestId;
+        auto cancel = std::make_shared<std::atomic_bool>(false);
+        m_seedCancel = cancel;
+        m_seedCloud = cloud;
+        const double radius = m_faceConnectRadiusMm;
+        const double maxNormal = m_seedMaxNormalDeg;
+        const int minNeighbors = m_seedMinNeighbors;
+        const double boundaryRatio = m_seedBoundaryRatio;
+        const int maxPoints = m_seedMaxPoints;
+        const qint64 maxChecks = m_seedMaxChecks;
+        const std::vector<TargetBox> exclusions = m_exclusionBoxes;
+        setTool(SelectionTool::Browse, QStringLiteral("正在从种子点扩展表面…"));
+        m_seedWatcher.setFuture(QtConcurrent::run(
+            [cloud, seedIndex, radius, maxNormal, minNeighbors, boundaryRatio, maxPoints, maxChecks,
+             exclusions, cancel, seedRequestId]() {
+                auto expansion = std::make_shared<FaceSeedExpansion>(
+                    expandFaceSeed(*cloud, seedIndex, radius, maxNormal, minNeighbors, boundaryRatio,
+                                   maxPoints, maxChecks, exclusions, cancel));
+                expansion->requestId = seedRequestId;
+                return expansion;
+            }));
+        return;
+    }
+    if (requestId != m_pendingPickRequest) return;
+    m_pendingPickRequest = 0;
+    if (m_tool != SelectionTool::LineManual) return;
+    if (!result.value(QStringLiteral("ok")).toBool()) {
+        m_hint = result.value(QStringLiteral("message")).toString();
+        if (m_hint.isEmpty()) m_hint = QStringLiteral("拾取未命中可见表面");
+        emit selectionChanged();
+        return;
+    }
+    const QVariantList position = result.value(QStringLiteral("position")).toList();
+    if (position.size() != 3) {
+        m_hint = QStringLiteral("拾取结果缺少三维坐标");
+        emit selectionChanged();
+        return;
+    }
+    const std::array<double, 3> point{{position.at(0).toDouble(), position.at(1).toDouble(),
+                                       position.at(2).toDouble()}};
+    const int pickedIndex = result.value(QStringLiteral("pointIndex")).toInt();
+    if (m_camera) m_lineDraftCloud = m_camera->pointCloudForFrame(result.value(QStringLiteral("frameId")).toULongLong());
+    const auto samePoint = [](const std::array<double, 3> &a, const std::array<double, 3> &b) {
+        const double dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+        return dx * dx + dy * dy + dz * dz < 1e-12;
+    };
+    if (m_linePickAction == LinePickAction::Move) {
+        const int index = qBound(0, m_linePickIndex, int(m_linePoints.size()) - 1);
+        if ((index > 0 && samePoint(point, m_linePoints[size_t(index - 1)])) ||
+            (index + 1 < int(m_linePoints.size()) && samePoint(point, m_linePoints[size_t(index + 1)]))) {
+            m_hint = QStringLiteral("移动后与相邻控制点重复；请选择不同位置");
+            m_linePickAction = LinePickAction::Append;
+            emit selectionChanged();
+            return;
+        }
+        m_linePoints[size_t(index)] = point;
+        if (index < int(m_linePointIndices.size())) m_linePointIndices[size_t(index)] = pickedIndex;
+        m_selectedLinePoint = index;
+    } else {
+        int insertAt = int(m_linePoints.size());
+        if (m_linePickAction == LinePickAction::Insert)
+            insertAt = qBound(0, m_linePickIndex + 1, int(m_linePoints.size()));
+        if ((insertAt > 0 && samePoint(point, m_linePoints[size_t(insertAt - 1)])) ||
+            (insertAt < int(m_linePoints.size()) && samePoint(point, m_linePoints[size_t(insertAt)]))) {
+            m_hint = QStringLiteral("插入点与相邻控制点重复；请选择不同位置");
+            m_linePickAction = LinePickAction::Append;
+            emit selectionChanged();
+            return;
+        }
+        m_linePoints.insert(m_linePoints.begin() + insertAt, point);
+        m_linePointIndices.insert(m_linePointIndices.begin() + qMin(insertAt, int(m_linePointIndices.size())),
+                                  pickedIndex);
+        m_selectedLinePoint = insertAt;
+    }
+    m_linePickAction = LinePickAction::Append;
+    invalidateLineFit();
+    m_hint = QStringLiteral("手动线草稿：%1 点 · 最近 (%2, %3, %4) mm · %5")
+                 .arg(m_linePoints.size())
+                 .arg(point[0], 0, 'f', 2)
+                 .arg(point[1], 0, 'f', 2)
+                 .arg(point[2], 0, 'f', 2)
+                 .arg(result.value(QStringLiteral("ambiguous")).toBool()
+                          ? QStringLiteral("已取最前层（存在多深度层）")
+                          : QStringLiteral("source 坐标"));
+    emit selectionChanged();
+}
+
+void PlanningController::handlePointPickRejected(const QString &, const QString &message) {
+    if (m_pendingSeedRequest != 0 && m_tool == SelectionTool::FaceSeed) {
+        m_pendingSeedRequest = 0;
+        setTool(SelectionTool::Browse, message);
+        return;
+    }
+    if (m_tool != SelectionTool::LineManual || m_pendingPickRequest == 0) return;
+    m_pendingPickRequest = 0;
+    m_hint = message;
+    emit selectionChanged();
+}
+
+bool PlanningController::submitRectangleSelection(double u1, double v1, double u2, double v2,
+                                                  quint64 frameId) {
+    if (m_tool != SelectionTool::FaceRect) {
+        emit selectionError(QStringLiteral("SELECTION_NOT_FACE"), QStringLiteral("当前不是矩形选面工具"));
+        return false;
+    }
+    if (!m_camera || frameId == 0) {
+        emit selectionError(QStringLiteral("SELECTION_NO_FRAME"), QStringLiteral("点云预览尚未就绪"));
+        return false;
+    }
+    const quint64 requestId = m_camera->selectVisiblePoints(u1, v1, u2, v2, frameId);
+    if (requestId == 0) {
+        m_hint = QStringLiteral("矩形选择请求被拒绝，请等待预览完成或调整范围");
+        emit selectionChanged();
+        return false;
+    }
+    invalidateSplit();
+    m_pendingRectRequest = requestId;
+    m_faceSelectionMode = QStringLiteral("rect");
+    setTool(SelectionTool::Browse, QStringLiteral("正在计算矩形内可见前表面…"));
+    return true;
+}
+
+bool PlanningController::setSelectionCombineMode(const QString &mode) {
+    if (mode != QStringLiteral("replace") && mode != QStringLiteral("add") &&
+        mode != QStringLiteral("subtract") && mode != QStringLiteral("exclude")) {
+        emit selectionError(QStringLiteral("SELECTION_MODE_INVALID"), QStringLiteral("未知的组合方式"));
+        return false;
+    }
+    m_combineMode = mode;
+    m_hint = mode == QStringLiteral("add") ? QStringLiteral("后续选面将添加到当前草稿")
+          : mode == QStringLiteral("subtract") ? QStringLiteral("后续选面将从当前草稿中减去")
+          : mode == QStringLiteral("exclude") ? QStringLiteral("后续选区将记录为禁磨区并从草稿移除")
+                                              : QStringLiteral("后续选面将替换当前草稿");
+    emit selectionChanged();
+    return true;
+}
+
+void PlanningController::clearExclusions() {
+    m_exclusionBoxes.clear();
+    m_hint = QStringLiteral("已清除禁磨区记录；已移除的点需重新选择");
+    emit selectionChanged();
+}
+
+bool PlanningController::expandFromSeed(double u, double v, quint64 frameId) {
+    if (m_tool != SelectionTool::FaceSeed) {
+        emit selectionError(QStringLiteral("SELECTION_NOT_SEED"), QStringLiteral("当前不是种子选面工具"));
+        return false;
+    }
+    if (!m_camera || frameId == 0) {
+        emit selectionError(QStringLiteral("SELECTION_NO_FRAME"), QStringLiteral("点云预览尚未就绪"));
+        return false;
+    }
+    const quint64 requestId = m_camera->pickPointCloud(u, v, frameId);
+    if (requestId == 0) {
+        m_hint = QStringLiteral("种子拾取请求被拒绝，请等待预览完成");
+        emit selectionChanged();
+        return false;
+    }
+    m_pendingSeedRequest = requestId;
+    m_faceSelectionMode = QStringLiteral("seed");
+    m_hint = QStringLiteral("拾取种子点…");
+    emit selectionChanged();
+    return true;
+}
+
+bool PlanningController::addPolygonPoint(double u, double v) {
+    if (m_tool != SelectionTool::FacePolygon) {
+        emit selectionError(QStringLiteral("SELECTION_NOT_POLYGON"), QStringLiteral("当前不是多边形选面工具"));
+        return false;
+    }
+    if (!std::isfinite(u) || !std::isfinite(v) || u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0) {
+        emit selectionError(QStringLiteral("SELECTION_INVALID_POLYGON"), QStringLiteral("多边形顶点超出图像内容矩形"));
+        return false;
+    }
+    if (!m_polygonPoints.empty()) {
+        const auto &last = m_polygonPoints.back();
+        if (std::abs(last.x() - u) < 1e-6 && std::abs(last.y() - v) < 1e-6) {
+            m_hint = QStringLiteral("重复顶点已忽略");
+            emit selectionChanged();
+            return true;
+        }
+    }
+    if (m_polygonPoints.size() >= 256) {
+        emit selectionError(QStringLiteral("SELECTION_POLYGON_LIMIT"), QStringLiteral("多边形最多 256 个顶点"));
+        return false;
+    }
+    m_polygonPoints.emplace_back(u, v);
+    m_hint = QStringLiteral("多边形选面：%1 个顶点；至少 3 个后点“完成”闭合").arg(m_polygonPoints.size());
+    emit selectionChanged();
+    return true;
+}
+
+void PlanningController::undoLastPolygonPoint() {
+    if (m_polygonPoints.empty()) {
+        emit selectionError(QStringLiteral("SELECTION_POLYGON_EMPTY"), QStringLiteral("没有可撤销的多边形顶点"));
+        return;
+    }
+    m_polygonPoints.pop_back();
+    m_hint = QStringLiteral("多边形选面：%1 个顶点").arg(m_polygonPoints.size());
+    emit selectionChanged();
+}
+
+bool PlanningController::finishPolygonSelection(quint64 frameId) {
+    if (m_tool != SelectionTool::FacePolygon) {
+        emit selectionError(QStringLiteral("SELECTION_NOT_POLYGON"), QStringLiteral("当前不是多边形选面工具"));
+        return false;
+    }
+    if (m_polygonPoints.size() < 3) {
+        emit selectionError(QStringLiteral("SELECTION_POLYGON_TOO_SHORT"), QStringLiteral("多边形至少需要三个顶点"));
+        return false;
+    }
+    if (!m_camera || frameId == 0) {
+        emit selectionError(QStringLiteral("SELECTION_NO_FRAME"), QStringLiteral("点云预览尚未就绪"));
+        return false;
+    }
+    QVariantList polygon;
+    polygon.reserve(int(m_polygonPoints.size()) * 2);
+    for (const auto &point : m_polygonPoints) {
+        polygon.push_back(point.x());
+        polygon.push_back(point.y());
+    }
+    const quint64 requestId = m_camera->selectVisiblePointsPolygon(polygon, frameId);
+    if (requestId == 0) {
+        m_hint = QStringLiteral("多边形选择请求被拒绝，请等待预览完成或调整选区");
+        emit selectionChanged();
+        return false;
+    }
+    invalidateSplit();
+    m_pendingRectRequest = requestId;
+    m_faceSelectionMode = QStringLiteral("polygon");
+    setTool(SelectionTool::Browse, QStringLiteral("正在计算多边形内可见前表面…"));
+    return true;
+}
+
+void PlanningController::handleVisiblePointsSelected(const QVariantMap &result) {
+    const quint64 requestId = result.value(QStringLiteral("requestId")).toULongLong();
+    if (requestId == 0 || requestId != m_pendingRectRequest) return;
+    m_pendingRectRequest = 0;
+    if (!result.value(QStringLiteral("ok")).toBool()) {
+        m_hint = result.value(QStringLiteral("message")).toString();
+        emit selectionChanged();
+        return;
+    }
+    const QVariantList indices = result.value(QStringLiteral("pointIndices")).toList();
+    std::vector<int> selectedIndices;
+    selectedIndices.reserve(size_t(indices.size()));
+    for (const QVariant &item : indices) selectedIndices.push_back(item.toInt());
+    const auto cloud = m_camera ? m_camera->pointCloudForFrame(result.value(QStringLiteral("frameId")).toULongLong())
+                                : std::shared_ptr<const BackendPointCloud>();
+    applyFaceSelection(selectedIndices, cloud, QStringLiteral("选区"),
+                       result.value(QStringLiteral("truncated")).toBool());
+}
+
+void PlanningController::handleVisiblePointsRejected(const QString &, const QString &message) {
+    if (m_pendingRectRequest == 0) return;
+    m_pendingRectRequest = 0;
+    m_hint = message;
+    emit selectionChanged();
+}
+
+void PlanningController::applyFaceSelection(const std::vector<int> &incoming,
+                                            const std::shared_ptr<const BackendPointCloud> &cloud,
+                                            const QString &sourceLabel, bool truncated) {
+    if (!cloud) {
+        m_hint = QStringLiteral("选区对应的预览点云已失效，请重新选择");
+        emit selectionChanged();
+        return;
+    }
+    const int total = qBound(0, cloud->validCount, int(cloud->xyz.size() / 3));
+    m_faceDraftCloud = cloud;
+    std::vector<int> next;
+    if (m_combineMode == QStringLiteral("add")) {
+        std::unordered_set<int> merged(m_facePointIndices.begin(), m_facePointIndices.end());
+        for (int id : incoming) if (id >= 0 && id < total) merged.insert(id);
+        next.assign(merged.begin(), merged.end());
+    } else if (m_combineMode == QStringLiteral("subtract")) {
+        if (m_facePointIndices.empty()) {
+            m_hint = QStringLiteral("当前没有可减去的选面草稿");
+            emit selectionChanged();
+            return;
+        }
+        std::unordered_set<int> removed(incoming.begin(), incoming.end());
+        for (int id : m_facePointIndices)
+            if (removed.find(id) == removed.end()) next.push_back(id);
+    } else if (m_combineMode == QStringLiteral("exclude")) {
+        if (incoming.empty()) {
+            m_hint = QStringLiteral("禁磨区选区为空");
+            emit selectionChanged();
+            return;
+        }
+        TargetBox box;
+        box.min = {{1e30, 1e30, 1e30}};
+        box.max = {{-1e30, -1e30, -1e30}};
+        for (int id : incoming) {
+            if (id < 0 || id >= total) continue;
+            const float *p = cloud->xyz.data() + size_t(id) * 3;
+            for (int a = 0; a < 3; ++a) {
+                box.min[size_t(a)] = std::min(box.min[size_t(a)], double(p[a]));
+                box.max[size_t(a)] = std::max(box.max[size_t(a)], double(p[a]));
+            }
+        }
+        QString error;
+        if (!box.valid(error)) {
+            m_hint = error;
+            emit selectionChanged();
+            return;
+        }
+        if (m_exclusionBoxes.size() >= 32) {
+            m_hint = QStringLiteral("禁磨区最多 32 个，请清除后重试");
+            emit selectionChanged();
+            return;
+        }
+        m_exclusionBoxes.push_back(box);
+        for (int id : m_facePointIndices) {
+            if (id < 0 || id >= total) continue;
+            const float *p = cloud->xyz.data() + size_t(id) * 3;
+            if (box.contains({{double(p[0]), double(p[1]), double(p[2])}})) continue;
+            next.push_back(id);
+        }
+    } else {
+        next = incoming;
+    }
+    next.erase(std::remove_if(next.begin(), next.end(), [total](int id) { return id < 0 || id >= total; }),
+               next.end());
+    std::sort(next.begin(), next.end());
+    next.erase(std::unique(next.begin(), next.end()), next.end());
+    bool capped = false;
+    if (int(next.size()) > m_seedMaxPoints) {
+        next.resize(size_t(m_seedMaxPoints));
+        capped = true;
+    }
+    m_facePointIndices = std::move(next);
+    m_facePointCount = int(m_facePointIndices.size());
+    m_faceMin = {{0, 0, 0}};
+    m_faceMax = {{0, 0, 0}};
+    if (!m_facePointIndices.empty()) {
+        m_faceMin = {{1e30, 1e30, 1e30}};
+        m_faceMax = {{-1e30, -1e30, -1e30}};
+        for (int id : m_facePointIndices) {
+            const float *p = cloud->xyz.data() + size_t(id) * 3;
+            for (int a = 0; a < 3; ++a) {
+                m_faceMin[size_t(a)] = std::min(m_faceMin[size_t(a)], double(p[a]));
+                m_faceMax[size_t(a)] = std::max(m_faceMax[size_t(a)], double(p[a]));
+            }
+        }
+    }
+    const QString mode = m_combineMode == QStringLiteral("add") ? QStringLiteral("添加")
+                       : m_combineMode == QStringLiteral("subtract") ? QStringLiteral("减去")
+                       : m_combineMode == QStringLiteral("exclude") ? QStringLiteral("禁磨区")
+                                                                    : QStringLiteral("替换");
+    QStringList notes;
+    if (truncated) notes << QStringLiteral("选区索引已截断");
+    if (capped) notes << QStringLiteral("草稿点数达到上限");
+    m_lastApplyNote = notes.join(QStringLiteral("；"));
+    if (m_facePointIndices.empty()) {
+        m_faceComponents.clear();
+        m_faceComponentSummary.clear();
+        m_hint = QStringLiteral("选面草稿（%1 · %2）：没有有效点").arg(mode, sourceLabel);
+        emit selectionChanged();
+        return;
+    }
+    m_hint = QStringLiteral("选面草稿（%1 · %2）：%3 点，正在分离连通表面…")
+                 .arg(mode, sourceLabel).arg(m_facePointCount);
+    emit selectionChanged();
+    startFaceSplit(cloud);
+}
+
+void PlanningController::startFaceSplit(const std::shared_ptr<const BackendPointCloud> &cloud) {
+    if (!cloud || m_facePointIndices.empty()) return;
+    invalidateSplit();
+    const quint64 splitRequestId = m_splitRequestId;
+    auto cancel = std::make_shared<std::atomic_bool>(false);
+    m_splitCancel = cancel;
+    const std::vector<int> selectedIndices = m_facePointIndices;
+    const double radius = m_faceConnectRadiusMm;
+    const int minPoints = m_faceMinComponentPoints;
+    const int maxComponents = m_faceMaxComponents;
+    const double areaCell = m_faceAreaCellMm;
+    const double areaResidual = m_faceAreaMaxResidualMm;
+    m_splitWatcher.setFuture(QtConcurrent::run(
+        [cloud, selectedIndices, radius, minPoints, maxComponents, areaCell, areaResidual, cancel, splitRequestId]() {
+            auto split = std::make_shared<FaceComponentSplit>(
+                splitFaceComponents(*cloud, selectedIndices, radius, minPoints, maxComponents, 50000000, cancel));
+            for (auto &component : split->components) {
+                const FaceAreaResult area = estimateFaceArea(*cloud, component.pointIndices, areaCell,
+                                                             areaResidual, 256, cancel);
+                component.areaValid = area.valid;
+                component.areaMm2 = area.areaMm2;
+                component.areaMethod = area.method;
+                component.areaResidualMm = area.residualMm;
+                component.boundaryCount = area.boundaryCount;
+                component.boundaryPoints = area.boundaryPoints;
+            }
+            split->requestId = splitRequestId;
+            return split;
+        }));
+}
+
+void PlanningController::invalidateLineFit() {
+    ++m_lineFitRequestId;
+    if (m_lineFitCancel) m_lineFitCancel->store(true);
+    m_lineFitCancel.reset();
+    m_lineFitBusy = false;
+    m_lineFit.reset();
+    m_lineFitMessage.clear();
+}
+
+void PlanningController::handleLineFitFinished() {
+    const auto fit = m_lineWatcher.result();
+    if (!fit || fit->requestId != m_lineFitRequestId) return;
+    m_lineFitCancel.reset();
+    m_lineFitBusy = false;
+    m_lineFit = fit;
+    m_lineFitMessage = fit->ok
+        ? QStringLiteral("整段贴面通过 · 长度 %1 mm · 最大投影 %2 mm")
+              .arg(fit->lengthMm, 0, 'f', 2).arg(fit->maxProjectionMm, 0, 'f', 2)
+        : fit->error;
+    if (m_tool == SelectionTool::LineManual) {
+        setTool(SelectionTool::Browse, fit->ok
+            ? QStringLiteral("手动线草稿：%1 点，贴面校验通过，长度 %2 mm")
+                  .arg(m_linePoints.size()).arg(fit->lengthMm, 0, 'f', 2)
+            : QStringLiteral("手动线未通过整段校验：%1").arg(fit->error));
+    }
+    emit selectionChanged();
+}
+
+void PlanningController::invalidateSeed() {
+    ++m_seedRequestId;
+    if (m_seedCancel) m_seedCancel->store(true);
+    m_seedCancel.reset();
+    m_seedCloud.reset();
+}
+
+void PlanningController::handleSeedFinished() {
+    const auto expansion = m_seedWatcher.result();
+    if (!expansion || expansion->requestId != m_seedRequestId) return;
+    m_seedCancel.reset();
+    if (!expansion->ok) {
+        m_hint = expansion->error.isEmpty() ? QStringLiteral("种子扩展失败") : expansion->error;
+        emit selectionChanged();
+        return;
+    }
+    const auto cloud = m_seedCloud;
+    QStringList notes;
+    if (expansion->boundaryCount > 0) notes << QStringLiteral("边界 %1").arg(expansion->boundaryCount);
+    if (expansion->edgeCount > 0) notes << QStringLiteral("折边 %1").arg(expansion->edgeCount);
+    if (expansion->excludedCount > 0) notes << QStringLiteral("禁磨 %1").arg(expansion->excludedCount);
+    if (expansion->truncated) notes << QStringLiteral("达到点数上限");
+    applyFaceSelection(expansion->pointIndices, cloud, QStringLiteral("种子"), false);
+    if (!notes.isEmpty()) {
+        m_lastApplyNote = notes.join(QStringLiteral(" · "));
+        if (!m_facePointIndices.empty()) {
+            m_hint = QStringLiteral("选面草稿：%1 点（%2），正在分离连通表面…")
+                         .arg(m_facePointCount).arg(m_lastApplyNote);
+        }
+        emit selectionChanged();
+    }
+}
+
+void PlanningController::invalidateSplit() {
+    ++m_splitRequestId;
+    if (m_splitCancel) m_splitCancel->store(true);
+    m_splitCancel.reset();
+}
+
+void PlanningController::handleSplitFinished() {
+    const auto split = m_splitWatcher.result();
+    if (!split || split->requestId != m_splitRequestId) return;
+    m_splitCancel.reset();
+    if (!split->ok) {
+        m_hint = split->error.isEmpty() ? QStringLiteral("连通面分离失败") : split->error;
+        emit selectionChanged();
+        return;
+    }
+    m_faceComponents = split->components;
+    QStringList counts;
+    int smallCount = 0;
+    for (size_t i = 0; i < m_faceComponents.size() && i < 4; ++i) {
+        counts << QString::number(m_faceComponents[i].pointCount());
+        if (m_faceComponents[i].small) ++smallCount;
+    }
+    for (size_t i = 4; i < m_faceComponents.size(); ++i)
+        if (m_faceComponents[i].small) ++smallCount;
+    m_faceComponentSummary = QStringLiteral("连通面 %1：%2 点%3%4")
+                                 .arg(m_faceComponents.size())
+                                 .arg(counts.join(QStringLiteral(" / ")))
+                                 .arg(m_faceComponents.size() > 4 ? QStringLiteral(" …") : QString())
+                                 .arg(smallCount > 0 ? QStringLiteral("；其中 %1 个小面待确认").arg(smallCount)
+                                                     : QString());
+    QString areaNote;
+    if (!m_faceComponents.empty()) {
+        areaNote = m_faceComponents.front().areaValid
+            ? QStringLiteral(" · 最大面面积 %1 mm²（%2）")
+                  .arg(m_faceComponents.front().areaMm2, 0, 'f', 1)
+                  .arg(m_faceComponents.front().areaMethod)
+            : QStringLiteral(" · 面积待计算");
+    }
+    m_hint = QStringLiteral("选面草稿：%1 个可见点 → %2%3%4%5")
+                 .arg(m_facePointCount)
+                 .arg(m_faceComponentSummary)
+                 .arg(areaNote)
+                 .arg(split->truncated ? QStringLiteral("（超出面数上限，已截断）") : QString())
+                 .arg(m_lastApplyNote.isEmpty() ? QString() : QStringLiteral(" · ") + m_lastApplyNote);
+    emit selectionChanged();
+}
+bool PlanningController::planningInputValid() const {return m_perception&&m_perception->validatePlanningInput(m_input);}
+bool PlanningController::acceptPlanningInput() {
+    if(!m_perception||!m_perception->planningInputValid())return false;
+    m_input=m_perception->planningInput();emit planningInputChanged();return planningInputValid();
+}
+
 PlanningController::PlanningController(QObject *parent) : QObject(parent)
 {
+    connect(&m_splitWatcher, &QFutureWatcher<std::shared_ptr<FaceComponentSplit>>::finished,
+            this, &PlanningController::handleSplitFinished);
+    connect(&m_seedWatcher, &QFutureWatcher<std::shared_ptr<FaceSeedExpansion>>::finished,
+            this, &PlanningController::handleSeedFinished);
+    connect(&m_lineWatcher, &QFutureWatcher<std::shared_ptr<LineFitResult>>::finished,
+            this, &PlanningController::handleLineFitFinished);
     loadConfiguration();
 }
 
@@ -109,6 +1338,62 @@ void PlanningController::loadConfiguration(const QString &path)
     m_maxForce = maxForce;
     m_targetForce = targetForce;
     m_spindleSpeed = rpm;
+    m_faceConnectRadiusMm = ConfigLoader::resolveDouble(
+        QStringLiteral("SANDING_FACE_CONNECT_RADIUS_MM"), settings,
+        QStringLiteral("selection/faceConnectRadiusMm"), document,
+        QStringLiteral("faceConnectRadiusMm"), m_faceConnectRadiusMm, 0.1, 50.0);
+    m_faceMinComponentPoints = ConfigLoader::resolveInt(
+        QStringLiteral("SANDING_FACE_MIN_COMPONENT_POINTS"), settings,
+        QStringLiteral("selection/faceMinComponentPoints"), document,
+        QStringLiteral("faceMinComponentPoints"), m_faceMinComponentPoints, 1, 100000);
+    m_faceMaxComponents = ConfigLoader::resolveInt(
+        QStringLiteral("SANDING_FACE_MAX_COMPONENTS"), settings,
+        QStringLiteral("selection/faceMaxComponents"), document,
+        QStringLiteral("faceMaxComponents"), m_faceMaxComponents, 1, 256);
+    m_faceAreaCellMm = ConfigLoader::resolveDouble(
+        QStringLiteral("SANDING_FACE_AREA_CELL_MM"), settings,
+        QStringLiteral("selection/faceAreaCellMm"), document,
+        QStringLiteral("faceAreaCellMm"), m_faceAreaCellMm, 0.05, 20.0);
+    m_faceAreaMaxResidualMm = ConfigLoader::resolveDouble(
+        QStringLiteral("SANDING_FACE_AREA_MAX_RESIDUAL_MM"), settings,
+        QStringLiteral("selection/faceAreaMaxResidualMm"), document,
+        QStringLiteral("faceAreaMaxResidualMm"), m_faceAreaMaxResidualMm, 0.01, 100.0);
+    m_seedMaxNormalDeg = ConfigLoader::resolveDouble(
+        QStringLiteral("SANDING_FACE_SEED_MAX_NORMAL_DEG"), settings,
+        QStringLiteral("selection/faceSeedMaxNormalDeg"), document,
+        QStringLiteral("faceSeedMaxNormalDeg"), m_seedMaxNormalDeg, 1.0, 180.0);
+    m_seedMinNeighbors = ConfigLoader::resolveInt(
+        QStringLiteral("SANDING_FACE_SEED_MIN_NEIGHBORS"), settings,
+        QStringLiteral("selection/faceSeedMinNeighbors"), document,
+        QStringLiteral("faceSeedMinNeighbors"), m_seedMinNeighbors, 0, 64);
+    m_seedBoundaryRatio = ConfigLoader::resolveDouble(
+        QStringLiteral("SANDING_FACE_SEED_BOUNDARY_RATIO"), settings,
+        QStringLiteral("selection/faceSeedBoundaryRatio"), document,
+        QStringLiteral("faceSeedBoundaryRatio"), m_seedBoundaryRatio, 0.05, 1.0);
+    m_seedMaxPoints = ConfigLoader::resolveInt(
+        QStringLiteral("SANDING_FACE_SEED_MAX_POINTS"), settings,
+        QStringLiteral("selection/faceSeedMaxPoints"), document,
+        QStringLiteral("faceSeedMaxPoints"), m_seedMaxPoints, 1000, 500000);
+    m_lineSampleStepMm = ConfigLoader::resolveDouble(
+        QStringLiteral("SANDING_LINE_SAMPLE_STEP_MM"), settings,
+        QStringLiteral("selection/lineSampleStepMm"), document,
+        QStringLiteral("lineSampleStepMm"), m_lineSampleStepMm, 0.1, 20.0);
+    m_lineMaxProjectionMm = ConfigLoader::resolveDouble(
+        QStringLiteral("SANDING_LINE_MAX_PROJECTION_MM"), settings,
+        QStringLiteral("selection/lineMaxProjectionMm"), document,
+        QStringLiteral("lineMaxProjectionMm"), m_lineMaxProjectionMm, 0.1, 20.0);
+    m_lineMaxGapMm = ConfigLoader::resolveDouble(
+        QStringLiteral("SANDING_LINE_MAX_GAP_MM"), settings,
+        QStringLiteral("selection/lineMaxGapMm"), document,
+        QStringLiteral("lineMaxGapMm"), m_lineMaxGapMm, 0.1, 50.0);
+    m_lineMaxNormalDeg = ConfigLoader::resolveDouble(
+        QStringLiteral("SANDING_LINE_MAX_NORMAL_DEG"), settings,
+        QStringLiteral("selection/lineMaxNormalDeg"), document,
+        QStringLiteral("lineMaxNormalDeg"), m_lineMaxNormalDeg, 1.0, 180.0);
+    m_lineMinNeighbors = ConfigLoader::resolveInt(
+        QStringLiteral("SANDING_LINE_MIN_NEIGHBORS"), settings,
+        QStringLiteral("selection/lineMinNeighbors"), document,
+        QStringLiteral("lineMinNeighbors"), m_lineMinNeighbors, 0, 64);
 
     emit pathTypeChanged();
     emit toolDiameterChanged();
@@ -262,6 +1547,9 @@ void PlanningController::setNormalOffset(double o)
 
 /** @brief 生成打磨轨迹，计算轨迹点数、路径长度和预计时间（演示） */
 void PlanningController::generateTrajectory() {
+    if(!planningInputValid()) {
+        emit planningError("STALE_PLANNING_INPUT","规划输入无效，请重新执行质量检查并确认");return;
+    }
     m_trajectoryPoints = 1200; m_pathLengthM = 12.6; m_estimatedTimeSec = 522.0;
     emit trajectoryPointsChanged(); emit pathLengthMChanged(); emit estimatedTimeSecChanged();
     emit trajectoryGenerated();

@@ -26,7 +26,28 @@ namespace sanding_ui
         : QObject(parent), m_camera(camera), m_perception(perception), m_planning(planning),
           m_execution(execution), m_safety(safety), m_task(task)
     {
+        perception->setCameraController(camera);
+        perception->setTaskId(task->taskId());
+        planning->setPerceptionController(perception);
+        planning->setCameraController(camera);
+        connect(perception, &PerceptionController::inspectionInvalidated, this, [this] {
+            if (m_updating) return;
+            m_done[2]=false;
+            invalidateFrom(3);
+        });
         execution->setSafetyController(safety);
+        connect(perception, &PerceptionController::processingStateChanged, this, [this] {
+            if (m_perception->processingState() == "IDLE") m_regionPending = false;
+            emit stateChanged();
+        });
+        connect(perception, &PerceptionController::parametersChanged, this, [this] {
+            m_done[2] = false;
+            invalidateFrom(3);
+            setMessage("点云参数已变化，请重新处理并确认候选区域。");
+        });
+        connect(perception, &PerceptionController::inputChanged, this, [this] {
+            if (!m_perception->inputAvailable()) invalidateFrom(1);
+        });
         connect(camera, &CameraController::captureCompleted, this, &WorkflowController::scanCompleted);
         connect(camera, &CameraController::cameraStateChanged, this, &WorkflowController::stateChanged);
         connect(camera, &CameraController::connectedChanged, this, [this]
@@ -37,7 +58,7 @@ namespace sanding_ui
         } });
         connect(camera, &CameraController::cameraError, this, [this](const QString &code, const QString &)
                 {
-        if (code == "CAMERA_BUSY" || code == "INVALID_EXPOSURE" || code == "INVALID_GAIN") {
+        if (code == "ROI_EMPTY" || code == "CAMERA_BUSY" || code == "INVALID_EXPOSURE" || code == "INVALID_GAIN") {
             setMessage("相机请求未执行，请检查参数或等待操作完成。"); return;
         }
         if (code == "DATA_DIR_FAILED" || code == "POINT_CLOUD_SAVE_FAILED" || code == "NO_POINT_CLOUD") {
@@ -51,9 +72,10 @@ namespace sanding_ui
         if (!m_regionPending || currentStep() != 2) return;
         m_regionPending = false;
         m_done[2] = m_perception->isWorkpieceLocated();
-        setMessage(m_done[2] ? "区域已确认（演示），请生成轨迹。" : "区域确认失败，请重试。"); });
-        connect(perception, &PerceptionController::processingError, this, [this](const QString &, const QString &)
+        setMessage(m_done[2] ? "点云候选区域已确认；后续轨迹生成仍为演示。" : "区域确认失败，请重试。"); });
+        connect(perception, &PerceptionController::processingError, this, [this](const QString &code, const QString &)
                 {
+        if (code == "EXPORT_FAILED" || code == "EXPORT_BLOCKED" || code == "INVALID_PATH" || code == "INVALID_PARAMETER" || code == "INVALID_INSPECTION_PARAMETER") return;
         invalidateFrom(2);
         setMessage("区域处理失败，请重试。"); });
         connect(planning, &PlanningController::trajectoryGenerated, this, [this]
@@ -118,6 +140,7 @@ namespace sanding_ui
         connect(safety, &SafetyController::safetyLevelChanged, this, &WorkflowController::refreshSafety);
         connect(task, &TaskManager::taskIdChanged, this, [this]
                 {
+        m_perception->setTaskId(m_task->taskId());
         invalidateFrom(0);
         setMessage("任务已切换，请重新检查设备并采集或加载点云。"); });
     }
@@ -132,7 +155,7 @@ namespace sanding_ui
     {
         const QString state = m_execution->executionState();
         const QString camera = m_camera->cameraState();
-        return state == "RUNNING" || state == "PAUSED" || state == "RETRACTING" || m_camera->busy() || camera == "CONNECTING" || camera == "CAPTURING" || camera == "CONTINUOUS" || m_regionPending || m_trajectoryPending;
+        return state == "RUNNING" || state == "PAUSED" || state == "RETRACTING" || m_perception->busy() || m_camera->busy() || camera == "CONNECTING" || camera == "CAPTURING" || camera == "CONTINUOUS" || m_regionPending || m_trajectoryPending;
     }
     bool WorkflowController::safetyReady() const
     {
@@ -170,7 +193,6 @@ namespace sanding_ui
         if (step <= 2)
         {
             m_regionPending = false;
-            m_perception->stopProcessing();
             m_perception->resetResult();
         }
         if (step <= 3)
@@ -297,9 +319,11 @@ namespace sanding_ui
     {
         if (!requireStep(2))
             return;
-        m_regionPending = true;
-        emit stateChanged();
-        m_perception->startProcessing();
+        if (!m_perception->confirmPlanningInput() || !m_planning->acceptPlanningInput()) {
+            setMessage("请先完成六步处理并通过质量检查，再确认区域。"); return;
+        }
+        m_done[2] = true;
+        setMessage("离线质量结果已确认；后续轨迹与仿真仍为演示。");
     }
     void WorkflowController::generateTrajectory()
     {

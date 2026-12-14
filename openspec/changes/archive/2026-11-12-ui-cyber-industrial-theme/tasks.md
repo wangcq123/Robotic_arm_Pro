@@ -56,4 +56,4 @@
 - [x] 5.5 保存最终截图并生成对比说明（验收：截图存于构建目录，说明记录在 `sanding_ui/代码说明.md`）——截图生成于 `/tmp/opencode/ui-shots2`（不纳入版本库）
 - [x] 5.6 更新 `README.md`、`AGENTS.md`、`design.md`、`tasks.md`、`sanding_ui/代码说明.md`，并登记变更记录（验收：文档与实现一致）
 - [x] 5.7 将旧 `ThemeProvider` 属性标记为弃用注释，保留可用性（验收：无调用方产生绑定错误）
-- [ ] 5.8 执行 `openspec validate ui-cyber-industrial-theme --strict`，合并规格并归档 change（验收：仅在 1–5 全部完成后执行）
+- [x] 5.8 执行 `openspec validate ui-cyber-industrial-theme --strict`，合并规格并归档 change（2026-11-12 严格校验通过，增量已合并到 `ui-design-system` 与 `ui-layout-grid` 主规格并归档；0.3 基线截图与 4.4 代码审查仍为过程项）

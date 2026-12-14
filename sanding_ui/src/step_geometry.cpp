@@ -23,6 +23,8 @@
 #include <QStandardPaths>
 #include <QVector3D>
 #include <QFutureWatcher>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QtConcurrent/QtConcurrentRun>
 #include <Qt3DRender/QAttribute>
 #include <Qt3DRender/QBuffer>
@@ -30,6 +32,7 @@
 namespace sanding_ui {
 
 static constexpr quint32 kStepCacheVersion = 2;
+static QMutex stepLoadMutex;
 
 static QString cachePathFor(const QString &sourcePath)
 {
@@ -99,6 +102,7 @@ static void writeGeometryCache(const QString &sourcePath, const StepLoadResult &
 
 static StepLoadResult loadStepInWorker(const QString &path)
 {
+    QMutexLocker locker(&stepLoadMutex);
     StepLoadResult result;
     if (!QFileInfo::exists(path)) {
         result.error = QStringLiteral("STEP 文件不存在：%1").arg(path);

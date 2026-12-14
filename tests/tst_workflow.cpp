@@ -1,4 +1,6 @@
 #include <QtTest>
+#include <QElapsedTimer>
+#include <QCryptographicHash>
 #include <QMatrix4x4>
 #include <QSemaphore>
 #include <QSettings>
@@ -15,6 +17,7 @@
 #include <QQmlContext>
 #include <QQuickWindow>
 #include <QQuickItem>
+#include <QWheelEvent>
 #include <QTemporaryDir>
 #include <QUrl>
 #include <QJsonDocument>
@@ -74,6 +77,8 @@ struct CameraProbe {
     std::atomic<double> gain{0};
     std::atomic<bool> blockConnect{false}, blockCapture{false}, failExposure{false}, throwLoad{false};
     QSemaphore gate;
+    BackendPointCloud cloud;
+    BackendImage image;
 };
 class ProbeBackend : public ICameraBackend {
     std::shared_ptr<CameraProbe> probe;
@@ -98,10 +103,12 @@ public:
     void disconnect() override { Call call(*probe); connected = false; }
     bool isConnected() const override { return connected; }
     QString deviceName() const override { return name; }
-    bool capture(BackendImage &, BackendPointCloud &cloud, QString &) override {
+    bool capture(BackendImage &image, BackendPointCloud &cloud, QString &) override {
         Call call(*probe); ++probe->captures;
+        image = probe->image;
         if (probe->blockCapture) probe->gate.tryAcquire(1, 3000);
-        cloud.xyz = {0, 0, 100}; cloud.width = cloud.height = cloud.validCount = 1;
+        if (!probe->cloud.xyz.empty()) cloud = probe->cloud;
+        else { cloud.xyz = {0, 0, 100}; cloud.width = cloud.height = cloud.validCount = 1; }
         return true;
     }
     bool setExposure(int us, QString &err) override {
@@ -137,10 +144,21 @@ class WorkflowTest : public QObject {
         QTRY_COMPARE(workflow.currentStep(), 2);
         QCOMPARE(camera.pointCloudCount(), 4);
     }
+    void prepareInspection(PerceptionController &per) {
+        QVERIFY(per.setStageParameters(0,{{"sourceConfirmed",true},{"sourceFrame","test_source"}}));
+        QVERIFY(per.setStageParameters(2,{{"statisticalEnabled",false}}));
+        QVERIFY(per.setStageParameters(3,{{"fixtureConfirmed",true}}));
+        QVERIFY(per.setStageParameters(4,{{"normalK",3},{"normalRadiusMm",10}}));
+        QVERIFY(per.setStageParameters(5,{{"referenceDefined",true},{"referenceMinX",0},{"referenceMaxX",2},
+            {"referenceMinY",0},{"referenceMaxY",2},{"referenceZ",100},{"referenceCellMm",2},{"minNormalRatio",0.0},{"maxResidualMm",2}}));
+        per.startStage(0,true); QTRY_VERIFY_WITH_TIMEOUT(!per.busy(),10000);
+        QVERIFY2(per.canConfirmPlanning(),qPrintable(per.statusMessage()));
+    }
     void prepareDemo() {
         loadCloud();
+        prepareInspection(perception);
         workflow.confirmRegion();
-        QCOMPARE(workflow.currentStep(), 3);
+        QTRY_COMPARE(workflow.currentStep(), 3);
         workflow.generateTrajectory();
         QCOMPARE(workflow.currentStep(), 4);
         workflow.confirmPreview();
@@ -155,9 +173,11 @@ private slots:
         cloud = temp.filePath("sample.ply");
         QFile file(cloud);
         QVERIFY(file.open(QIODevice::WriteOnly));
-        file.write("ply\nformat ascii 1.0\nelement vertex 4\nproperty double x\nproperty double y\nproperty double z\nend_header\n0 0 100\n10 0 100\n0 10 100\n10 10 101\n");
+        file.write("ply\nformat ascii 1.0\nelement vertex 4\nproperty double x\nproperty double y\nproperty double z\nend_header\n0 0 100\n1 0 100\n0 1 100\n1 1 101\n");
     }
     void init() {
+        QTRY_VERIFY(!camera.busy());
+        QTRY_VERIFY(!perception.busy());
         safety.setDemoMode(true);
         // 每个用例独立：恢复演示安全输入并清除上一用例可能锁存的报警/急停。
         safety.updateInputs(true, true, false, true, 0.0, 1.0);
@@ -827,6 +847,723 @@ alarms:
         workflow.restart(); QCOMPARE(execution.executionState(), QString("IDLE"));
         execution.startExecution(); QCOMPARE(execution.executionState(), QString("IDLE"));
     }
+    void onlineAndOfflinePointCloudProcessingMatch() {
+        auto probe = std::make_shared<CameraProbe>();
+        for (int y = 0; y < 8; ++y) for (int x = 0; x < 8; ++x)
+            probe->cloud.xyz.insert(probe->cloud.xyz.end(), {float(x), float(y), 100.0f});
+        probe->cloud.width = probe->cloud.validCount = 64; probe->cloud.height = 1;
+        CameraController cam([probe](const QString &vendor) { return std::unique_ptr<ICameraBackend>(new ProbeBackend(probe, vendor)); }, {"rvc"});
+        PerceptionController per; per.setCameraController(&cam);
+        cam.connectCamera(); QTRY_VERIFY(cam.isConnected());
+        per.setAutoProcess(true);
+        cam.triggerCapture();
+        QTRY_VERIFY(per.isWorkpieceLocated());
+        QCOMPARE(per.inputSource(), QString("online"));
+        QCOMPARE(per.rawPointCount(), 64); QCOMPARE(per.filteredPointCount(), 64);
+        auto online = per.processedSnapshot(); QVERIFY(online);
+        QString error;
+        const QString path = temp.filePath("online.pcd");
+        QVERIFY(PointCloudIO::save(path, probe->cloud, error));
+        cam.loadPointCloud(path); QTRY_VERIFY(!cam.busy());
+        QCOMPARE(per.inputSource(), QString("offline"));
+        QVERIFY(!per.isWorkpieceLocated());
+        per.startProcessing(); QTRY_VERIFY(per.isWorkpieceLocated());
+        QCOMPARE(per.processedSnapshot()->xyz, online->xyz);
+        QCOMPARE(probe->captures.load(), 1);
+        // 自动模式只对在线帧生效；显式停止后不再自动启动。
+        per.stopProcessing(); QVERIFY(!per.autoProcess());
+        cam.triggerCapture(); QTRY_VERIFY(!cam.busy());
+        QVERIFY(!per.isWorkpieceLocated());
+    }
+    void onlineLatestFrameAndResponsiveCancellation() {
+        auto probe = std::make_shared<CameraProbe>();
+        for (int y = 0; y < 300; ++y) for (int x = 0; x < 300; ++x)
+            probe->cloud.xyz.insert(probe->cloud.xyz.end(), {float(x), float(y), 100.0f});
+        probe->cloud.width = probe->cloud.validCount = 90000; probe->cloud.height = 1;
+        CameraController cam([probe](const QString &vendor) { return std::unique_ptr<ICameraBackend>(new ProbeBackend(probe, vendor)); }, {"rvc"});
+        PerceptionController per; per.setCameraController(&cam);
+        cam.connectCamera(); QTRY_VERIFY(cam.isConnected());
+        cam.triggerCapture(); QTRY_VERIFY(!cam.busy());
+        int ticks = 0; QTimer heartbeat;
+        connect(&heartbeat, &QTimer::timeout, this, [&ticks] { ++ticks; }); heartbeat.start(1);
+        per.startProcessing(); QVERIFY(per.busy());
+        QTRY_VERIFY_WITH_TIMEOUT(!per.busy(), 10000);
+        QVERIFY(ticks > 0); QVERIFY(per.isWorkpieceLocated());
+        QCOMPARE(per.filteredPointCount(), 90000);
+        QVERIFY(per.setParameters({{"voxelMm", 0.9}}));
+        per.startProcessing(); QVERIFY(per.busy());
+        per.setAutoProcess(true);
+        probe->cloud.xyz.clear();
+        for (int y = 0; y < 8; ++y) for (int x = 0; x < 8; ++x)
+            probe->cloud.xyz.insert(probe->cloud.xyz.end(), {float(x), float(y), 200.0f});
+        probe->cloud.width = probe->cloud.validCount = 64;
+        cam.triggerCapture(); QTRY_VERIFY(!cam.busy());
+        QTRY_VERIFY_WITH_TIMEOUT(per.isWorkpieceLocated() && !per.busy(), 10000);
+        QCOMPARE(per.rawPointCount(), 64); QCOMPARE(per.statistics().value("centerZ").toDouble(), 200.0);
+        per.stopProcessing(); QVERIFY(!per.processedSnapshot()); QVERIFY(!per.autoProcess());
+    }
+    void pointCloudPreviewBurstResponsiveness() {
+        CameraController cam([](const QString &) { return std::unique_ptr<ICameraBackend>(); }, {"rvc"});
+        auto cloud = std::make_shared<BackendPointCloud>();
+        cloud->xyz.reserve(600000 * 3);
+        for (int y = 0; y < 600; ++y) for (int x = 0; x < 1000; ++x)
+            cloud->xyz.insert(cloud->xyz.end(), {float(x), float(y), float(100 + 20 * std::sin(x / 30.0) + y * 0.1)});
+        cloud->width = cloud->validCount = 600000; cloud->height = 1;
+        cam.setPreviewPointCloud(cloud);
+        QTRY_VERIFY_WITH_TIMEOUT(!cam.frameSource().isEmpty(), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!cam.property("pointCloudPreviewBusy").toBool(), 10000);
+        QSignalSpy frames(&cam, &CameraController::frameSourceChanged);
+        QElapsedTimer elapsed; elapsed.start();
+        for (int i = 0; i < 60; ++i) cam.rotatePointCloud(0.5, 0.2);
+        const double submitMs = elapsed.nsecsElapsed() / 1000000.0;
+        qInfo() << "PREVIEW_BURST points=600000 moves=60 submit_ms=" << submitMs << "synchronous_frames=" << frames.count();
+        QVERIFY2(frames.count() <= 1, "连续拖动请求不应逐次同步重绘");
+        QVERIFY2(submitMs < 100.0, "提交鼠标增量不应遍历点云或编码图像");
+        QTRY_VERIFY_WITH_TIMEOUT(!cam.pointCloudPreviewBusy(), 10000);
+        QCOMPARE(cam.pointCloudPreviewStatistics().value("yaw").toDouble(), 30.0);
+        QVERIFY(qAbs(cam.pointCloudPreviewStatistics().value("pitch").toDouble() - 12.0) < 1e-9);
+        QVERIFY(cam.pointCloudPreviewStatistics().value("jobs").toInt() <= 2);
+        const auto digest = QCryptographicHash::hash(QByteArray::fromRawData(
+            reinterpret_cast<const char *>(cloud->xyz.data()), int(cloud->xyz.size() * sizeof(float))), QCryptographicHash::Sha256);
+        cam.beginPointCloudInteraction();
+        for (int i = 0; i < 30; ++i) cam.rotatePointCloud(0.5, 0.2);
+        int heartbeats = 0;
+        QTimer heartbeat; connect(&heartbeat, &QTimer::timeout, this, [&heartbeats] { ++heartbeats; }); heartbeat.start(1);
+        QTRY_VERIFY_WITH_TIMEOUT(!cam.pointCloudPreviewBusy(), 10000);
+        const auto drag = cam.pointCloudPreviewStatistics();
+        QVERIFY(drag.value("interactive").toBool());
+        QVERIFY(drag.value("renderedPoints").toInt() <= drag.value("dragMaxPoints").toInt());
+        QVERIFY(heartbeats > 0);
+        qInfo() << "PREVIEW_DRAG render_ms=" << drag.value("renderMs") << "points=" << drag.value("renderedPoints");
+        cam.endPointCloudInteraction();
+        QTRY_VERIFY_WITH_TIMEOUT(!cam.pointCloudPreviewBusy(), 10000);
+        const auto settled = cam.pointCloudPreviewStatistics();
+        QVERIFY(!settled.value("interactive").toBool());
+        QVERIFY(settled.value("renderedPoints").toInt() > drag.value("renderedPoints").toInt());
+        QVERIFY(settled.value("renderedPoints").toInt() <= settled.value("maxPoints").toInt());
+        QCOMPARE(settled.value("yaw").toDouble(), 45.0);
+        qInfo() << "PREVIEW_SETTLED render_ms=" << settled.value("renderMs") << "points=" << settled.value("renderedPoints");
+        cam.resetPointCloudView(); QTRY_VERIFY_WITH_TIMEOUT(!cam.pointCloudPreviewBusy(), 10000);
+        const QString initial = cam.frameSource();
+        cam.beginPointCloudInteraction(); cam.rotatePointCloud(80, 20);
+        QCoreApplication::processEvents(); // 允许旧交互帧进入后台，再复位。
+        cam.resetPointCloudView();
+        QTRY_VERIFY_WITH_TIMEOUT(!cam.pointCloudPreviewBusy(), 10000);
+        QCOMPARE(cam.frameSource(), initial);
+        QTest::qWait(100); QCOMPARE(cam.frameSource(), initial);
+        QCOMPARE(QCryptographicHash::hash(QByteArray::fromRawData(
+            reinterpret_cast<const char *>(cloud->xyz.data()), int(cloud->xyz.size() * sizeof(float))), QCryptographicHash::Sha256), digest);
+        // 同时最多一个工作任务和一个待绘状态，新数据最终替换旧缓存。
+        cam.beginPointCloudInteraction(); cam.rotatePointCloud(10, 10);
+        QCoreApplication::processEvents();
+        auto replacement = std::make_shared<BackendPointCloud>();
+        replacement->xyz = {0, 0, 0, 20, 0, 0, 0, 40, 5, 20, 40, 10};
+        replacement->width = replacement->validCount = 4; replacement->height = 1;
+        cam.setPreviewPointCloud(replacement); cam.resetPointCloudView();
+        QTRY_VERIFY_WITH_TIMEOUT(!cam.pointCloudPreviewBusy(), 10000);
+        CameraController reference([](const QString &) { return std::unique_ptr<ICameraBackend>(); }, {"rvc"});
+        reference.setPreviewPointCloud(replacement);
+        QTRY_VERIFY_WITH_TIMEOUT(!reference.pointCloudPreviewBusy(), 10000);
+        QCOMPARE(cam.frameSource(), reference.frameSource());
+        QCOMPARE(cam.pointCloudPreviewStatistics().value("renderedPoints").toInt(), 4);
+        // 持续输入也必须产生中间帧，同时遵守刷新提交上限。
+        cam.setPreviewPointCloud(cloud); cam.beginPointCloudInteraction();
+        QTRY_VERIFY_WITH_TIMEOUT(!cam.pointCloudPreviewBusy(), 10000);
+        const auto jobsBefore = cam.pointCloudPreviewStatistics().value("jobs").toULongLong();
+        const auto framesBefore = cam.pointCloudPreviewStatistics().value("frames").toULongLong();
+        QElapsedTimer continuous; continuous.start();
+        while (continuous.elapsed() < 500) { cam.rotatePointCloud(0.1, 0.05); QTest::qWait(1); }
+        const int duration = int(continuous.elapsed());
+        const auto jobsAfter = cam.pointCloudPreviewStatistics().value("jobs").toULongLong();
+        const int fps = cam.pointCloudPreviewStatistics().value("refreshHz").toInt();
+        QVERIFY(jobsAfter - jobsBefore <= quint64((duration * fps + 999) / 1000 + 1));
+        QTRY_VERIFY_WITH_TIMEOUT(!cam.pointCloudPreviewBusy(), 10000);
+        const auto framesAfter = cam.pointCloudPreviewStatistics().value("frames").toULongLong();
+        QVERIFY(framesAfter - framesBefore >= 2);
+        qInfo() << "PREVIEW_CONTINUOUS duration_ms=" << duration << "published_frames=" << (framesAfter - framesBefore);
+        cam.endPointCloudInteraction(); QTRY_VERIFY_WITH_TIMEOUT(!cam.pointCloudPreviewBusy(), 10000);
+    }
+    void pointCloudPreviewLifecycleAndLimits() {
+        auto probe = std::make_shared<CameraProbe>();
+        for (int y = 0; y < 300; ++y) for (int x = 0; x < 300; ++x)
+            probe->cloud.xyz.insert(probe->cloud.xyz.end(), {float(x), float(y), 100.0f});
+        probe->cloud.width = probe->cloud.validCount = 90000; probe->cloud.height = 1;
+        CameraController cam([probe](const QString &vendor) { return std::unique_ptr<ICameraBackend>(new ProbeBackend(probe, vendor)); }, {"rvc"});
+        cam.connectCamera(); QTRY_VERIFY(cam.isConnected());
+        cam.triggerCapture(); QTRY_VERIFY(!cam.busy());
+        cam.beginPointCloudInteraction(); cam.rotatePointCloud(25, 15);
+        QCoreApplication::processEvents();
+        probe->image.width = probe->image.height = 8; probe->image.channels = 1;
+        probe->image.format = "mono8"; probe->image.data.assign(64, 128);
+        cam.triggerCapture(); QTRY_VERIFY(!cam.busy());
+        QVERIFY(!cam.isPointCloudView()); const auto photo = cam.frameSource();
+        QTRY_VERIFY_WITH_TIMEOUT(!cam.pointCloudPreviewBusy(), 10000);
+        QCOMPARE(cam.frameSource(), photo);
+        auto ephemeral = std::make_shared<const BackendPointCloud>(probe->cloud);
+        std::weak_ptr<const BackendPointCloud> releasedSource = ephemeral;
+        cam.setPreviewPointCloud(ephemeral);
+        QTRY_VERIFY_WITH_TIMEOUT(!cam.pointCloudPreviewBusy(), 10000);
+        ephemeral.reset();
+        cam.beginPointCloudInteraction(); cam.rotatePointCloud(30, 10);
+        QCoreApplication::processEvents();
+        cam.disconnectCamera(); QTRY_VERIFY(!cam.busy());
+        QTRY_VERIFY_WITH_TIMEOUT(!cam.pointCloudPreviewBusy(), 10000);
+        QVERIFY(cam.frameSource().isEmpty());
+        QTRY_VERIFY(releasedSource.expired());
+        // 配置的交叉范围和非法值使用安全回退，不产生无界显示缓存。
+        QSettings settings;
+        settings.setValue("ui/pointCloudPreviewMaxPoints", 12000);
+        settings.setValue("ui/pointCloudDragMaxPoints", 50000);
+        settings.setValue("ui/pointCloudPreviewFps", 1000);
+        auto limited = std::make_unique<CameraController>([](const QString &) { return std::unique_ptr<ICameraBackend>(); }, QStringList{"rvc"});
+        settings.remove("ui/pointCloudPreviewMaxPoints"); settings.remove("ui/pointCloudDragMaxPoints"); settings.remove("ui/pointCloudPreviewFps");
+        QCOMPARE(limited->pointCloudPreviewStatistics().value("refreshHz").toInt(), 30);
+        auto input = std::make_shared<const BackendPointCloud>(probe->cloud);
+        limited->setPreviewPointCloud(input);
+        QTRY_VERIFY_WITH_TIMEOUT(!limited->pointCloudPreviewBusy(), 10000);
+        QVERIFY(limited->pointCloudPreviewStatistics().value("renderedPoints").toInt() <= 12000);
+        limited->beginPointCloudInteraction(); limited->rotatePointCloud(20, 5);
+        QCoreApplication::processEvents();
+        limited.reset(); QCoreApplication::processEvents(); // 活动任务销毁不访问已释放控制器。
+    }
+    void pointCloudWheelZoom() {
+        auto cloud = std::make_shared<BackendPointCloud>();
+        for (int y = 0; y < 40; ++y) for (int x = 0; x < 60; ++x)
+            cloud->xyz.insert(cloud->xyz.end(), {float(x), float(y), float(100 + 5 * std::sin(x / 8.0))});
+        cloud->width = cloud->validCount = 2400; cloud->height = 1;
+        const auto digest = QCryptographicHash::hash(QByteArray::fromRawData(
+            reinterpret_cast<const char *>(cloud->xyz.data()), int(cloud->xyz.size() * sizeof(float))), QCryptographicHash::Sha256);
+        CameraController cam([](const QString &) { return std::unique_ptr<ICameraBackend>(); }, {"rvc"});
+        cam.setPreviewPointCloud(cloud);
+        QTRY_VERIFY_WITH_TIMEOUT(!cam.pointCloudPreviewBusy(), 10000);
+        const QString initial = cam.frameSource();
+        QVERIFY(!initial.isEmpty());
+        QCOMPARE(cam.pointCloudPreviewStatistics().value("zoom").toDouble(), 1.0);
+
+        // 向上放大、向下缩小：图像与已渲染倍率都随事件变化。
+        cam.zoomPointCloud(120);
+        QTRY_VERIFY_WITH_TIMEOUT(!cam.pointCloudPreviewBusy(), 10000);
+        QVERIFY(cam.frameSource() != initial);
+        const double zoomIn = cam.pointCloudPreviewStatistics().value("zoom").toDouble();
+        QVERIFY(zoomIn > 1.0);
+        const QString zoomedInImage = cam.frameSource();
+        cam.zoomPointCloud(-120);
+        QTRY_VERIFY_WITH_TIMEOUT(!cam.pointCloudPreviewBusy(), 10000);
+        const double zoomOut = cam.pointCloudPreviewStatistics().value("zoom").toDouble();
+        QVERIFY(zoomOut < zoomIn);
+        QVERIFY(cam.frameSource() != zoomedInImage);
+
+        // 非有限值与零增量被忽略，不提交新帧。
+        const QString beforeInvalid = cam.frameSource();
+        const double zoomBeforeInvalid = cam.pointCloudPreviewStatistics().value("zoom").toDouble();
+        QSignalSpy frames(&cam, &CameraController::frameSourceChanged);
+        cam.zoomPointCloud(0);
+        cam.zoomPointCloud(std::numeric_limits<double>::quiet_NaN());
+        cam.zoomPointCloud(std::numeric_limits<double>::infinity());
+        QCOMPARE(frames.count(), 0);
+        QCOMPARE(cam.pointCloudPreviewStatistics().value("zoom").toDouble(), zoomBeforeInvalid);
+        QCOMPARE(cam.frameSource(), beforeInvalid);
+
+        // 上下限饱和：倍率不再越界，饱和后不再产生新帧。
+        for (int i = 0; i < 40; ++i) cam.zoomPointCloud(120);
+        QTRY_VERIFY_WITH_TIMEOUT(!cam.pointCloudPreviewBusy(), 10000);
+        const double maxZoom = cam.pointCloudPreviewStatistics().value("zoom").toDouble();
+        QVERIFY(maxZoom <= 8.0 + 1e-9);
+        const QString atMax = cam.frameSource();
+        cam.zoomPointCloud(120);
+        QCoreApplication::processEvents();
+        QCOMPARE(cam.frameSource(), atMax);
+        for (int i = 0; i < 80; ++i) cam.zoomPointCloud(-120);
+        QTRY_VERIFY_WITH_TIMEOUT(!cam.pointCloudPreviewBusy(), 10000);
+        const double minZoom = cam.pointCloudPreviewStatistics().value("zoom").toDouble();
+        QVERIFY(minZoom >= 0.2 - 1e-9);
+
+        // 复位同时恢复方向、倍率与初始图像。
+        cam.rotatePointCloud(30, 12);
+        QTRY_VERIFY_WITH_TIMEOUT(!cam.pointCloudPreviewBusy(), 10000);
+        cam.resetPointCloudView();
+        QTRY_VERIFY_WITH_TIMEOUT(!cam.pointCloudPreviewBusy(), 10000);
+        QCOMPARE(cam.pointCloudPreviewStatistics().value("zoom").toDouble(), 1.0);
+        QCOMPARE(cam.pointCloudPreviewStatistics().value("yaw").toDouble(), 0.0);
+        QCOMPARE(cam.frameSource(), initial);
+        QCOMPARE(QCryptographicHash::hash(QByteArray::fromRawData(
+            reinterpret_cast<const char *>(cloud->xyz.data()), int(cloud->xyz.size() * sizeof(float))), QCryptographicHash::Sha256), digest);
+    }
+    void pointCloudVisiblePick() {
+        auto cloud = std::make_shared<BackendPointCloud>();
+        // 先放背层再放前层，验证拾取按可见深度而不是写入顺序。
+        for (int y = 0; y < 21; ++y) for (int x = 0; x < 21; ++x)
+            cloud->xyz.insert(cloud->xyz.end(), {float(x), float(y), -100.0f});
+        for (int y = 0; y < 21; ++y) for (int x = 0; x < 21; ++x)
+            cloud->xyz.insert(cloud->xyz.end(), {float(x), float(y), 0.0f});
+        cloud->width = cloud->validCount = 21 * 21 * 2; cloud->height = 1;
+        CameraController cam([](const QString &) { return std::unique_ptr<ICameraBackend>(); }, {"rvc"});
+        cam.setPointCloudViewport(640, 480);
+        cam.setPreviewPointCloud(cloud);
+        QTRY_VERIFY_WITH_TIMEOUT(!cam.pointCloudPreviewBusy(), 10000);
+        QVERIFY(cam.pointCloudFrameId() > 0);
+        const quint64 frameId = cam.pointCloudFrameId();
+        QSignalSpy picked(&cam, &CameraController::pointPicked);
+        QSignalSpy rejected(&cam, &CameraController::pointPickRejected);
+
+        cam.pickPointCloud(0.5, 0.5, frameId);
+        QTRY_VERIFY_WITH_TIMEOUT(picked.count() + rejected.count() > 0, 5000);
+        QVERIFY2(rejected.isEmpty(), "拾取不应被拒绝");
+        QCOMPARE(picked.count(), 1);
+        const QVariantMap hit = picked.takeFirst().at(0).toMap();
+        QCOMPARE(hit.value("status").toString(), QStringLiteral("hit"));
+        QVERIFY(hit.value("ok").toBool());
+        QVERIFY(hit.value("ambiguous").toBool());
+        QCOMPARE(hit.value("frameId").toULongLong(), frameId);
+        const QVariantList position = hit.value("position").toList();
+        QCOMPARE(position.size(), 3);
+        QVERIFY(qAbs(position.at(2).toDouble()) < 1e-6); // 可见前层 z=0，不是背层 -100
+        const int pointIndex = hit.value("pointIndex").toInt();
+        QVERIFY(pointIndex >= 0 && pointIndex < cloud->validCount);
+        QCOMPARE(double(cloud->xyz[size_t(pointIndex) * 3 + 2]), 0.0);
+
+        // 图像留白不吸附到远处表面。
+        cam.pickPointCloud(0.99, 0.01, frameId);
+        QTRY_VERIFY_WITH_TIMEOUT(picked.count() == 1, 5000);
+        const QVariantMap blank = picked.takeFirst().at(0).toMap();
+        QCOMPARE(blank.value("status").toString(), QStringLiteral("blank"));
+        QVERIFY(!blank.value("ok").toBool());
+
+        // 视图改变后旧帧版本必须被拒绝，不能把旧点击套用到新画面。
+        cam.rotatePointCloud(8, 4);
+        QTRY_VERIFY_WITH_TIMEOUT(!cam.pointCloudPreviewBusy(), 10000);
+        QVERIFY(cam.pointCloudFrameId() > frameId);
+        cam.pickPointCloud(0.5, 0.5, frameId);
+        QTRY_VERIFY_WITH_TIMEOUT(rejected.count() >= 1, 5000);
+        QCOMPARE(rejected.last().at(0).toString(), QStringLiteral("PICK_STALE_FRAME"));
+    }
+    void fieldSamplePreviewPickIfProvided() {
+        const QString path = qEnvironmentVariable("SANDING_SAMPLE_PCD");
+        if (path.isEmpty()) QSKIP("未提供 SANDING_SAMPLE_PCD，跳过现场样件预览/拾取校验");
+        CameraController cam([](const QString &) { return std::unique_ptr<ICameraBackend>(); }, {"rvc"});
+        cam.loadPointCloud(path);
+        QTRY_VERIFY_WITH_TIMEOUT(!cam.busy(), 30000);
+        QVERIFY(cam.pointCloudCount() > 100000);
+        cam.setPointCloudViewport(960, 720);
+        cam.setPreviewPointCloud(cam.pointCloudSnapshot());
+        QTRY_VERIFY_WITH_TIMEOUT(!cam.pointCloudPreviewBusy(), 30000);
+        QVERIFY(cam.pointCloudFrameId() > 0);
+        const quint64 frameId = cam.pointCloudFrameId();
+        QSignalSpy picked(&cam, &CameraController::pointPicked);
+        QSignalSpy rejected(&cam, &CameraController::pointPickRejected);
+        QElapsedTimer timer; timer.start();
+        cam.pickPointCloud(0.5, 0.5, frameId);
+        QTRY_VERIFY_WITH_TIMEOUT(picked.count() + rejected.count() > 0, 10000);
+        const double pickMs = timer.nsecsElapsed() / 1e6;
+        QVERIFY2(rejected.isEmpty(), "现场样件中心拾取不应被拒绝");
+        const QVariantMap result = picked.takeFirst().at(0).toMap();
+        qInfo() << "FIELD_SAMPLE pick_ms=" << pickMs << "status=" << result.value("status").toString()
+                << "ambiguous=" << result.value("ambiguous").toBool()
+                << "frameId=" << frameId << "points=" << cam.pointCloudCount();
+        QVERIFY(result.value("status").toString() == QStringLiteral("hit") ||
+                result.value("status").toString() == QStringLiteral("blank"));
+    }
+    void planningSelectionToolState() {
+        BackendPointCloud surface;
+        // 0.5 mm 间距的密集平面，保证 640×480 预览中点击位置落在可见点上。
+        for (int y = 0; y < 100; ++y) for (int x = 0; x < 100; ++x)
+            surface.xyz.insert(surface.xyz.end(), {float(x) * 0.5f, float(y) * 0.5f, 0.0f});
+        surface.width = surface.validCount = 10000; surface.height = 1;
+        QString error; const QString path = temp.filePath("selection_surface.ply");
+        QVERIFY(PointCloudIO::save(path, surface, error));
+        CameraController camera([](const QString &) { return std::unique_ptr<ICameraBackend>(); }, {"rvc"});
+        PerceptionController perception; perception.setCameraController(&camera);
+        PlanningController planning; planning.setPerceptionController(&perception); planning.setCameraController(&camera);
+        camera.loadPointCloud(path); QTRY_VERIFY(!camera.busy());
+        QVERIFY(perception.setParameters({{"voxelMm", 0.05}, {"radiusMm", 0.3}, {"minNeighbors", 0},
+                                          {"largestCluster", true}}));
+        perception.startProcessing(); QTRY_VERIFY(!perception.busy()); QVERIFY(perception.processedSnapshot());
+        camera.setPointCloudPointSize(6);
+        camera.setPointCloudViewport(640, 480);
+        camera.setInspectionPreview("processed", camera.pointCloudSnapshot(), perception.processedSnapshot());
+        QTRY_VERIFY_WITH_TIMEOUT(!camera.pointCloudPreviewBusy(), 10000);
+        QTRY_VERIFY(camera.pointCloudFrameId() > 0);
+        QVERIFY(planning.faceSelectionAvailable());
+        QVERIFY(planning.roiSelectionAvailable());
+        // 选择绑定处理图层：切到原始图层时禁止面/线工具，避免把参考层当成打磨面。
+        camera.setInspectionPreview("raw", camera.pointCloudSnapshot(), perception.processedSnapshot());
+        QTRY_VERIFY(!planning.faceSelectionAvailable());
+        QVERIFY(!planning.beginSelectionTool("faceRect"));
+        camera.setInspectionPreview("processed", camera.pointCloudSnapshot(), perception.processedSnapshot());
+        QTRY_VERIFY(planning.faceSelectionAvailable());
+        QTRY_VERIFY(!camera.pointCloudPreviewBusy());
+        QTRY_VERIFY(camera.pointCloudFrameId() > 0);
+
+        QSignalSpy errors(&planning, &PlanningController::selectionError);
+        QCOMPARE(planning.selectionTool(), QStringLiteral("browse"));
+        QVERIFY(!planning.beginSelectionTool("unknown"));
+        QCOMPARE(errors.count(), 1);
+
+        // 手动线：每次点击异步拾取，工具保持激活；完成后回到浏览并保留草稿。
+        QVERIFY(planning.beginSelectionTool("line"));
+        QCOMPARE(planning.selectionTool(), QStringLiteral("line"));
+        QVERIFY(planning.selectionActive());
+        QVERIFY(planning.addLinePoint(0.45, 0.5, camera.pointCloudFrameId()));
+        QTRY_COMPARE_WITH_TIMEOUT(planning.selectionPointCount(), 1, 5000);
+        QVERIFY(planning.addLinePoint(0.55, 0.5, camera.pointCloudFrameId()));
+        QTRY_COMPARE_WITH_TIMEOUT(planning.selectionPointCount(), 2, 5000);
+        QVERIFY(planning.finishSelectionTool());
+        QTRY_VERIFY_WITH_TIMEOUT(!planning.lineFitBusy(), 10000);
+        QTRY_COMPARE(planning.selectionTool(), QStringLiteral("browse"));
+        QCOMPARE(planning.selectionPointCount(), 2);
+        QVERIFY(planning.lineFitValid());
+        QVERIFY(planning.selectionHint().contains(QStringLiteral("贴面校验通过")));
+
+        // P1.6 控制点编辑：插点、移动、反向、闭合与删除约束。
+        QVERIFY(planning.beginSelectionTool("line"));
+        QVERIFY(planning.insertLinePoint(0, 0.5, 0.5, camera.pointCloudFrameId()));
+        QTRY_COMPARE_WITH_TIMEOUT(planning.selectionPointCount(), 3, 5000);
+        QVERIFY(planning.setLineClosed(true));
+        QVERIFY(!planning.removeLinePoint(0)); // 闭合线不能少于三个点。
+        QVERIFY(planning.setLineClosed(false));
+        const QVariantList beforeMove = planning.linePoints();
+        QVERIFY(planning.moveLinePoint(0, 0.52, 0.5, camera.pointCloudFrameId()));
+        QTRY_VERIFY_WITH_TIMEOUT(planning.linePoints() != beforeMove, 5000);
+        QVERIFY(planning.reverseLine());
+        QVERIFY(planning.removeLinePoint(0));
+        QCOMPARE(planning.selectionPointCount(), 2);
+        planning.cancelSelectionTool();
+
+        // 矩形选面：提交后立即回到浏览，异步结果只更新草稿统计。
+        QVERIFY(planning.beginSelectionTool("faceRect"));
+        QCOMPARE(planning.selectionTool(), QStringLiteral("faceRect"));
+        QVERIFY(planning.submitRectangleSelection(0.3, 0.3, 0.7, 0.7, camera.pointCloudFrameId()));
+        QCOMPARE(planning.selectionTool(), QStringLiteral("browse"));
+        QTRY_VERIFY_WITH_TIMEOUT(planning.facePointCount() > 0, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(planning.faceComponentCount() > 0, 10000);
+        QVERIFY(planning.faceComponentSummary().contains(QStringLiteral("连通面")));
+        QVERIFY(planning.selectionBounds().value("count").toInt() > 0);
+
+        // 多边形选面：顶点持续累积，闭合后同样只取可见前层并分离连通面。
+        QVERIFY(planning.beginSelectionTool("facePolygon"));
+        QVERIFY(planning.addPolygonPoint(0.3, 0.3));
+        QVERIFY(planning.addPolygonPoint(0.7, 0.3));
+        QVERIFY(planning.addPolygonPoint(0.5, 0.7));
+        QCOMPARE(planning.polygonPointCount(), 3);
+        QVERIFY(planning.polygonPoints().size() == 3);
+        QVERIFY(planning.finishPolygonSelection(camera.pointCloudFrameId()));
+        QCOMPARE(planning.selectionTool(), QStringLiteral("browse"));
+        QTRY_VERIFY_WITH_TIMEOUT(planning.facePointCount() > 0, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(planning.faceComponentCount() > 0, 10000);
+
+        // 种子扩展：平面全部连通；减去/添加/禁磨区改变草稿但不改变源点云。
+        const int polygonCount = planning.facePointCount();
+        planning.cancelSelectionTool();
+        QVERIFY(planning.beginSelectionTool("faceSeed"));
+        QVERIFY(planning.expandFromSeed(0.5, 0.5, camera.pointCloudFrameId()));
+        QTRY_VERIFY_WITH_TIMEOUT(planning.selectionTool() == QStringLiteral("browse"), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(planning.facePointCount() > 0, 10000);
+        const int seeded = planning.facePointCount();
+        QVERIFY(seeded > polygonCount);
+
+        QVERIFY(planning.setSelectionCombineMode(QStringLiteral("subtract")));
+        QVERIFY(planning.beginSelectionTool("faceRect"));
+        QVERIFY(planning.submitRectangleSelection(0.4, 0.4, 0.6, 0.6, camera.pointCloudFrameId()));
+        QTRY_VERIFY_WITH_TIMEOUT(planning.facePointCount() < seeded, 10000);
+        const int subtracted = planning.facePointCount();
+
+        QVERIFY(planning.setSelectionCombineMode(QStringLiteral("add")));
+        QVERIFY(planning.beginSelectionTool("faceRect"));
+        QVERIFY(planning.submitRectangleSelection(0.4, 0.4, 0.6, 0.6, camera.pointCloudFrameId()));
+        QTRY_VERIFY_WITH_TIMEOUT(planning.facePointCount() > subtracted, 10000);
+
+        QVERIFY(planning.setSelectionCombineMode(QStringLiteral("exclude")));
+        QVERIFY(planning.beginSelectionTool("faceRect"));
+        QVERIFY(planning.submitRectangleSelection(0.4, 0.4, 0.6, 0.6, camera.pointCloudFrameId()));
+        QTRY_VERIFY_WITH_TIMEOUT(planning.exclusionCount() == 1, 10000);
+        const int afterExclude = planning.facePointCount();
+        QVERIFY(afterExclude < seeded);
+
+        QVERIFY(planning.setSelectionCombineMode(QStringLiteral("replace")));
+        QVERIFY(planning.beginSelectionTool("faceSeed"));
+        QVERIFY(planning.expandFromSeed(0.5, 0.5, camera.pointCloudFrameId()));
+        QTRY_VERIFY_WITH_TIMEOUT(planning.selectionTool() == QStringLiteral("browse"), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(planning.facePointCount() > 0, 10000);
+        QVERIFY(planning.facePointCount() < seeded); // 禁磨区点仍被排除。
+        QCOMPARE(planning.exclusionCount(), 1);
+        planning.clearExclusions();
+        QCOMPARE(planning.exclusionCount(), 0);
+
+        // 目标对象化与多目标编辑事务：提交当前选面草稿、重命名、复制、排序、启停、删除和撤销/重做。
+        const int targetsBefore = planning.targetCount();
+        QVERIFY(planning.commitFaceDraftAsTargets());
+        QVERIFY(planning.targetCount() > targetsBefore);
+        QString faceId = planning.selectedTargetId();
+        QVERIFY(!faceId.isEmpty());
+        QVERIFY(planning.selectedTarget().value("areaMm2").toDouble() > 0.0);
+        QVERIFY(planning.selectedTarget().value("areaMethod").toString().contains(QStringLiteral("plane_grid")));
+        QVERIFY(planning.selectedTarget().value("boundaryCount").toInt() > 0);
+        QVERIFY(planning.renameTarget(faceId, QStringLiteral("测试打磨面")));
+        QCOMPARE(planning.selectedTarget().value("name").toString(), QStringLiteral("测试打磨面"));
+        planning.undoTargets();
+        QVERIFY(planning.selectedTarget().value("name").toString() != QStringLiteral("测试打磨面"));
+        planning.redoTargets();
+        QCOMPARE(planning.selectedTarget().value("name").toString(), QStringLiteral("测试打磨面"));
+
+        const int beforeDuplicate = planning.targetCount();
+        QVERIFY(planning.duplicateTarget(faceId));
+        QCOMPARE(planning.targetCount(), beforeDuplicate + 1);
+        QVERIFY(planning.moveTarget(planning.selectedTargetId(), -1));
+        QVERIFY(planning.setTargetEnabled(faceId, false));
+        bool disabledFound = false;
+        for (const QVariant &item : planning.targets()) {
+            const QVariantMap map = item.toMap();
+            if (map.value("id").toString() == faceId) {
+                disabledFound = true;
+                QVERIFY(!map.value("enabled").toBool());
+            }
+        }
+        QVERIFY(disabledFound);
+        QVERIFY(planning.setTargetEnabled(faceId, true));
+        QVERIFY(planning.removeTarget(planning.selectedTargetId()));
+        QCOMPARE(planning.targetCount(), beforeDuplicate);
+        planning.undoTargets();
+        QCOMPARE(planning.targetCount(), beforeDuplicate + 1);
+        int undoSteps = 0;
+        while (planning.targetCount() != beforeDuplicate && planning.canUndoTargets() && undoSteps++ < 16)
+            planning.undoTargets();
+        QCOMPARE(planning.targetCount(), beforeDuplicate);
+        planning.redoTargets();
+        QCOMPARE(planning.targetCount(), beforeDuplicate + 1);
+
+        // 手动线草稿同样可对象化，线宽未配置时保持草稿。
+        QVERIFY(planning.beginSelectionTool("line"));
+        QVERIFY(planning.addLinePoint(0.45, 0.5, camera.pointCloudFrameId()));
+        QTRY_COMPARE_WITH_TIMEOUT(planning.selectionPointCount(), 1, 5000);
+        QVERIFY(planning.addLinePoint(0.55, 0.5, camera.pointCloudFrameId()));
+        QTRY_COMPARE_WITH_TIMEOUT(planning.selectionPointCount(), 2, 5000);
+        QVERIFY(planning.finishSelectionTool());
+        QTRY_VERIFY_WITH_TIMEOUT(!planning.lineFitBusy(), 10000);
+        QTRY_COMPARE(planning.selectionTool(), QStringLiteral("browse"));
+        QVERIFY(planning.lineFitValid());
+        const int beforeLine = planning.targetCount();
+        QVERIFY(planning.commitLineDraftAsTarget());
+        QCOMPARE(planning.targetCount(), beforeLine + 1);
+        QCOMPARE(planning.selectedTarget().value("kind").toString(), QStringLiteral("line"));
+        QVERIFY(planning.selectedTarget().value("widthMm").toDouble() < 0);
+        QVERIFY(planning.selectedTarget().value("lengthMm").toDouble() > 0.0);
+        QVERIFY(planning.selectedTarget().value("samplePointCount").toInt() > 1);
+        QVERIFY(planning.selectedTarget().value("qualityChecked").toBool());
+        QVERIFY(planning.selectedTarget().value("qualityPassed").toBool());
+
+        // 点云/标定变化使已有目标待更新，不自动恢复确认。
+        perception.invalidateCalibration();
+        const QVariantList staleTargets = planning.targets();
+        QVERIFY(!staleTargets.isEmpty());
+        for (const QVariant &item : staleTargets)
+            QCOMPARE(item.toMap().value("state").toString(), QStringLiteral("STALE"));
+
+        planning.clearTargets();
+        QCOMPARE(planning.targetCount(), 0);
+        QVERIFY(planning.beginSelectionTool("roi"));
+        QCOMPARE(planning.selectionTool(), QStringLiteral("roi"));
+        QVERIFY(planning.beginSelectionTool("line"));
+        QCOMPARE(planning.selectionTool(), QStringLiteral("line"));
+        planning.cancelSelectionTool();
+        QCOMPARE(planning.selectionTool(), QStringLiteral("browse"));
+        QCOMPARE(planning.selectionPointCount(), 0);
+    }
+    void pointCloudInputLimitConfiguration() {
+        QSettings settings;
+        settings.setValue("perception/max_input_points", 3);
+        CameraController cam([](const QString &) { return std::unique_ptr<ICameraBackend>(); }, {"rvc"});
+        settings.remove("perception/max_input_points");
+        QSignalSpy errors(&cam, &CameraController::cameraError);
+        cam.loadPointCloud(cloud); QTRY_VERIFY(!cam.busy());
+        QCOMPARE(errors.count(), 1); QCOMPARE(cam.pointCloudCount(), 0);
+        QVERIFY(!cam.pointCloudSnapshot());
+    }
+    void offlineProcessingWithoutBackendAndExport() {
+        CameraController cam([](const QString &) { return std::unique_ptr<ICameraBackend>(); }, {"rvc"});
+        PerceptionController per; per.setCameraController(&cam);
+        BackendPointCloud meters;
+        for (int y = 0; y < 5; ++y) for (int x = 0; x < 5; ++x)
+            meters.xyz.insert(meters.xyz.end(), {float(x) * 0.002f, float(y) * 0.002f, 0.1f});
+        meters.width = meters.validCount = 25; meters.height = 1;
+        QString error; const QString path = temp.filePath("meters.ply");
+        QVERIFY(PointCloudIO::save(path, meters, error));
+        cam.setOfflineUnit("m"); cam.loadPointCloud(path); QTRY_VERIFY(!cam.busy());
+        QVERIFY(!cam.isConnected()); QVERIFY(per.inputAvailable());
+        per.startProcessing(); QTRY_VERIFY(per.isWorkpieceLocated());
+        QCOMPARE(per.statistics().value("centerZ").toDouble(), double(float(0.1f) * 1000.0f));
+        const QString output = temp.filePath("processed.pcd");
+        QSignalSpy saved(&per, &PerceptionController::pointCloudSaved);
+        per.saveProcessedPointCloud(QUrl::fromLocalFile(output).toString());
+        QTRY_COMPARE(saved.count(), 1);
+        BackendPointCloud read; QVERIFY(PointCloudIO::load(output, read, error));
+        QCOMPARE(read.xyz, per.processedSnapshot()->xyz);
+        const auto good = per.parameters();
+        QVERIFY(!per.setParameters({{"voxelMm", -1}})); QCOMPARE(per.parameters(), good);
+        QVERIFY(per.setParameters({{"voxelMm", 0.5}})); QVERIFY(!per.isWorkpieceLocated());
+        QSignalSpy completed(&per, &PerceptionController::processingCompleted);
+        per.startProcessing(); per.stopProcessing(); QTRY_VERIFY(!per.busy());
+        QCOMPARE(completed.count(), 0); QVERIFY(!per.isWorkpieceLocated());
+        per.startProcessing(); cam.loadPointCloud(temp.filePath("does-not-exist.ply"));
+        QTRY_VERIFY(!cam.busy()); QTRY_VERIFY(!per.busy());
+        QVERIFY(!per.inputAvailable()); QVERIFY(!per.processedSnapshot()); QCOMPARE(completed.count(), 0);
+    }
+    void inspectionFirstDownsampleAndStageInvalidation() {
+        loadCloud();
+        QCOMPARE(perception.stages().size(),kInspectionStageCount);
+        QCOMPARE(perception.stages()[0].toMap()["label"].toString(),QString("降采样"));
+        QVERIFY(perception.setStageParameters(0,{{"sourceConfirmed",true}}));
+        perception.startStage(0,false);QTRY_VERIFY(!perception.busy());
+        QCOMPARE(perception.stages()[0].toMap()["state"].toString(),QString("SUCCESS"));
+        QCOMPARE(perception.stages()[0].toMap()["points"].toInt(),4);
+        QCOMPARE(perception.stages()[1].toMap()["points"].toInt(),0);
+        QCOMPARE(perception.processedSnapshot()->validCount,4);QVERIFY(!perception.canConfirmPlanning());
+        const auto downsampleTime=perception.stages()[0].toMap()["elapsedMs"];
+        QVERIFY(perception.setStageParameters(1,{{"roiEnabled",true}}));
+        QCOMPARE(perception.stages()[0].toMap()["elapsedMs"],downsampleTime);
+        QCOMPARE(perception.stages()[0].toMap()["state"].toString(),QString("SUCCESS"));
+        perception.startStage(1,false);QTRY_VERIFY(!perception.busy());
+        QVERIFY(perception.removeOperator("radius"));
+        QCOMPARE(perception.stages()[0].toMap()["state"].toString(),QString("SUCCESS"));
+        QCOMPARE(perception.stages()[1].toMap()["state"].toString(),QString("SUCCESS"));
+        QVERIFY(perception.addOperator("radius"));QVERIFY(perception.moveOperator("radius",-1));
+        QVERIFY(perception.setParameters({{"radiusMm",4}}));
+        QCOMPARE(perception.stages()[0].toMap()["state"].toString(),QString("SUCCESS"));
+        QCOMPARE(perception.stages()[1].toMap()["state"].toString(),QString("SUCCESS"));
+        QVERIFY(perception.setStageParameters(0,{{"voxelMm",0.5}}));
+        QCOMPARE(perception.stages()[0].toMap()["state"].toString(),QString("STALE"));
+        QCOMPARE(perception.stages()[1].toMap()["state"].toString(),QString("STALE"));
+        QVERIFY(!perception.canConfirmPlanning());
+        QVERIFY(perception.setParameters({{"voxelMm",1.0},{"radiusMm",3.0},{"roiEnabled",false}}));
+    }
+    void inspectionGateVersionsAndCache() {
+        loadCloud();
+        workflow.confirmRegion();QCOMPARE(workflow.currentStep(),2);QVERIFY(!planning.planningInputValid());
+        prepareInspection(perception);workflow.confirmRegion();QCOMPARE(workflow.currentStep(),3);QVERIFY(planning.planningInputValid());
+        const auto accepted=perception.planningInput();QVERIFY(accepted);QCOMPARE(accepted->sourceUnit,QString("mm"));
+        const auto normalTime=perception.stages()[4].toMap()["elapsedMs"];
+        const auto revision=perception.qualityReport()["revision"];
+        perception.showInspectionPreview("compare",true,true,true,true,2);camera.panPointCloud(.1,.1);camera.setPointCloudView("iso");
+        QCOMPARE(perception.qualityReport()["revision"],revision);QVERIFY(perception.planningInputValid());
+        QVERIFY(perception.setStageParameters(5,{{"minCoverage",0.5}}));QVERIFY(!perception.validatePlanningInput(accepted));QVERIFY(!planning.planningInputValid());
+        QCOMPARE(perception.stages()[4].toMap()["elapsedMs"],normalTime);QCOMPARE(workflow.currentStep(),2);
+        perception.startStage(5,false);QTRY_VERIFY(!perception.busy());QVERIFY(perception.canConfirmPlanning());
+        workflow.confirmRegion();QVERIFY(planning.planningInputValid());
+        perception.invalidateCalibration();QVERIFY(!planning.planningInputValid());QVERIFY(!perception.canConfirmPlanning());
+        QCOMPARE(perception.stages()[2].toMap()["state"].toString(),QString("SUCCESS"));
+        planning.generateTrajectory();QCOMPARE(planning.trajectoryPoints(),0);
+        const auto parameters=perception.inspectionParameters();QVERIFY(!perception.setStageParameters(4,{{"normalK",3.5}}));QCOMPARE(perception.inspectionParameters(),parameters);
+        QVERIFY(!perception.setStageParameters(5,{{"referenceMinX",1000}}));
+    }
+    void inspectionRejectsInvalidEditsAfterPassing() {
+        loadCloud();prepareInspection(perception);
+        const auto params=perception.parameters();
+        QVERIFY(!perception.setParameters({{"voxelMm",-1}}));QCOMPARE(perception.parameters(),params);QVERIFY(!perception.canConfirmPlanning());
+        prepareInspection(perception);QVERIFY(!perception.setStageParameters(5,{{"minCoverage",2}}));QVERIFY(!perception.canConfirmPlanning());
+        QCOMPARE(perception.stages()[4].toMap()["state"].toString(),QString("SUCCESS"));
+    }
+    void inspectionLateResultAndInputChange() {
+        loadCloud();prepareInspection(perception);
+        const auto old=perception.qualityReport()["revision"].toULongLong();
+        perception.startStage(0,true);perception.stopProcessing();QTRY_VERIFY(!perception.busy());
+        QVERIFY(!perception.canConfirmPlanning());QVERIFY(perception.qualityReport()["revision"].toULongLong()>old);
+        QCOMPARE(perception.stages()[0].toMap()["state"].toString(),QString("CANCELLED"));
+        prepareInspection(perception);QVERIFY(perception.confirmPlanningInput());
+        const auto accepted=perception.planningInput();perception.startStage(0,true);camera.loadPointCloud(cloud);QVERIFY(!perception.validatePlanningInput(accepted));QTRY_VERIFY(!camera.busy());QTRY_VERIFY(!perception.busy());
+        QVERIFY(!perception.inspectionParameters()["sourceConfirmed"].toBool());QVERIFY(!perception.canConfirmPlanning());
+    }
+    void pointCloudRoiSelectionAndDisplayIsolation() {
+        loadCloud();QTRY_VERIFY_WITH_TIMEOUT(!camera.pointCloudPreviewBusy(),10000);
+        const auto raw=camera.pointCloudSnapshot();const auto revision=camera.pointCloudRevision();const auto parameters=perception.parameters();
+        QSignalSpy selected(&camera,&CameraController::pointCloudRoiSelected);
+        camera.selectPointCloudRoi(0,0,1,1);QTRY_COMPARE(selected.count(),1);
+        QVERIFY(perception.parameters()["roiEnabled"].toBool());
+        QCOMPARE(perception.parameters()["roiMinX"].toDouble(),0.0);QCOMPARE(perception.parameters()["roiMaxX"].toDouble(),1.0);
+        QCOMPARE(camera.pointCloudSnapshot(),raw);QCOMPARE(camera.pointCloudRevision(),revision);
+        QTRY_VERIFY(!camera.pointCloudPreviewBusy());
+        const QString before=camera.frameSource();camera.panPointCloud(.1,.1);QTRY_VERIFY(!camera.pointCloudPreviewBusy());QVERIFY(camera.frameSource()!=before);
+        camera.resetPointCloudView();QTRY_VERIFY(!camera.pointCloudPreviewBusy());QCOMPARE(camera.pointCloudPreviewStatistics()["panX"].toDouble(),0.0);
+        camera.setPointCloudView("iso");QTRY_VERIFY(!camera.pointCloudPreviewBusy());QCOMPARE(camera.pointCloudPreviewStatistics()["yaw"].toDouble(),35.0);
+        const auto count=selected.count();camera.selectPointCloudRoi(-1,0,1,1);QCOMPARE(selected.count(),count);
+        QVERIFY(perception.setParameters(parameters));
+    }
+    void inspectionRecipeRulesGate() {
+        loadCloud();prepareInspection(perception);RecipeManager recipes;perception.setRecipeManager(&recipes);
+        QJsonObject rules{{"ruleId","plane-v2"},{"minCoverage",0.75},{"minNormalRatio",0.0},{"maxResidualMm",2.0},{"toleranceMm",1.0}};
+        recipes.saveRecipe("inspection_rules_test",QJsonObject{{"inspection",rules}});
+        recipes.loadRecipe("inspection_rules_test");QVERIFY(!perception.canConfirmPlanning());
+        QCOMPARE(perception.inspectionParameters()["minCoverage"].toDouble(),0.75);
+        QCOMPARE(perception.stages()[4].toMap()["state"].toString(),QString("SUCCESS"));
+        perception.startStage(5,false);QTRY_VERIFY(!perception.busy());QVERIFY(perception.canConfirmPlanning());
+        QVERIFY(perception.confirmPlanningInput());QCOMPARE(perception.planningInput()->recipeName,QString("inspection_rules_test"));
+        recipes.saveRecipe("inspection_rules_test",QJsonObject());QVERIFY(!perception.canConfirmPlanning());
+        perception.startStage(5,false);QVERIFY(!perception.busy());QVERIFY(!perception.canConfirmPlanning());
+        perception.useDefaultQualityRules();QVERIFY(perception.qualityReport()["rulesReady"].toBool());
+        recipes.deleteRecipe("inspection_rules_test");perception.setRecipeManager(nullptr);
+    }
+    void inspectionLargeCloudRemainsInteractive() {
+        BackendPointCloud surface;
+        constexpr int width=400,height=200;
+        surface.xyz.reserve(width*height*3);
+        for(int y=0;y<height;++y)for(int x=0;x<width;++x)surface.xyz.insert(surface.xyz.end(),{float(x),float(y),100.0f});
+        surface.width=surface.validCount=width*height;surface.height=1;
+        QString error;const QString path=temp.filePath("inspection-large.ply");QVERIFY(PointCloudIO::save(path,surface,error));
+        CameraController cam([](const QString &){return std::unique_ptr<ICameraBackend>();},{"rvc"});
+        PerceptionController per;per.setCameraController(&cam);cam.loadPointCloud(path);QTRY_VERIFY(!cam.busy());
+        QVERIFY(per.setStageParameters(0,{{"sourceConfirmed",true},{"sourceFrame","offline_large"}}));
+        QVERIFY(per.setStageParameters(3,{{"fixtureConfirmed",true}}));
+        QVERIFY(per.setStageParameters(5,{{"referenceDefined",true},{"referenceMinX",0},{"referenceMaxX",width},
+            {"referenceMinY",0},{"referenceMaxY",height},{"referenceZ",100},{"referenceCellMm",10}}));
+        const auto raw=cam.pointCloudSnapshot();const auto revision=cam.pointCloudRevision();
+        const auto before=per.qualityReport()["revision"].toULongLong();
+        int heartbeats=0;QTimer timer;timer.setInterval(2);
+        connect(&timer,&QTimer::timeout,this,[&]{
+            if(!per.busy())return;
+            ++heartbeats;
+            if(heartbeats%10==0){cam.rotatePointCloud(.2,.1);per.showInspectionPreview(heartbeats%20?"raw":"compare",false,false,false,false);}
+        });
+        per.startStage(0,true);timer.start();QTRY_VERIFY_WITH_TIMEOUT(!per.busy(),30000);timer.stop();
+        QVERIFY2(per.canConfirmPlanning(),qPrintable(per.statusMessage()));QVERIFY(heartbeats>2);
+        QCOMPARE(cam.pointCloudSnapshot(),raw);QCOMPARE(cam.pointCloudRevision(),revision);
+        QCOMPARE(per.qualityReport()["revision"].toULongLong(),before+kInspectionStageCount);
+        qInfo()<<"offline inspection points"<<surface.validCount<<"elapsed ms"<<per.qualityReport()["elapsedMs"]<<"UI ticks"<<heartbeats;
+    }
+    void cameraDestroyedDetachesPerception() {
+        auto cam = std::make_unique<CameraController>([](const QString &) { return std::unique_ptr<ICameraBackend>(); }, QStringList{"rvc"});
+        PerceptionController per; per.setCameraController(cam.get());
+        cam.reset();
+        QVERIFY(!per.inputAvailable()); QVERIFY(per.inputSource().isEmpty());
+        per.startProcessing(); QVERIFY(!per.busy());
+    }
+    void pointCloudOperatorPipelineEditing() {
+        PerceptionController per;
+        QSignalSpy changed(&per, &PerceptionController::pipelineChanged);
+        QCOMPARE(per.operatorCatalog().size(), 4);
+        QVERIFY(!per.addOperator("voxel"));
+        QVERIFY(!per.addOperator("bogus"));
+        QVERIFY(per.addOperator("roi"));
+        QCOMPARE(per.pipeline().first().toMap().value("name").toString(), QString("roi"));
+        QVERIFY(per.parameters().value("roiEnabled").toBool());
+        QVERIFY(!per.moveOperator("roi", -1));
+        QVERIFY(per.moveOperator("roi", 1));
+        QCOMPARE(per.pipeline().at(1).toMap().value("name").toString(), QString("roi"));
+        QVERIFY(per.removeOperator("roi"));
+        QVERIFY(!per.parameters().value("roiEnabled").toBool());
+        QVERIFY(!per.removeOperator("roi"));
+        QCOMPARE(changed.count(), 3);
+        QVERIFY(per.setParameters({{"largestCluster", false}}));
+        QVERIFY(!per.parameters().value("largestCluster").toBool());
+        QVERIFY(per.setParameters({{"largestCluster", true}}));
+        QVERIFY(per.parameters().value("largestCluster").toBool());
+        QVERIFY(!per.setParameters({{"largestCluster", 3}}));
+    }
+    void pointCloudCancellationDoesNotBlockWorkflow() {
+        loadCloud();
+        prepareInspection(perception);
+        perception.startStage(0,true); perception.stopProcessing();
+        QTRY_VERIFY(!perception.busy());
+        QVERIFY(!workflow.busy()); QCOMPARE(workflow.currentStep(), 2);
+        prepareInspection(perception); workflow.confirmRegion(); QTRY_COMPARE(workflow.currentStep(), 3);
+    }
     void cameraSerialLifecycleAndParameters() {
         QSettings().setValue("camera/vendor", "rvc");
         auto probe = std::make_shared<CameraProbe>();
@@ -878,15 +1615,17 @@ alarms:
     }
     void themeTokensAndContrast() {
         ThemeProvider theme;
-        QCOMPARE(theme.bgCanvas(), QColor("#050A10"));
+        QCOMPARE(theme.bgCanvas(), QColor("#070D17"));
         QCOMPARE(theme.bgCardTop(), QColor("#0E1A2B"));
-        QCOMPARE(theme.bgCardBottom(), QColor("#08111C"));
-        QCOMPARE(theme.bgSlot(), QColor("#060D16"));
+        QCOMPARE(theme.bgCardBottom(), QColor("#0A1422"));
+        QCOMPARE(theme.bgElevated(), QColor("#162842"));
+        QCOMPARE(theme.bgSlot(), QColor("#070D17"));
+        QCOMPARE(theme.primaryBlue(), QColor("#00A8FF"));
         QCOMPARE(theme.primaryCyan(), QColor("#00E5FF"));
-        QCOMPARE(theme.successGreen(), QColor("#00FF9D"));
-        QCOMPARE(theme.warningAmber(), QColor("#FFB020"));
-        QCOMPARE(theme.dangerRed(), QColor("#FF4D4F"));
-        QCOMPARE(theme.borderMuted(), QColor("#162C46"));
+        QCOMPARE(theme.successGreen(), QColor("#00E676"));
+        QCOMPARE(theme.warningAmber(), QColor("#FFB300"));
+        QCOMPARE(theme.dangerRed(), QColor("#FF1744"));
+        QCOMPARE(theme.borderMuted(), QColor("#1E3452"));
         QCOMPARE(theme.primaryCyanSoft().alpha(), 0x26);
         QCOMPARE(theme.primaryCyanBorder().alpha(), 0x73);
         QCOMPARE(theme.successGreenBorder().alpha(), 0x73);
@@ -903,8 +1642,8 @@ alarms:
         QCOMPARE(theme.space16(), 16);
         QCOMPARE(theme.space24(), 24);
         QCOMPARE(theme.space32(), 32);
-        QCOMPARE(theme.heightTopBar(), 48);
-        QCOMPARE(theme.heightStatusBar(), 56);
+        QCOMPARE(theme.heightTopBar(), 56);
+        QCOMPARE(theme.heightStatusBar(), 32);
         QCOMPARE(theme.heightPanelHeader(), 36);
         QCOMPARE(theme.heightControl(), 32);
         QCOMPARE(theme.heightControlPrimary(), 36);
@@ -1149,6 +1888,14 @@ curveRefreshHz: 30
         QCOMPARE(taskErrors.count(), before + 1);
     }
     void uiLayouts() {
+        BackendPointCloud surface;
+        for (int y = 0; y < 40; ++y) for (int x = 0; x < 60; ++x)
+            surface.xyz.insert(surface.xyz.end(), {float(x), float(y), float(100 + 5 * std::sin(x / 8.0) + y * 0.2)});
+        surface.width = surface.validCount = 2400; surface.height = 1;
+        QString cloudError; const QString surfacePath = temp.filePath("surface.ply");
+        QVERIFY(PointCloudIO::save(surfacePath, surface, cloudError));
+        camera.loadPointCloud(surfacePath); QTRY_VERIFY(!camera.busy());
+        perception.startProcessing(); QTRY_VERIFY(perception.isWorkpieceLocated());
         ForceController force; RecipeManager recipes; Logger logger;
         ThemeProvider theme; UiMetricsProvider metrics;
         RsiTrajectoryController rsi(&machine, &safety);
@@ -1184,9 +1931,20 @@ curveRefreshHz: 30
         auto *tabs = window->findChild<QObject *>("calibrationTabs");
         auto *topBar = window->findChild<QQuickItem *>("topStatusBar");
         auto *alarmBar = window->findChild<QQuickItem *>("alarmBar");
+        auto *dashboardViewport = window->findChild<QQuickItem *>("dashboardViewport");
+        auto *deviceMatrix = window->findChild<QQuickItem *>("dashboardDeviceMatrix");
+        auto *taskPanel = window->findChild<QQuickItem *>("dashboardTaskPanel");
+        auto *forceChart = window->findChild<QQuickItem *>("dashboardForceChart");
         const auto pageHeaders = window->findChildren<QQuickItem *>("pageHeader");
         QVERIFY(panel && nav && tabs && topBar && alarmBar);
+        QVERIFY(dashboardViewport && deviceMatrix && taskPanel && forceChart);
         QVERIFY(!pageHeaders.isEmpty());
+        QCOMPARE(workflow.steps().size(), 7);
+        QCOMPARE(panel->property("stepEntries").toList().size(), 7);
+        auto *stepRepeater = window->findChild<QObject *>("workflowStepRepeater");
+        QVERIFY(stepRepeater);
+        QCOMPARE(stepRepeater->property("model").toInt(), 7);
+        QTRY_COMPARE(stepRepeater->property("count").toInt(), 7);
         // 设备标定页固定四个独立标签：相机 / 机械臂标定 / 机械臂控制 / 参数面板。
         QCOMPARE(tabs->property("count").toInt(), 4);
         const QString shots = qEnvironmentVariable("SANDING_TEST_SCREENSHOTS");
@@ -1198,8 +1956,8 @@ curveRefreshHz: 30
             QTRY_COMPARE(window->width(), size.width());
             QTRY_COMPARE(window->height(), size.height());
             QTRY_COMPARE(metrics.uiScale(), metrics.computeScale(size.width(), size.height()));
-            QCOMPARE(qRound(topBar->height()), qRound(48 * metrics.uiScale()));
-            QCOMPARE(qRound(alarmBar->height()), qRound(56 * metrics.uiScale()));
+            QTRY_COMPARE(qRound(topBar->height()), qRound(56 * metrics.uiScale()));
+            QTRY_COMPARE(qRound(alarmBar->height()), qRound(32 * metrics.uiScale()));
             for (auto *header : pageHeaders) {
                 if (!header->isVisible())
                     continue;
@@ -1208,12 +1966,49 @@ curveRefreshHz: 30
             QTest::qWait(300);
             for (int page = 0; page < 8; ++page) {
                 nav->setProperty("currentIndex", page);
+                if (page == 3) {
+                    QVERIFY(perception.setParameters({{"roiEnabled", true}}));
+                    perception.startProcessing(); QTRY_VERIFY(perception.isWorkpieceLocated());
+                    QVERIFY(perception.setStageParameters(0,{{"sourceConfirmed",true},{"sourceFrame","offline_surface"}}));
+                    QVERIFY(perception.setStageParameters(2,{{"statisticalEnabled",false}}));
+                    QVERIFY(perception.setStageParameters(3,{{"fixtureConfirmed",true}}));
+                    QVERIFY(perception.setStageParameters(4,{{"normalK",16},{"normalRadiusMm",5.0}}));
+                    QVERIFY(perception.setStageParameters(5,{{"referenceDefined",true},{"referenceMinX",0},{"referenceMaxX",60},
+                        {"referenceMinY",0},{"referenceMaxY",40},{"referenceZ",104},{"referenceCellMm",2},
+                        {"toleranceMm",20},{"maxResidualMm",20},{"minCoverage",0.9},{"minNormalRatio",0.9}}));
+                    auto *regionPage=window->findChild<QObject *>("regionPlanningPage");
+                    regionPage->setProperty("previewMode","raw");QVERIFY(QMetaObject::invokeMethod(regionPage,"updatePreview"));
+                    perception.startStage(0,true);QTRY_VERIFY(!perception.busy());QVERIFY2(perception.canConfirmPlanning(),qPrintable(perception.statusMessage()));
+                    QTRY_VERIFY(!camera.pointCloudPreviewBusy());
+                    QCOMPARE(camera.pointCloudPreviewStatistics()["mode"].toString(),QString("raw"));
+                    regionPage->setProperty("previewMode","processed");QVERIFY(QMetaObject::invokeMethod(regionPage,"updatePreview"));
+                }
                 QTest::qWait(200);
                 QVERIFY(panel->isVisible());
                 const QPointF corner = panel->mapToScene(QPointF());
-                QVERIFY(corner.x() > size.width() / 2);
+                QVERIFY(corner.x() > 0 && corner.x() < size.width() / 2);
+                QVERIFY(corner.y() >= topBar->height());
                 QVERIFY(corner.x() + panel->width() <= size.width() + 1);
                 QVERIFY(corner.y() + panel->height() <= size.height());
+                for (int index = 0; index < 7; ++index) {
+                    QQuickItem *step = nullptr;
+                    QVERIFY(QMetaObject::invokeMethod(stepRepeater, "itemAt", Qt::DirectConnection,
+                                                      Q_RETURN_ARG(QQuickItem *, step), Q_ARG(int, index)));
+                    QVERIFY(step);
+                    QVERIFY(step->isVisible());
+                    QVERIFY(step->width() > 0 && step->height() > 0);
+                    QCOMPARE(step->property("stepEntry").toMap().value("name").toString(),
+                             workflow.steps().at(index).toMap().value("name").toString());
+                    const auto stepChildren = step->childItems();
+                    QVERIFY(!stepChildren.isEmpty());
+                    auto *delegate = stepChildren.first();
+                    QVERIFY(delegate->isVisible());
+                    QVERIFY(delegate->width() > 0 && delegate->height() > 0);
+                    const auto pos = step->mapToItem(panel, QPointF());
+                    QVERIFY(pos.x() >= 0 && pos.y() >= 0);
+                    QVERIFY(pos.x() + step->width() <= panel->width() + 1);
+                    QVERIFY(pos.y() + step->height() <= panel->height() + 1);
+                }
                 for (const auto &name : {"refreshWorkflow", "backWorkflow", "restartWorkflow"}) {
                     auto *button = panel->findChild<QQuickItem *>(name);
                     QVERIFY(button && button->isVisible());
@@ -1221,6 +2016,404 @@ curveRefreshHz: 30
                     QVERIFY(pos.x() >= 0 && pos.y() >= 0);
                     QVERIFY(pos.x() + button->width() <= panel->width() + 1);
                     QVERIFY(pos.y() + button->height() <= panel->height() + 1);
+                }
+                if (page == 0) {
+                    for (auto *region : {dashboardViewport, deviceMatrix, taskPanel, forceChart}) {
+                        QVERIFY(region->isVisible());
+                        QVERIFY(region->width() > 0 && region->height() > 0);
+                        const QPointF origin = region->mapToScene(QPointF());
+                        QVERIFY(origin.x() >= panel->mapToScene(QPointF()).x());
+                        QVERIFY(origin.y() >= corner.y() + panel->height());
+                        QVERIFY(origin.x() + region->width() <= size.width() + 1);
+                        QVERIFY(origin.y() + region->height() <= alarmBar->mapToScene(QPointF()).y() + 1);
+                    }
+                    if (!shots.isEmpty()) {
+                        auto *geometry = dashboardViewport->findChild<QObject *>("robotStepGeometry");
+                        QVERIFY(geometry);
+                        QTRY_VERIFY_WITH_TIMEOUT(geometry->property("ready").toBool(), 60000);
+                        QTest::qWait(200);
+                    }
+                }
+                if (page == 2 || page == 3) {
+                    auto *mouseArea = window->findChild<QQuickItem *>(page == 2 ? "scanPointCloudMouseArea" : "regionPointCloudMouseArea");
+                    QVERIFY(mouseArea && mouseArea->isVisible());
+                    // 两页视图区均不再包在滚动容器中：旋转/缩放不得移动视图控件或翻页。
+                    const QPointF previewOrigin = mouseArea->mapToScene(QPointF());
+                    const auto raw = camera.pointCloudSnapshot();
+                    const auto processed = perception.processedSnapshot();
+                    const int stepBeforeRotation = workflow.currentStep();
+                    for (bool showProcessed : {false, true}) {
+                        if (showProcessed) perception.showProcessedPointCloud();
+                        else camera.showRawPointCloud();
+                        camera.resetPointCloudView();
+                        QTRY_VERIFY_WITH_TIMEOUT(!camera.pointCloudPreviewBusy(), 10000);
+                        const QString initialImage = camera.frameSource();
+                        QVERIFY(!initialImage.isEmpty());
+                        const QPoint start = mouseArea->mapToScene(QPointF(mouseArea->width() * 0.4, mouseArea->height() * 0.65)).toPoint();
+                        for (Qt::MouseButton button : {Qt::LeftButton, Qt::MiddleButton}) {
+                            QSignalSpy viewChanges(&camera, &CameraController::frameSourceChanged);
+                            QTest::mouseMove(window, start, 10);
+                            QTest::mousePress(window, button, Qt::NoModifier, start, 10);
+                            for (int move = 1; move <= 4; ++move)
+                                QTest::mouseMove(window, start + QPoint(move * 14, -move * 10), 15);
+                            QTest::mouseRelease(window, button, Qt::NoModifier, start + QPoint(56, -40), 10);
+                            QTRY_VERIFY_WITH_TIMEOUT(!camera.pointCloudPreviewBusy(), 10000);
+                            QVERIFY2(viewChanges.count() > 0, qPrintable(QString("page %1 button %2 did not rotate").arg(page).arg(int(button))));
+                            QVERIFY(camera.frameSource() != initialImage);
+                            QCOMPARE(mouseArea->mapToScene(QPointF()), previewOrigin);
+                            QCOMPARE(camera.pointCloudSnapshot().get(), raw.get());
+                            QCOMPARE(perception.processedSnapshot().get(), processed.get());
+                            QCOMPARE(workflow.currentStep(), stepBeforeRotation);
+                            QTest::mouseDClick(window, button, Qt::NoModifier, start, 10);
+                            QTest::mouseRelease(window, button, Qt::NoModifier, start, 10);
+                            QTRY_VERIFY_WITH_TIMEOUT(!camera.pointCloudPreviewBusy(), 10000);
+                            QTRY_COMPARE(camera.frameSource(), initialImage);
+                            const int changesAfterReset = viewChanges.count();
+                            QTest::mouseMove(window, start + QPoint(20, 10), 10);
+                            QCOMPARE(viewChanges.count(), changesAfterReset);
+                        }
+                    }
+                    // 真实滚轮事件：两页、原始/处理点云都按倍率重绘，区域页不翻页，数据不变。
+                    for (bool showProcessed : {false, true}) {
+                        if (showProcessed) perception.showProcessedPointCloud();
+                        else camera.showRawPointCloud();
+                        camera.resetPointCloudView();
+                        QTRY_VERIFY_WITH_TIMEOUT(!camera.pointCloudPreviewBusy(), 10000);
+                        const QString baseImage = camera.frameSource();
+                        QVERIFY(!baseImage.isEmpty());
+                        QCOMPARE(camera.pointCloudPreviewStatistics().value("zoom").toDouble(), 1.0);
+                        const QPoint zoomPos = mouseArea->mapToScene(QPointF(mouseArea->width() * 0.5, mouseArea->height() * 0.5)).toPoint();
+                        const int stepBeforeZoom = workflow.currentStep();
+                        const auto rawBefore = camera.pointCloudSnapshot();
+                        const auto processedBefore = perception.processedSnapshot();
+                        QWheelEvent zoomInEvent(zoomPos, window->mapToGlobal(zoomPos), QPoint(0, 0), QPoint(0, 120),
+                                                Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+                        QGuiApplication::sendEvent(window, &zoomInEvent);
+                        QTRY_VERIFY_WITH_TIMEOUT(!camera.pointCloudPreviewBusy(), 10000);
+                        QVERIFY2(camera.frameSource() != baseImage, "滚轮向上应放大点云预览");
+                        const double zoomInValue = camera.pointCloudPreviewStatistics().value("zoom").toDouble();
+                        QVERIFY(zoomInValue > 1.0);
+                        QWheelEvent zoomOutEvent(zoomPos, window->mapToGlobal(zoomPos), QPoint(0, 0), QPoint(0, -120),
+                                                 Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+                        QGuiApplication::sendEvent(window, &zoomOutEvent);
+                        QTRY_VERIFY_WITH_TIMEOUT(!camera.pointCloudPreviewBusy(), 10000);
+                        QVERIFY(camera.pointCloudPreviewStatistics().value("zoom").toDouble() < zoomInValue);
+                        QCOMPARE(mouseArea->mapToScene(QPointF()), previewOrigin);
+                        QCOMPARE(camera.pointCloudSnapshot().get(), rawBefore.get());
+                        QCOMPARE(perception.processedSnapshot().get(), processedBefore.get());
+                        QCOMPARE(workflow.currentStep(), stepBeforeZoom);
+                        camera.zoomPointCloud(120);
+                        QTRY_VERIFY_WITH_TIMEOUT(!camera.pointCloudPreviewBusy(), 10000);
+                        QTest::mouseDClick(window, Qt::LeftButton, Qt::NoModifier, zoomPos, 10);
+                        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, zoomPos, 10);
+                        QTRY_VERIFY_WITH_TIMEOUT(!camera.pointCloudPreviewBusy(), 10000);
+                        QCOMPARE(camera.pointCloudPreviewStatistics().value("zoom").toDouble(), 1.0);
+                        QCOMPARE(camera.frameSource(), baseImage);
+                    }
+                    if(page==3){
+                        auto *regionPage=window->findChild<QObject *>("regionPlanningPage");QVERIFY(regionPage);
+                        auto *roiButton=window->findChild<QQuickItem *>("regionSelectRoi");QVERIFY(roiButton&&roiButton->isEnabled());
+                        QVERIFY(!roiButton->property("checkable").toBool());
+                        const auto originalParameters=perception.parameters();
+                        camera.resetPointCloudView();QTRY_VERIFY(!camera.pointCloudPreviewBusy());
+                        QSignalSpy selections(&camera,&CameraController::pointCloudRoiSelected);
+                        const auto buttonCenter=roiButton->mapToScene(QPointF(roiButton->width()/2,roiButton->height()/2)).toPoint();
+                        const auto begin=mouseArea->mapToScene(QPointF(mouseArea->width()*.05,mouseArea->height()*.08)).toPoint();
+                        const auto end=mouseArea->mapToScene(QPointF(mouseArea->width()*.95,mouseArea->height()*.92)).toPoint();
+                        QVERIFY(QMetaObject::invokeMethod(roiButton,"clicked"));
+                        QVERIFY(regionPage->property("selectRoi").toBool());
+                        QCOMPARE(mouseArea->property("cursorShape").toInt(),int(Qt::CrossCursor));
+                        const auto yawBefore=camera.pointCloudPreviewStatistics()["yaw"];
+                        QTest::mousePress(window,Qt::LeftButton,Qt::NoModifier,begin);
+                        for(int move=1;move<=4;++move)QTest::mouseMove(window,begin+(end-begin)*move/4,15);
+                        QTest::mouseRelease(window,Qt::LeftButton,Qt::NoModifier,end);
+                        QVERIFY(!regionPage->property("selectRoi").toBool());
+                        QCOMPARE(mouseArea->property("cursorShape").toInt(),int(Qt::OpenHandCursor));
+                        QTRY_COMPARE(selections.count(),1);QTRY_VERIFY(!camera.pointCloudPreviewBusy());
+                        QCOMPARE(camera.pointCloudPreviewStatistics()["yaw"],yawBefore);
+                        QCOMPARE(camera.pointCloudSnapshot().get(),raw.get());
+                        const auto roiParameters=perception.parameters();
+                        // 紧接下一次左/中键拖动均恢复旋转，不提交第二份 ROI。
+                        const auto rotateStart=mouseArea->mapToScene(QPointF(mouseArea->width()*.4,mouseArea->height()*.5)).toPoint();
+                        for(auto button:{Qt::LeftButton,Qt::MiddleButton}){
+                            const auto yaw=camera.pointCloudPreviewStatistics()["yaw"].toDouble();
+                            QTest::mousePress(window,button,Qt::NoModifier,rotateStart);
+                            for(int move=1;move<=4;++move)QTest::mouseMove(window,rotateStart+QPoint(move*10,-move*5),15);
+                            QTest::mouseRelease(window,button,Qt::NoModifier,rotateStart+QPoint(40,-20));
+                            QTRY_VERIFY(!camera.pointCloudPreviewBusy());
+                            QVERIFY(camera.pointCloudPreviewStatistics()["yaw"].toDouble()!=yaw);
+                            QCOMPARE(selections.count(),1);QCOMPARE(perception.parameters(),roiParameters);
+                        }
+                        // 普通单击或小框消耗本次模式，不产生 ROI；离开页面也撤销已开启模式。
+                        QVERIFY(QMetaObject::invokeMethod(roiButton,"clicked"));
+                        QVERIFY(regionPage->property("selectRoi").toBool());
+                        QTest::mouseClick(window,Qt::LeftButton,Qt::NoModifier,rotateStart);
+                        QVERIFY(!regionPage->property("selectRoi").toBool());QCOMPARE(selections.count(),1);
+                        QVERIFY(QMetaObject::invokeMethod(roiButton,"clicked"));
+                        QTest::mousePress(window,Qt::LeftButton,Qt::NoModifier,rotateStart);
+                        QTest::mouseMove(window,rotateStart+QPoint(2,2),15);
+                        QTest::mouseRelease(window,Qt::LeftButton,Qt::NoModifier,rotateStart+QPoint(2,2));
+                        QVERIFY(!regionPage->property("selectRoi").toBool());QCOMPARE(selections.count(),1);
+                        QVERIFY(QMetaObject::invokeMethod(roiButton,"clicked"));
+                        QTest::mousePress(window,Qt::LeftButton,Qt::NoModifier,rotateStart);
+                        QTest::mouseMove(window,rotateStart+QPoint(30,20),15);
+                        mouseArea->ungrabMouse();
+                        QTRY_VERIFY(!regionPage->property("selectRoi").toBool());
+                        QTest::mouseRelease(window,Qt::LeftButton,Qt::NoModifier,rotateStart+QPoint(30,20));
+                        QCOMPARE(selections.count(),1);
+                        // 空区域请求虽然在后台失败，释放时也已恢复拖动模式。
+                        QSignalSpy selectionErrors(&camera,&CameraController::cameraError);
+                        QVERIFY(QMetaObject::invokeMethod(roiButton,"clicked"));
+                        const auto emptyBegin=mouseArea->mapToScene(QPointF(mouseArea->width()*.01,mouseArea->height()*.02)).toPoint();
+                        const auto emptyEnd=mouseArea->mapToScene(QPointF(mouseArea->width()*.12,mouseArea->height()*.2)).toPoint();
+                        QTest::mousePress(window,Qt::LeftButton,Qt::NoModifier,emptyBegin);
+                        QTest::mouseMove(window,emptyEnd,15);
+                        QTest::mouseRelease(window,Qt::LeftButton,Qt::NoModifier,emptyEnd);
+                        QVERIFY(!regionPage->property("selectRoi").toBool());
+                        QTRY_COMPARE(selectionErrors.count(),1);
+                        QCOMPARE(selectionErrors.first().at(0).toString(),QString("ROI_EMPTY"));
+                        QCOMPARE(selections.count(),1);
+                        QVERIFY(QMetaObject::invokeMethod(roiButton,"clicked"));
+                        QVERIFY(regionPage->property("selectRoi").toBool());
+                        perception.startStage(0,false);
+                        QTRY_VERIFY(!regionPage->property("selectRoi").toBool());QTRY_VERIFY(!perception.busy());
+                        QVERIFY(QMetaObject::invokeMethod(roiButton,"clicked"));
+                        QVERIFY(regionPage->property("selectRoi").toBool());
+                        nav->setProperty("currentIndex",2);QTest::qWait(20);
+                        QVERIFY(!regionPage->property("selectRoi").toBool());
+                        nav->setProperty("currentIndex",3);QTest::qWait(20);
+                        // 恢复原参数和流程结果，后续三档布局/图片检查继续使用同一份输入。
+                        QVERIFY(perception.setParameters(originalParameters));
+                        camera.resetPointCloudView();perception.startStage(0,true);
+                        QTRY_VERIFY(!perception.busy());QVERIFY(perception.canConfirmPlanning());
+                        QTRY_VERIFY(!camera.pointCloudPreviewBusy());
+                        // P1.1 工具状态：浏览/ROI/矩形选面/手动线互斥，矩形释放回浏览，线编辑持续到取消。
+                        regionPage->setProperty("rightTab",3);QTest::qWait(40);
+                        auto *tools=window->findChild<QQuickItem *>("regionSelectionTools");QVERIFY(tools&&tools->isVisible());
+                        for(const auto &name:{"regionToolBrowse","regionSelectRoi","regionToolFaceRect","regionToolLine"}){
+                            auto *button=tools->findChild<QQuickItem *>(name);QVERIFY2(button,name);
+                            QVERIFY(button->isVisible());
+                            const auto pos=button->mapToItem(tools,QPointF());
+                            QVERIFY(pos.x()>=-1&&pos.y()>=-1);
+                            QVERIFY(pos.x()+button->width()<=tools->width()+1);
+                            QVERIFY(pos.y()+button->height()<=tools->height()+1);
+                        }
+                        auto *lineButton=tools->findChild<QQuickItem *>("regionToolLine");QVERIFY(lineButton&&lineButton->isEnabled());
+                        auto *lineFinish=tools->findChild<QQuickItem *>("regionLineFinish");
+                        auto *toolCancel=tools->findChild<QQuickItem *>("regionToolCancel");
+                        QVERIFY(QMetaObject::invokeMethod(lineButton,"clicked"));
+                        QCOMPARE(planning.selectionTool(),QString("line"));
+                        QCOMPARE(mouseArea->property("cursorShape").toInt(),int(Qt::CrossCursor));
+                        QVERIFY(lineFinish&&!lineFinish->isEnabled()); // 少于两个点不能完成。
+                        auto *lineEditor=window->findChild<QQuickItem *>("regionLineEditor");QVERIFY(lineEditor&&lineEditor->isVisible());
+                        auto *lineInsert=lineEditor->findChild<QQuickItem *>("regionLineInsert");QVERIFY(lineInsert&&!lineInsert->isEnabled());
+                        auto *lineReverse=lineEditor->findChild<QQuickItem *>("regionLineReverse");QVERIFY(lineReverse&&!lineReverse->isEnabled());
+                        QVERIFY(QMetaObject::invokeMethod(toolCancel,"clicked"));
+                        QCOMPARE(planning.selectionTool(),QString("browse"));
+                        QTRY_VERIFY_WITH_TIMEOUT(!camera.pointCloudPreviewBusy(),10000);
+                        QTest::qWait(100);
+                        auto *faceButton=tools->findChild<QQuickItem *>("regionToolFaceRect");QVERIFY(faceButton&&faceButton->isEnabled());
+                        QVERIFY(QMetaObject::invokeMethod(faceButton,"clicked"));
+                        QCOMPARE(planning.selectionTool(),QString("faceRect"));
+                        const auto faceBegin=mouseArea->mapToScene(QPointF(mouseArea->width()*.35,mouseArea->height()*.35)).toPoint();
+                        const auto faceEnd=mouseArea->mapToScene(QPointF(mouseArea->width()*.65,mouseArea->height()*.65)).toPoint();
+                        QTest::mousePress(window,Qt::LeftButton,Qt::NoModifier,faceBegin);
+                        for(int move=1;move<=4;++move)QTest::mouseMove(window,faceBegin+(faceEnd-faceBegin)*move/4,15);
+                        QTest::mouseRelease(window,Qt::LeftButton,Qt::NoModifier,faceEnd);
+                        QCOMPARE(planning.selectionTool(),QString("browse"));
+                        QTRY_VERIFY(planning.facePointCount()>0);
+                        QTRY_VERIFY(planning.faceComponentCount()>0);
+                        // 多边形：逐点累积、绘制叠加、闭合后异步分离；完成自动回浏览。
+                        auto *polygonButton=tools->findChild<QQuickItem *>("regionToolPolygon");QVERIFY(polygonButton&&polygonButton->isEnabled());
+                        QVERIFY(QMetaObject::invokeMethod(polygonButton,"clicked"));
+                        QCOMPARE(planning.selectionTool(),QString("facePolygon"));
+                        QCOMPARE(mouseArea->property("cursorShape").toInt(),int(Qt::CrossCursor));
+                        for(const auto &p:{QPointF(.35,.35),QPointF(.65,.35),QPointF(.5,.65)}){
+                            const auto pos=mouseArea->mapToScene(QPointF(mouseArea->width()*p.x(),mouseArea->height()*p.y())).toPoint();
+                            QTest::mouseClick(window,Qt::LeftButton,Qt::NoModifier,pos);
+                        }
+                        QCOMPARE(planning.polygonPointCount(),3);
+                        auto *polygonOverlay=window->findChild<QQuickItem *>("regionPolygonOverlay");QVERIFY(polygonOverlay&&polygonOverlay->isVisible());
+                        auto *polygonFinish=tools->findChild<QQuickItem *>("regionPolygonFinish");QVERIFY(polygonFinish&&polygonFinish->isEnabled());
+                        const int componentBefore=planning.faceComponentCount();
+                        QVERIFY(QMetaObject::invokeMethod(polygonFinish,"clicked"));
+                        QCOMPARE(planning.selectionTool(),QString("browse"));
+                        QTRY_VERIFY(planning.facePointCount()>0);
+                        QTRY_VERIFY(planning.faceComponentCount()>0);
+                        QVERIFY(planning.faceComponentCount()>=componentBefore || componentBefore==0);
+                        // 组合方式与种子入口：状态互斥，种子工具点击后等待结果或取消。
+                        auto *combineTools=window->findChild<QQuickItem *>("regionCombineTools");QVERIFY(combineTools&&combineTools->isVisible());
+                        auto *subtractButton=combineTools->findChild<QQuickItem *>("regionCombineSubtract");QVERIFY(subtractButton);
+                        auto *excludeButton=combineTools->findChild<QQuickItem *>("regionCombineExclude");QVERIFY(excludeButton);
+                        QVERIFY(QMetaObject::invokeMethod(subtractButton,"clicked"));
+                        QCOMPARE(planning.selectionCombineMode(),QString("subtract"));
+                        QVERIFY(QMetaObject::invokeMethod(excludeButton,"clicked"));
+                        QCOMPARE(planning.selectionCombineMode(),QString("exclude"));
+                        QVERIFY(planning.setSelectionCombineMode("replace"));
+                        auto *seedButton=tools->findChild<QQuickItem *>("regionToolSeed");QVERIFY(seedButton&&seedButton->isEnabled());
+                        QVERIFY(QMetaObject::invokeMethod(seedButton,"clicked"));
+                        QCOMPARE(planning.selectionTool(),QString("faceSeed"));
+                        QCOMPARE(mouseArea->property("cursorShape").toInt(),int(Qt::CrossCursor));
+                        planning.cancelSelectionTool();
+                        QCOMPARE(planning.selectionTool(),QString("browse"));
+                        // 目标页：选面草稿提交为对象，列表/复制/删除/撤销可用。
+                        QVERIFY(planning.beginSelectionTool("faceRect"));
+                        const auto targetBegin=mouseArea->mapToScene(QPointF(mouseArea->width()*.35,mouseArea->height()*.35)).toPoint();
+                        const auto targetEnd=mouseArea->mapToScene(QPointF(mouseArea->width()*.65,mouseArea->height()*.65)).toPoint();
+                        QTest::mousePress(window,Qt::LeftButton,Qt::NoModifier,targetBegin);
+                        for(int move=1;move<=4;++move)QTest::mouseMove(window,targetBegin+(targetEnd-targetBegin)*move/4,15);
+                        QTest::mouseRelease(window,Qt::LeftButton,Qt::NoModifier,targetEnd);
+                        QTRY_VERIFY(planning.faceComponentCount()>0);
+                        auto *targetTab=window->findChild<QQuickItem *>("regionTabTargets");QVERIFY(targetTab);
+                        QVERIFY(QMetaObject::invokeMethod(targetTab,"clicked"));
+                        QCOMPARE(regionPage->property("rightTab").toInt(),2);
+                        auto *targetPanel=window->findChild<QQuickItem *>("regionTargetPanel");QVERIFY(targetPanel&&targetPanel->isVisible());
+                        auto *commitFace=window->findChild<QQuickItem *>("regionCommitFace");QVERIFY(commitFace&&commitFace->isEnabled());
+                        QVERIFY(QMetaObject::invokeMethod(commitFace,"clicked"));
+                        QTRY_VERIFY(planning.targetCount()>0);
+                        auto *targetRepeater=window->findChild<QObject *>("regionTargetRepeater");
+                        QVERIFY(targetRepeater);
+                        QQuickItem *targetDelegate=nullptr;
+                        QTRY_VERIFY_WITH_TIMEOUT((QMetaObject::invokeMethod(targetRepeater,"itemAt",Qt::DirectConnection,
+                            Q_RETURN_ARG(QQuickItem*,targetDelegate),Q_ARG(int,0)), targetDelegate != nullptr), 5000);
+                        QQuickItem *targetRow=targetDelegate->findChild<QQuickItem *>("regionTargetRow0");
+                        QVERIFY(targetRow&&targetRow->isVisible());
+                        auto *targetName=window->findChild<QQuickItem *>("regionTargetName");QVERIFY(targetName);
+                        QCOMPARE(targetName->property("text").toString(),planning.selectedTarget().value("name").toString());
+                        const int beforeQmlDuplicate=planning.targetCount();
+                        auto *duplicateButton=window->findChild<QQuickItem *>("regionTargetDuplicate");QVERIFY(duplicateButton);
+                        QVERIFY(QMetaObject::invokeMethod(duplicateButton,"clicked"));
+                        QTRY_COMPARE_WITH_TIMEOUT(planning.targetCount(),beforeQmlDuplicate+1,5000);
+                        auto *undoButton=window->findChild<QQuickItem *>("regionTargetUndo");QVERIFY(undoButton&&undoButton->isEnabled());
+                        QVERIFY(QMetaObject::invokeMethod(undoButton,"clicked"));
+                        QTRY_COMPARE_WITH_TIMEOUT(planning.targetCount(),beforeQmlDuplicate,5000);
+                        auto *deleteButton=window->findChild<QQuickItem *>("regionTargetDelete");QVERIFY(deleteButton);
+                        QVERIFY(QMetaObject::invokeMethod(deleteButton,"clicked"));
+                        QTRY_COMPARE_WITH_TIMEOUT(planning.targetCount(),0,5000);
+                        auto *clearButton=window->findChild<QQuickItem *>("regionTargetClear");
+                        if(clearButton&&clearButton->isEnabled())
+                            QVERIFY(QMetaObject::invokeMethod(clearButton,"clicked"));
+                        QCOMPARE(planning.targetCount(),0);
+                    }
+                    // 注入只返回二维图片的模拟相机，验证相机图片不会启用旋转。
+                    auto photoProbe = std::make_shared<CameraProbe>();
+                    photoProbe->image.width = photoProbe->image.height = 8;
+                    photoProbe->image.channels = 1; photoProbe->image.format = "mono8";
+                    photoProbe->image.data.assign(64, 128);
+                    CameraController photoCamera([photoProbe](const QString &vendor) {
+                        return std::unique_ptr<ICameraBackend>(new ProbeBackend(photoProbe, vendor));
+                    }, {"rvc"});
+                    photoCamera.connectCamera(); QTRY_VERIFY(photoCamera.isConnected());
+                    photoCamera.triggerCapture(); QTRY_VERIFY(!photoCamera.busy());
+                    QVERIFY(!photoCamera.isPointCloudView());
+                    const QString photoFrame = photoCamera.frameSource();
+                    QVERIFY(!photoFrame.isEmpty());
+                    ctx->setContextProperty("CameraController", &photoCamera);
+                    QTRY_VERIFY(!mouseArea->property("enabled").toBool());
+                    const QPoint photoStart = mouseArea->mapToScene(QPointF(mouseArea->width() * 0.5, mouseArea->height() * 0.5)).toPoint();
+                    QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, photoStart, 10);
+                    QTest::mouseMove(window, photoStart + QPoint(20, 0), 10);
+                    QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, photoStart + QPoint(20, 0), 10);
+                    QCOMPARE(photoCamera.frameSource(), photoFrame);
+                    QWheelEvent photoWheel(photoStart, window->mapToGlobal(photoStart), QPoint(0, 0), QPoint(0, 120),
+                                           Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+                    QGuiApplication::sendEvent(window, &photoWheel);
+                    QCOMPARE(photoCamera.frameSource(), photoFrame);
+                    QCOMPARE(photoCamera.pointCloudPreviewStatistics().value("zoom").toDouble(), 1.0);
+                    ctx->setContextProperty("CameraController", &camera);
+                    QTRY_VERIFY(mouseArea->property("enabled").toBool());
+                    auto *previewImage = window->findChild<QQuickItem *>(page == 2 ? "scanPointCloudPreview" : "regionCloudPreview");
+                    QVERIFY(previewImage);
+                    // 源 URL 与解码状态都恢复，才能检查或截图；旧二维图可能仍是 Ready。
+                    QTRY_COMPARE(previewImage->property("source").toUrl(), QUrl(camera.frameSource()));
+                    QTRY_COMPARE(previewImage->property("status").toInt(), 1); // QtQuick Image.Ready
+                    QTest::qWait(50);
+                }
+                if (page == 2 || page == 3) {
+                    // 区域页右栏分“概览/处理”两个标签，算子编辑位于“处理”标签内。
+                    QObject *regionPage = nullptr;
+                    if (page == 3) {
+                        regionPage = window->findChild<QObject *>("regionPlanningPage");
+                        QVERIFY(regionPage);
+                        regionPage->setProperty("rightTab", 1);
+                        QTest::qWait(100);
+                    }
+                    const QString name = page == 2 ? "scanProcessingPanel" : "regionProcessingPanel";
+                    auto *processing = window->findChild<QQuickItem *>(name);
+                    QVERIFY(processing && processing->isVisible());
+                    QVERIFY(processing->width() > 0 && processing->height() > 0);
+                    for (const QString &toggleName : {QString("pointCloudAutoToggle"), QString("pointCloudRegionToggle"), QString("pointCloudRoiToggle")}) {
+                        auto *toggle = processing->findChild<QQuickItem *>(toggleName);
+                        if (!toggle || !toggle->isVisible()) continue;
+                        auto *label = toggle->property("contentItem").value<QQuickItem *>();
+                        QVERIFY(label);
+                        QVERIFY2(!label->property("truncated").toBool(), qPrintable(toggleName));
+                    }
+                    const QPointF origin = processing->mapToScene(QPointF());
+                    QVERIFY(origin.x() >= 0);
+                    QVERIFY(origin.x() + processing->width() <= size.width() + 1);
+                    if (page == 2) QVERIFY(origin.y() + processing->height() <= alarmBar->mapToScene(QPointF()).y() + 1);
+                    for (auto *flow : processing->childItems()) {
+                        if (!flow->isVisible()) continue;
+                        QVERIFY(flow->width() <= processing->width() + 1);
+                        for (auto *control : flow->childItems()) {
+                            if (!control->isVisible() || control->width() <= 0 || control->height() <= 0) continue;
+                            QVERIFY(control->x() >= 0);
+                            QVERIFY(control->x() + control->width() <= processing->width() + 1);
+                        }
+                    }
+                }
+                if (page == 3) {
+                    auto *regionPage=window->findChild<QObject *>("regionPlanningPage");
+                    regionPage->setProperty("rightTab",0);
+                    auto *stageRepeater=window->findChild<QObject *>("regionStageRepeater");
+                    QVERIFY(stageRepeater);
+                    QCOMPARE(stageRepeater->property("count").toInt(),kInspectionStageCount);
+                    for(int index=0;index<kInspectionStageCount;++index){
+                        QQuickItem *stepItem=nullptr;
+                        QVERIFY(QMetaObject::invokeMethod(stageRepeater,"itemAt",Qt::DirectConnection,
+                            Q_RETURN_ARG(QQuickItem *,stepItem),Q_ARG(int,index)));
+                        QVERIFY(stepItem&&stepItem->isVisible());
+                        QCOMPARE(stepItem->objectName(),QString("regionStage%1").arg(index));
+                        auto *content=stepItem->property("contentItem").value<QQuickItem *>();QVERIFY(content);
+                        for(auto *label:content->childItems())QVERIFY(!label->property("truncated").toBool());
+                    }
+                    for(int stage=0;stage<kInspectionStageCount;++stage){
+                        regionPage->setProperty("selectedStage",stage);QTest::qWait(30);
+                        if(stage==0){
+                            auto *fields=window->findChild<QObject *>("regionStageParamRepeater");QVERIFY(fields);
+                            QQuickItem *voxelField=nullptr;
+                            QVERIFY(QMetaObject::invokeMethod(fields,"itemAt",Qt::DirectConnection,
+                                Q_RETURN_ARG(QQuickItem *,voxelField),Q_ARG(int,1)));
+                            QVERIFY(voxelField);
+                            auto *input=voxelField->findChild<QQuickItem *>("inspectionField_voxelMm");QVERIFY(input);
+                            auto *scroll=window->findChild<QQuickItem *>("regionParameterScroll");QVERIFY(scroll);
+                            const auto fieldTop=input->mapToScene(QPointF()),scrollTop=scroll->mapToScene(QPointF());
+                            QVERIFY(fieldTop.y()>=scrollTop.y()-1);
+                            QVERIFY(fieldTop.y()+input->height()<=scrollTop.y()+scroll->height()+1);
+                        }
+                        auto *button=window->findChild<QQuickItem *>("regionStartStage");
+                        auto *quality=window->findChild<QQuickItem *>("regionQualityCard");
+                        auto *confirm=window->findChild<QQuickItem *>("regionConfirmPlanning");
+                        QVERIFY(button&&quality&&confirm);
+                        for(auto *item:{button,quality,confirm}){
+                            const auto origin=item->mapToScene(QPointF());
+                            QVERIFY(origin.x()>=0&&origin.y()>=0);
+                            QVERIFY(origin.x()+item->width()<=size.width()+1);
+                            QVERIFY(origin.y()+item->height()<=alarmBar->mapToScene(QPointF()).y()+1);
+                        }
+                    }
+                    regionPage->setProperty("parametersOpen",false);QTest::qWait(30);
+                    QVERIFY(!window->findChild<QQuickItem *>("regionParameterCard")->isVisible());
+                    regionPage->setProperty("parametersOpen",true);regionPage->setProperty("selectedStage",0);
+                    regionPage->setProperty("rightTab",1);QTest::qWait(30);
+                }
+                if (page == 3 && !shots.isEmpty()) {
+                    // 额外保存“处理”标签，便于核对算子编辑布局。
+                    QVERIFY(window->screen()->grabWindow(window->winId()).save(shots + QString("/%1-page3-pipeline.png").arg(size.width())));
+                    auto *regionPage = window->findChild<QObject *>("regionPlanningPage");
+                    regionPage->setProperty("rightTab", 0);
+                    QTest::qWait(100);
                 }
                 if (!shots.isEmpty()) {
                     QVERIFY(window->screen()->grabWindow(window->winId()).save(shots + QString("/%1-page%2.png").arg(size.width()).arg(page)));

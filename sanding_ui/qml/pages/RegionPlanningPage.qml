@@ -4,62 +4,558 @@ import QtQuick.Layouts 1.15
 import "../components"
 
 Item {
+    id: page
+    objectName: "regionPlanningPage"
+    property int selectedStage: 0
+    property int rightTab: 3
+    property bool parametersOpen: true
+    property string previewMode: "processed"
+    property bool showRoi: false
+    property bool showNormals: false
+    property bool showCandidate: false
+    property bool showMissing: false
+    property int normalStride: 32
+    readonly property bool selectRoi: PlanningController.selectionTool === "roi"
+    readonly property bool faceRectTool: PlanningController.selectionTool === "faceRect"
+    readonly property bool polygonTool: PlanningController.selectionTool === "facePolygon"
+    readonly property bool seedTool: PlanningController.selectionTool === "faceSeed"
+    readonly property bool lineTool: PlanningController.selectionTool === "line"
+    readonly property bool browseTool: PlanningController.selectionTool === "browse"
+    property string selectionErrorText: ""
+    property string lineEditAction: "append"
+    property int lineEditIndex: -1
+    readonly property bool roiSelectionAvailable: PerceptionController.inputAvailable
+        && CameraController.pointCloudView && !PerceptionController.busy && !CameraController.busy
+    onRoiSelectionAvailableChanged: { if (!roiSelectionAvailable && selectRoi) PlanningController.cancelSelectionTool() }
+    onVisibleChanged: { if (!visible && !browseTool) PlanningController.cancelSelectionTool(); if (!visible) selectionErrorText = "" }
+    function imagePoint(mx, my) {
+        var iw = cloudPreview.paintedWidth, ih = cloudPreview.paintedHeight
+        if (iw <= 0 || ih <= 0) return null
+        var ox = (cloudPreview.width - iw) / 2, oy = (cloudPreview.height - ih) / 2
+        var u = (mx - ox) / iw, v = (my - oy) / ih
+        if (u < 0 || u > 1 || v < 0 || v > 1) return null
+        return {u: u, v: v}
+    }
+    property var report: PerceptionController.qualityReport
+    property var settings: PerceptionController.inspectionParameters
+    component ActionButton: TechButton {
+        padding: 0
+        implicitHeight: Theme.heightControl * UiMetrics.uiScale
+    }
+    function updatePreview() { PerceptionController.showInspectionPreview(previewMode, showRoi, showNormals, showCandidate, showMissing, normalStride) }
+    function stageText(state) {
+        var names = {PENDING:"待检查", RUNNING:"运行中", SUCCESS:"已完成", PASSED:"已通过", FAILED:"失败", STALE:"待更新", CANCELLING:"取消中", CANCELLED:"已取消"}
+        return names[state] || state
+    }
+    function fields() {
+        if(selectedStage===0) return [{key:"sourceFrame",label:"来源坐标系（标识）",stage:0},
+            {key:"voxelMm",label:"体素边长 · mm",pre:true}]
+        if(selectedStage===1) return [{key:"roiMinX",label:"X 下限 · mm",pre:true},{key:"roiMaxX",label:"X 上限 · mm",pre:true},
+            {key:"roiMinY",label:"Y 下限 · mm",pre:true},{key:"roiMaxY",label:"Y 上限 · mm",pre:true},
+            {key:"roiMinZ",label:"Z 下限 · mm",pre:true},{key:"roiMaxZ",label:"Z 上限 · mm",pre:true}]
+        if(selectedStage===2) return [{key:"statisticalK",label:"统计邻域点数",stage:2},
+            {key:"stddevMultiplier",label:"标准差倍数",stage:2},{key:"radiusMm",label:"半径去噪邻域 · mm",pre:true},{key:"minNeighbors",label:"半径内最少邻点",pre:true}]
+        if(selectedStage===3) return [{key:"poseX",label:"X · mm",stage:3},{key:"poseY",label:"Y · mm",stage:3},{key:"poseZ",label:"Z · mm",stage:3},
+            {key:"poseA",label:"A 绕 Z · °",stage:3},{key:"poseB",label:"B 绕 Y · °",stage:3},{key:"poseC",label:"C 绕 X · °",stage:3}]
+        if(selectedStage===4) return [{key:"normalRadiusMm",label:"法向邻域半径 · mm",stage:4},{key:"normalK",label:"最多邻点数",stage:4}]
+        return [{key:"ruleId",label:"当前规则版本",stage:5},{key:"referenceMinX",label:"参考 X 下限 · mm",stage:5},{key:"referenceMaxX",label:"参考 X 上限 · mm",stage:5},
+            {key:"referenceMinY",label:"参考 Y 下限 · mm",stage:5},{key:"referenceMaxY",label:"参考 Y 上限 · mm",stage:5},{key:"referenceZ",label:"参考平面 Z · mm",stage:5},
+            {key:"referenceCellMm",label:"面积网格边长上限 · mm",stage:5},{key:"toleranceMm",label:"平面观测容差 · mm",stage:5},
+            {key:"minCoverage",label:"最小覆盖率 · 0–1",stage:5},{key:"minNormalRatio",label:"最小有效法向比例 · 0–1",stage:5},{key:"maxResidualMm",label:"最大平面 RMS · mm",stage:5}]
+    }
+    Connections {
+        target: PerceptionController
+        function onInspectionChanged() { if(!PerceptionController.busy) page.updatePreview() }
+        function onInputChanged() { if(!page.browseTool) PlanningController.cancelSelectionTool() }
+    }
+    Connections {
+        target: PlanningController
+        function onSelectionChanged() { page.selectionErrorText = "" }
+        function onSelectionError(code, message) { page.selectionErrorText = message }
+    }
+    FilePickerDialog { id: inputDialog; dialogTitle: "导入点云（先选择源单位）"; nameFilters: ["*.ply", "*.pcd"]; onFileAccepted: CameraController.loadPointCloud(fileUrl) }
+    FilePickerDialog { id: outputDialog; dialogTitle: "导出处理结果（source 坐标，mm）"; nameFilters: ["*.ply", "*.pcd"]; selectExisting: false; onFileAccepted: PerceptionController.saveProcessedPointCloud(fileUrl) }
+
     ColumnLayout {
         anchors.fill: parent
-        spacing: 12 * UiMetrics.uiScale
-
-        PageHeader { title: "区域规划"; subtitle: "REGION PLANNING" }
-
-        TechCard {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            Layout.preferredHeight: 200 * UiMetrics.uiScale
-            cardColorTop: Theme.bgCardTop
-            cardColorBottom: Theme.bgCardBottom
-
-            Text {
-                anchors.centerIn: parent
-                text: "点云/曲面/区域选择显示"
-                color: Theme.textDisabled
-                font.pixelSize: ((Theme.fontSizeNormal) * UiMetrics.uiScale)
-            }
-        }
-
-        Flow {
-            Layout.fillWidth: true
-            spacing: 8 * UiMetrics.uiScale
-            MetricCard { label: "区域面积"; value: "—"; unit: "m²" }
-            MetricCard { label: "轨迹长度"; value: PlanningController.pathLengthM.toFixed(1); unit: "m" }
-            MetricCard { label: "预计时间"; value: PlanningController.estimatedTimeSec.toFixed(0); unit: "s" }
-        }
-
+        spacing: Theme.space8 * UiMetrics.uiScale
+        PageHeader { title: "区域规划 · 点云处理"; subtitle: "POINT CLOUD PROCESSING" }
         RowLayout {
-            spacing: 8 * UiMetrics.uiScale
-            ParameterInput { paramLabel: "路径类型"; paramValue: "平行栅格"; paramUnit: "" }
-            ParameterInput { paramLabel: "磨头直径"; paramValue: "80"; paramUnit: "mm" }
-            ParameterInput { paramLabel: "重叠率"; paramValue: "35"; paramUnit: "%" }
+            Layout.fillWidth: true
+            spacing: Theme.space8 * UiMetrics.uiScale
+            Text { Layout.fillWidth: true; text: (PerceptionController.inputSource === "offline" ? "离线点云  " : PerceptionController.inputSource === "online" ? "在线相机  " : "尚无点云  ") + CameraController.lastCaptureTime; elide: Text.ElideMiddle; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale }
+            ActionButton { objectName: "regionSourceUnit"; text: "源单位 " + CameraController.offlineUnit; implicitWidth: 104 * UiMetrics.uiScale; enabled: !CameraController.busy; onClicked: CameraController.offlineUnit = CameraController.offlineUnit === "mm" ? "m" : "mm"; ToolTip.visible: hovered; ToolTip.text: "仅用于下一次导入，切换后需重新导入并确认来源" }
+            ActionButton { objectName: "regionLoadCloud"; text: "导入"; enabled: !CameraController.busy && !PerceptionController.busy; onClicked: inputDialog.open() }
+            ActionButton { text: "导出"; enabled: PerceptionController.workpieceLocated && !PerceptionController.exportBusy; onClicked: outputDialog.open() }
+            ActionButton { text: page.parametersOpen ? "收起参数" : "展开参数"; onClicked: page.parametersOpen = !page.parametersOpen }
         }
 
         Flow {
+            objectName: "regionStageBar"
             Layout.fillWidth: true
-            spacing: 8 * UiMetrics.uiScale
-            TechButton {
-                text: "确认区域"
-                enabled: WorkflowController.currentStep === 2 && !WorkflowController.busy
-                onClicked: WorkflowController.confirmRegion()
+            spacing: Theme.space4 * UiMetrics.uiScale
+            Repeater {
+                objectName: "regionStageRepeater"
+                model: PerceptionController.stages
+                ActionButton {
+                    objectName: "regionStage" + index
+                    implicitWidth: 112 * UiMetrics.uiScale
+                    text: modelData.label
+                    contentItem: Column {
+                        Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; text: (index+1)+" "+modelData.label; color: page.selectedStage===index ? Theme.primaryCyan : Theme.textPrimary; font.pixelSize: Theme.fontSizeNormal * UiMetrics.uiScale; elide: Text.ElideRight }
+                        Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; text: modelData.state==="PENDING" && index<5 ? "待处理 / 待检查" : page.stageText(modelData.state); color: modelData.state==="FAILED" ? Theme.statusWarning : Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale }
+                    }
+                    ToolTip.visible: hovered
+                    ToolTip.text: modelData.label+" · "+page.stageText(modelData.state)+" · "+modelData.points+" 点 · "+Number(modelData.elapsedMs).toFixed(1)+" ms"
+                    implicitHeight: 48 * UiMetrics.uiScale
+                    primary: page.selectedStage === index
+                    onClicked: { page.selectedStage = index; page.rightTab = 0; page.parametersOpen = true }
+                }
             }
-            TechButton {
-                text: "生成轨迹"
-                Layout.preferredHeight: Theme.heightControlPrimary * UiMetrics.uiScale
-                enabled: WorkflowController.currentStep === 3 && !WorkflowController.busy
-                onClicked: WorkflowController.generateTrajectory()
+        }
+        RowLayout {
+            Layout.fillWidth: true; Layout.fillHeight: true
+            spacing: Theme.space12 * UiMetrics.uiScale
+            TechCard {
+                Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumWidth: 0
+                                Item {
+                    id: previewHost
+                    anchors.fill: parent
+                    anchors.margins: Theme.space8 * UiMetrics.uiScale
+
+                    Rectangle {
+                        id: previewSquare
+                        width: Math.min(previewHost.width, previewHost.height)
+                        height: width
+                        anchors.centerIn: parent
+                        color: Theme.bgCanvas; clip: true
+                        onWidthChanged: CameraController.setPointCloudViewport(width,height)
+                        onHeightChanged: CameraController.setPointCloudViewport(width,height)
+                        Image { id: cloudPreview; objectName: "regionCloudPreview"; anchors.fill: parent; source: CameraController.pointCloudView ? CameraController.frameSource : ""; fillMode: Image.PreserveAspectFit; asynchronous: true; cache: false }
+                        Canvas {
+                            id: polygonCanvas
+                            objectName: "regionPolygonOverlay"
+                            anchors.fill: parent
+                            visible: page.polygonTool && PlanningController.polygonPointCount > 0
+                            onWidthChanged: requestPaint()
+                            onHeightChanged: requestPaint()
+                            onPaint: {
+                                var ctx = getContext("2d")
+                                ctx.clearRect(0, 0, width, height)
+                                var iw = cloudPreview.paintedWidth, ih = cloudPreview.paintedHeight
+                                if (iw <= 0 || ih <= 0) return
+                                var ox = (cloudPreview.width - iw) / 2, oy = (cloudPreview.height - ih) / 2
+                                var pts = PlanningController.polygonPoints
+                                if (pts.length < 1) return
+                                ctx.strokeStyle = Theme.primaryCyan
+                                ctx.fillStyle = Theme.primaryCyan
+                                ctx.lineWidth = 2
+                                ctx.beginPath()
+                                for (var i = 0; i < pts.length; ++i) {
+                                    var x = ox + pts[i][0] * iw, y = oy + pts[i][1] * ih
+                                    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y)
+                                }
+                                if (pts.length >= 3) ctx.closePath()
+                                ctx.stroke()
+                                for (var j = 0; j < pts.length; ++j)
+                                    ctx.fillRect(ox + pts[j][0] * iw - 3, oy + pts[j][1] * ih - 3, 6, 6)
+                            }
+                            Connections {
+                                target: PlanningController
+                                function onSelectionChanged() { polygonCanvas.requestPaint() }
+                            }
+                            Connections {
+                                target: CameraController
+                                function onFrameSourceChanged() { polygonCanvas.requestPaint() }
+                            }
+                        }
+                        MouseArea {
+                            objectName: "regionPointCloudMouseArea"
+                            anchors.fill: cloudPreview; enabled: CameraController.pointCloudView
+                            acceptedButtons: Qt.LeftButton | Qt.MiddleButton; preventStealing: true
+                            cursorShape: (page.selectRoi || page.faceRectTool || page.polygonTool || page.seedTool || page.lineTool) ? Qt.CrossCursor : pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                            property real previousX: 0; property real previousY: 0
+                            property real selectionX: 0; property real selectionY: 0
+                            onPressed: {
+                                previousX=mouse.x; previousY=mouse.y; selectionX=mouse.x; selectionY=mouse.y
+                                if(page.browseTool) CameraController.beginPointCloudInteraction()
+                            }
+                            onReleased: {
+                                var mode = PlanningController.selectionTool
+                                var moved = Math.abs(mouse.x-selectionX)>4 || Math.abs(mouse.y-selectionY)>4
+                                CameraController.endPointCloudInteraction()
+                                if(mode === "roi") {
+                                    if(moved) CameraController.selectPointCloudRoi(selectionX/width,selectionY/height,mouse.x/width,mouse.y/height)
+                                    PlanningController.cancelSelectionTool()
+                                } else if(mode === "faceRect") {
+                                    var a = page.imagePoint(selectionX, selectionY)
+                                    var b = page.imagePoint(mouse.x, mouse.y)
+                                    if(moved && a && b) {
+                                        if(!PlanningController.submitRectangleSelection(a.u,a.v,b.u,b.v,CameraController.pointCloudFrameId))
+                                            page.selectionErrorText = "矩形选面请求被拒绝，请等待预览完成或缩小范围"
+                                    } else {
+                                        page.selectionErrorText = moved ? "框选超出图像内容区" : "矩形范围过小，请拖出更大的选区"
+                                    }
+                                    if(PlanningController.selectionTool === "faceRect") PlanningController.cancelSelectionTool()
+                                } else if(mode === "facePolygon") {
+                                    if(moved) return
+                                    var v = page.imagePoint(mouse.x, mouse.y)
+                                    if(v) PlanningController.addPolygonPoint(v.u, v.v)
+                                    else page.selectionErrorText = "顶点位于图像留白内，请选择可见点云表面"
+                                } else if(mode === "faceSeed") {
+                                    if(moved) return
+                                    var s = page.imagePoint(mouse.x, mouse.y)
+                                    if(s) PlanningController.expandFromSeed(s.u, s.v, CameraController.pointCloudFrameId)
+                                    else page.selectionErrorText = "点击位置在图像留白内，请选择可见点云表面"
+                                } else if(mode === "line") {
+                                    if(moved) return
+                                    var p = page.imagePoint(mouse.x, mouse.y)
+                                    if(p) {
+                                        if(page.lineEditAction === "insert" && page.lineEditIndex >= 0)
+                                            PlanningController.insertLinePoint(page.lineEditIndex, p.u, p.v, CameraController.pointCloudFrameId)
+                                        else if(page.lineEditAction === "move" && page.lineEditIndex >= 0)
+                                            PlanningController.moveLinePoint(page.lineEditIndex, p.u, p.v, CameraController.pointCloudFrameId)
+                                        else
+                                            PlanningController.addLinePoint(p.u, p.v, CameraController.pointCloudFrameId)
+                                        page.lineEditAction = "append"
+                                    } else page.selectionErrorText = "点击位置在图像留白内，请选择可见点云表面"
+                                }
+                            }
+                            onCanceled: {
+                                if(!page.browseTool) PlanningController.cancelSelectionTool()
+                                CameraController.endPointCloudInteraction()
+                            }
+                            onPositionChanged: {
+                                if(!pressed) return
+                                if(!page.browseTool) { previousX=mouse.x; previousY=mouse.y; return }
+                                if(mouse.modifiers & Qt.ShiftModifier) CameraController.panPointCloud((mouse.x-previousX)/width,(mouse.y-previousY)/height)
+                                else CameraController.rotatePointCloud((mouse.x-previousX)*0.35,(mouse.y-previousY)*0.35)
+                                previousX=mouse.x; previousY=mouse.y
+                            }
+                            Rectangle {
+                                visible: (page.selectRoi || page.faceRectTool) && parent.pressed
+                                x: Math.min(parent.selectionX,parent.previousX); y: Math.min(parent.selectionY,parent.previousY)
+                                width: Math.abs(parent.previousX-parent.selectionX); height: Math.abs(parent.previousY-parent.selectionY)
+                                color: Theme.primaryCyanSoft; border.color: Theme.primaryCyan
+                            }
+                            onDoubleClicked: {
+                                if(page.browseTool) CameraController.resetPointCloudView()
+                                else if(page.polygonTool) PlanningController.finishPolygonSelection(CameraController.pointCloudFrameId)
+                            }
+                            onWheel: { CameraController.zoomPointCloud(wheel.angleDelta.y); wheel.accepted=true }
+                        }
+                        Text { anchors.centerIn: parent; width: parent.width - Theme.space32 * UiMetrics.uiScale; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap; visible: !PerceptionController.inputAvailable; text: "导入 PLY / PCD，或在工件扫描页采集点云\n确认源单位与坐标后开始处理"; color: Theme.textDisabled; font.pixelSize: Theme.fontSizeNormal * UiMetrics.uiScale }
+                        Text { anchors.left: parent.left; anchors.top: parent.top; anchors.margins: Theme.space8 * UiMetrics.uiScale; text: "坐标 " + page.report.frameId + " · mm（源 " + CameraController.pointCloudUnit + "）· R" + page.report.revision + "\n预览采样 " + CameraController.pointCloudPreviewStatistics.renderedPoints + " 点"; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale }
+                        Text { anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.margins: Theme.space8 * UiMetrics.uiScale; text: page.lineTool ? "点击可见前表面添加控制点 · 完成或取消" : page.seedTool ? "点击可见表面种子点 · 自动有界扩展" : page.polygonTool ? "依次点击顶点 · 闭合或取消 · 至少三个顶点" : page.faceRectTool ? "拖动框选可见前表面 · 松开返回浏览" : page.selectRoi ? "拖动框选一次 · 松开恢复浏览" : "拖动旋转 · Shift 拖动平移 · 滚轮缩放"; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale }
+                    }
+                }
             }
-            TechButton {
-                text: "进入仿真"
-                enabled: WorkflowController.currentStep >= 4
-                onClicked: WorkflowController.openStep(4)
-                Layout.preferredHeight: Theme.heightControlPrimary * UiMetrics.uiScale
+            TechCard {
+                objectName: "regionParameterCard"
+                visible: page.parametersOpen
+                Layout.preferredWidth: Math.min(320 * UiMetrics.uiScale, page.width * 0.38)
+                Layout.minimumWidth: 248 * UiMetrics.uiScale
+                Layout.fillHeight: true
+                clip: true
+                ColumnLayout {
+                    anchors.fill: parent; anchors.margins: Theme.space12 * UiMetrics.uiScale
+                    spacing: Theme.space8 * UiMetrics.uiScale
+
+
+                                        RowLayout {
+                        Layout.fillWidth: true; spacing: Theme.space4 * UiMetrics.uiScale
+                        ActionButton { objectName: "regionTabOverview"; Layout.fillWidth: true; implicitWidth: 0; text: "步骤"; primary: page.rightTab===0; onClicked: page.rightTab=0 }
+                        ActionButton { objectName: "regionTabPipeline"; Layout.fillWidth: true; implicitWidth: 0; text: "算子"; primary: page.rightTab===1; onClicked: page.rightTab=1 }
+                        ActionButton { objectName: "regionTabTools"; Layout.fillWidth: true; implicitWidth: 0; text: "操作"; primary: page.rightTab===3; onClicked: page.rightTab=3 }
+                        ActionButton { objectName: "regionTabTargets"; Layout.fillWidth: true; implicitWidth: 0; text: "目标"; primary: page.rightTab===2; onClicked: page.rightTab=2 }
+                    }
+                    ScrollView {
+                        id: regionToolsScroll
+                        objectName: "regionToolsScroll"
+                        visible: page.rightTab === 3
+                        Layout.fillWidth: true; Layout.fillHeight: true; clip: true
+                        contentWidth: availableWidth
+                        ColumnLayout {
+                            width: regionToolsScroll.availableWidth
+                            spacing: Theme.space4 * UiMetrics.uiScale
+ColumnLayout {
+                        objectName: "regionControls"
+                        Layout.fillWidth: true
+                        spacing: Theme.space4 * UiMetrics.uiScale
+
+                    Flow {
+                        objectName: "regionSelectionTools"
+                        Layout.fillWidth: true
+                        spacing: Theme.space4 * UiMetrics.uiScale
+                        ActionButton { objectName: "regionToolBrowse"; text: "浏览"; primary: page.browseTool; implicitWidth: 64 * UiMetrics.uiScale; onClicked: PlanningController.cancelSelectionTool() }
+                        ActionButton { objectName: "regionSelectRoi"; text: "框选 ROI"; primary: page.selectRoi; implicitWidth: 96 * UiMetrics.uiScale; checkable: false; enabled: page.roiSelectionAvailable; onClicked: page.selectRoi ? PlanningController.cancelSelectionTool() : PlanningController.beginSelectionTool("roi") }
+                        ActionButton { objectName: "regionToolFaceRect"; text: "矩形选面"; primary: page.faceRectTool; implicitWidth: 92 * UiMetrics.uiScale; enabled: PlanningController.faceSelectionAvailable; onClicked: page.faceRectTool ? PlanningController.cancelSelectionTool() : PlanningController.beginSelectionTool("faceRect") }
+                        ActionButton { objectName: "regionToolPolygon"; text: "多边形选面"; primary: page.polygonTool; implicitWidth: 104 * UiMetrics.uiScale; enabled: PlanningController.faceSelectionAvailable; onClicked: page.polygonTool ? PlanningController.cancelSelectionTool() : PlanningController.beginSelectionTool("facePolygon") }
+                        ActionButton { objectName: "regionToolSeed"; text: "种子选面"; primary: page.seedTool; implicitWidth: 92 * UiMetrics.uiScale; enabled: PlanningController.faceSelectionAvailable; onClicked: page.seedTool ? PlanningController.cancelSelectionTool() : PlanningController.beginSelectionTool("faceSeed") }
+                        ActionButton { objectName: "regionToolLine"; text: "手动选线"; primary: page.lineTool; implicitWidth: 92 * UiMetrics.uiScale; enabled: PlanningController.lineSelectionAvailable; onClicked: page.lineTool ? PlanningController.cancelSelectionTool() : PlanningController.beginSelectionTool("line") }
+                        ActionButton { objectName: "regionPolygonFinish"; text: "闭合"; visible: page.polygonTool; implicitWidth: 64 * UiMetrics.uiScale; enabled: PlanningController.polygonPointCount >= 3; onClicked: PlanningController.finishPolygonSelection(CameraController.pointCloudFrameId) }
+                        ActionButton { objectName: "regionPolygonUndo"; text: "撤销"; visible: page.polygonTool; implicitWidth: 64 * UiMetrics.uiScale; enabled: PlanningController.polygonPointCount > 0; onClicked: PlanningController.undoLastPolygonPoint() }
+                        ActionButton { objectName: "regionLineFinish"; text: page.lineFitBusy ? "校验中" : "完成"; visible: page.lineTool; implicitWidth: 64 * UiMetrics.uiScale; enabled: PlanningController.selectionPointCount >= 2 && !PlanningController.lineFitBusy; onClicked: PlanningController.finishSelectionTool() }
+                        ActionButton { objectName: "regionLineUndo"; text: "撤销"; visible: page.lineTool; implicitWidth: 64 * UiMetrics.uiScale; enabled: PlanningController.selectionPointCount > 0 && !PlanningController.lineFitBusy; onClicked: PlanningController.undoLastLinePoint() }
+                        ActionButton { objectName: "regionToolCancel"; text: "取消"; visible: !page.browseTool; implicitWidth: 64 * UiMetrics.uiScale; onClicked: PlanningController.cancelSelectionTool() }
+                    }
+                    Flow {
+                        objectName: "regionCombineTools"
+                        Layout.fillWidth: true
+                        spacing: Theme.space4 * UiMetrics.uiScale
+                        Text { text: "组合"; color: Theme.textLabel; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale; height: Theme.heightControl * UiMetrics.uiScale; verticalAlignment: Text.AlignVCenter }
+                        ActionButton { objectName: "regionCombineReplace"; text: "替换"; primary: PlanningController.selectionCombineMode === "replace"; implicitWidth: 64 * UiMetrics.uiScale; onClicked: PlanningController.setSelectionCombineMode("replace") }
+                        ActionButton { objectName: "regionCombineAdd"; text: "添加"; primary: PlanningController.selectionCombineMode === "add"; implicitWidth: 64 * UiMetrics.uiScale; onClicked: PlanningController.setSelectionCombineMode("add") }
+                        ActionButton { objectName: "regionCombineSubtract"; text: "减去"; primary: PlanningController.selectionCombineMode === "subtract"; implicitWidth: 64 * UiMetrics.uiScale; onClicked: PlanningController.setSelectionCombineMode("subtract") }
+                        ActionButton { objectName: "regionCombineExclude"; text: "禁磨区"; primary: PlanningController.selectionCombineMode === "exclude"; implicitWidth: 76 * UiMetrics.uiScale; onClicked: PlanningController.setSelectionCombineMode("exclude") }
+                        Text { visible: PlanningController.exclusionCount > 0; text: "已记录 " + PlanningController.exclusionCount + " 个禁磨区"; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale; height: Theme.heightControl * UiMetrics.uiScale; verticalAlignment: Text.AlignVCenter }
+                        ActionButton { visible: PlanningController.exclusionCount > 0; text: "清除"; implicitWidth: 64 * UiMetrics.uiScale; onClicked: PlanningController.clearExclusions() }
+                    }
+                    Text {
+                        objectName: "regionSelectionHint"
+                        Layout.fillWidth: true
+                        text: page.selectionErrorText !== "" ? page.selectionErrorText : PlanningController.selectionHint
+                        color: page.selectionErrorText !== "" ? Theme.statusWarning : Theme.textSecondary
+                        font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale
+                        elide: Text.ElideRight
+                        maximumLineCount: 2
+                    }
+                    ColumnLayout {
+                        objectName: "regionLineEditor"
+                        visible: page.lineTool
+                        Layout.fillWidth: true
+                        spacing: Theme.space4 * UiMetrics.uiScale
+                        Flow {
+                            Layout.fillWidth: true; spacing: Theme.space4 * UiMetrics.uiScale
+                            Repeater {
+                                model: PlanningController.linePoints
+                                ActionButton {
+                                    objectName: "regionLinePoint" + index
+                                    implicitWidth: 32 * UiMetrics.uiScale
+                                    text: String(index + 1)
+                                    primary: PlanningController.selectedLinePoint === index
+                                    onClicked: PlanningController.selectLinePoint(index)
+                                }
+                            }
+                        }
+                        Flow {
+                            Layout.fillWidth: true; spacing: Theme.space4 * UiMetrics.uiScale
+                            ActionButton { objectName: "regionLineInsert"; text: "插点"; implicitWidth: 64 * UiMetrics.uiScale; enabled: PlanningController.selectedLinePoint >= 0 && !PlanningController.lineFitBusy; primary: page.lineEditAction === "insert"; onClicked: { page.lineEditAction = "insert"; page.lineEditIndex = PlanningController.selectedLinePoint } }
+                            ActionButton { objectName: "regionLineMove"; text: "移点"; implicitWidth: 64 * UiMetrics.uiScale; enabled: PlanningController.selectedLinePoint >= 0 && !PlanningController.lineFitBusy; primary: page.lineEditAction === "move"; onClicked: { page.lineEditAction = "move"; page.lineEditIndex = PlanningController.selectedLinePoint } }
+                            ActionButton { objectName: "regionLineDelete"; text: "删除"; implicitWidth: 64 * UiMetrics.uiScale; enabled: PlanningController.selectedLinePoint >= 0 && !PlanningController.lineFitBusy; onClicked: PlanningController.removeLinePoint(PlanningController.selectedLinePoint) }
+                            ActionButton { objectName: "regionLineReverse"; text: "反向"; implicitWidth: 64 * UiMetrics.uiScale; enabled: PlanningController.selectionPointCount >= 2 && !PlanningController.lineFitBusy; onClicked: PlanningController.reverseLine() }
+                            InspectionToggle { text: "闭合"; checked: PlanningController.lineClosed; enabled: !PlanningController.lineFitBusy; onToggled: PlanningController.setLineClosed(checked) }
+                        }
+                        Text {
+                            objectName: "regionLineFitMessage"
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            text: PlanningController.lineFitMessage
+                            color: PlanningController.lineFitValid ? Theme.successGreen : Theme.textSecondary
+                            font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale
+                        }
+                    }
+
+                    Flow {
+                        Layout.fillWidth: true; spacing: Theme.space4 * UiMetrics.uiScale
+                        InspectionToggle { text: "ROI 框"; enabled: PerceptionController.parameters.roiEnabled; checked: page.showRoi; onToggled: { page.showRoi=checked; page.updatePreview() } }
+                        InspectionToggle { text: "法向"; enabled: PerceptionController.stages[4].state === "SUCCESS"; checked: page.showNormals; onToggled: { page.showNormals=checked; page.updatePreview() } }
+                        InspectionToggle { text: "参考区域"; enabled: page.settings.referenceDefined && PerceptionController.stages[3].state === "SUCCESS"; checked: page.showCandidate; onToggled: { page.showCandidate=checked; page.updatePreview() } }
+                        InspectionToggle { text: "缺失格"; enabled: page.report.referenceCells>0; checked: page.showMissing; onToggled: { page.showMissing=checked; page.updatePreview() } }
+                        ActionButton { text: "+"; implicitWidth: 40 * UiMetrics.uiScale; enabled: CameraController.pointCloudView; onClicked: CameraController.zoomPointCloud(120) }
+                        ActionButton { text: "−"; implicitWidth: 40 * UiMetrics.uiScale; enabled: CameraController.pointCloudView; onClicked: CameraController.zoomPointCloud(-120) }
+                        Text { text: "点径 "+CameraController.pointCloudPointSize.toFixed(1); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale; height: Theme.heightControl * UiMetrics.uiScale; verticalAlignment: Text.AlignVCenter }
+                        Slider { objectName: "regionPointSize"; width: 80 * UiMetrics.uiScale; height: Theme.heightControl * UiMetrics.uiScale; from: 1; to: 6; stepSize: 0.5; value: CameraController.pointCloudPointSize; onMoved: CameraController.pointCloudPointSize=value }
+                    }
+Flow {
+                        Layout.fillWidth: true
+                        spacing: Theme.space4 * UiMetrics.uiScale
+                        Repeater {
+                            model: ["原始", "处理后", "对比"]
+                            ActionButton { text: modelData; primary: page.previewMode === ["raw","processed","compare"][index]; implicitWidth: 72 * UiMetrics.uiScale; onClicked: { page.previewMode = ["raw","processed","compare"][index]; page.updatePreview() } }
+                        }
+                        Repeater {
+                            model: ["等轴", "俯视", "正视", "复位"]
+                            ActionButton { text: modelData; implicitWidth: 64 * UiMetrics.uiScale; enabled: CameraController.pointCloudView; onClicked: index===3 ? CameraController.resetPointCloudView() : CameraController.setPointCloudView(["iso","top","front"][index]) }
+                        }
+                    }
+                    }
+                        }
+                    }
+ScrollView {
+                        id: parameterScroll
+                        objectName: "regionParameterScroll"
+                        visible: page.rightTab !== 3
+                        Layout.fillWidth: true; Layout.fillHeight: true; clip: true
+                        contentWidth: availableWidth
+                        ColumnLayout {
+
+
+
+                            width: parameterScroll.availableWidth
+                            spacing: Theme.space8 * UiMetrics.uiScale
+                            ColumnLayout {
+                                visible: page.rightTab===0
+                                Layout.fillWidth: true
+                                spacing: Theme.space8 * UiMetrics.uiScale
+                                PanelSectionHeader { title: PerceptionController.stages[page.selectedStage].label }
+                                Text { Layout.fillWidth: true; wrapMode: Text.Wrap; text: page.selectedStage===0 ? "按体素质心降采样；边长单位 mm。" : page.selectedStage===1 ? "裁剪使用降采样结果，ROI 为来源坐标系中的三维包围盒。" : page.selectedStage===3 ? "已知夹具定位（非自动配准）\nT_workpiece_source = Rz(A)Ry(B)Rx(C) + XYZ" : page.selectedStage===5 ? "仅用于工件坐标系 XY 平面参考区域。面积网格覆盖率不适用于曲面 CAD。" : "计算参数改变会撤销本步骤及后续结果"; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale }
+                                Text { objectName: "regionDownsampleStatistics"; visible: page.selectedStage===0; Layout.fillWidth: true; text: "输入 " + page.report.rawCount + " 点 → 降采样 " + (PerceptionController.stages[0].state === "SUCCESS" ? PerceptionController.stages[0].points + " 点" : "待处理"); wrapMode: Text.Wrap; color: Theme.primaryCyan; font.family: UiMetrics.fontFamilyMono; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale }
+                                InspectionToggle { visible: page.selectedStage===0; text: "已确认源单位和坐标系"; checked: page.settings.sourceConfirmed; onToggled: PerceptionController.setStageParameters(0,{sourceConfirmed:checked}) }
+                                InspectionToggle { visible: page.selectedStage===1; text: "启用 ROI 裁剪"; checked: PerceptionController.parameters.roiEnabled; onToggled: PerceptionController.setParameters({roiEnabled:checked}) }
+                                InspectionToggle { visible: page.selectedStage===2; text: "统计离群点去噪"; checked: page.settings.statisticalEnabled; onToggled: PerceptionController.setStageParameters(2,{statisticalEnabled:checked}) }
+                                InspectionToggle { visible: page.selectedStage===3; text: "已确认夹具位姿与变换方向"; checked: page.settings.fixtureConfirmed; onToggled: PerceptionController.setStageParameters(3,{fixtureConfirmed:checked}) }
+                                InspectionToggle { visible: page.selectedStage===4; text: "法向朝向工件 +Z（取消为 -Z）"; checked: page.settings.normalPositiveZ; onToggled: PerceptionController.setStageParameters(4,{normalPositiveZ:checked}) }
+                                InspectionToggle { visible: page.selectedStage===5; text: "已定义平面参考区域"; checked: page.settings.referenceDefined; onToggled: PerceptionController.setStageParameters(5,{referenceDefined:checked}) }
+                                RowLayout {
+                                    visible: page.selectedStage===5
+                                    Layout.fillWidth: true; spacing: Theme.space4 * UiMetrics.uiScale
+                                    ActionButton { Layout.fillWidth: true; implicitWidth: 0; text: "配置默认规则"; onClicked: PerceptionController.useDefaultQualityRules() }
+                                    ActionButton { Layout.fillWidth: true; implicitWidth: 0; text: "当前配方规则"; enabled: RecipeManager.currentRecipe!==""; onClicked: PerceptionController.loadQualityRecipe(RecipeManager.currentRecipe) }
+                                }
+                                Text { visible: page.selectedStage===5; Layout.fillWidth: true; text: "规则来源："+(page.report.recipeName!=="" ? page.report.recipeName : "设备配置 / 会话调整")+(page.report.rulesReady ? "" : " · 缺少有效规则"); wrapMode: Text.Wrap; color: page.report.rulesReady ? Theme.textSecondary : Theme.statusWarning; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale }
+                                GridLayout {
+                                    Layout.fillWidth: true; columns: 2
+                                    rowSpacing: Theme.space8 * UiMetrics.uiScale; columnSpacing: Theme.space8 * UiMetrics.uiScale
+                                    Repeater { objectName: "regionStageParamRepeater"; model: page.fields(); InspectionParamField { Layout.fillWidth: true; Layout.minimumWidth: 0; paramKey: modelData.key; label: modelData.label; stage: modelData.stage || 0; preprocessing: modelData.pre || false } }
+                                }
+                                RowLayout { visible: page.selectedStage===4; Layout.fillWidth: true; Text { text: "箭头显示间隔"; color: Theme.textLabel; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale } SpinBox { from: 1; to: 10000; value: page.normalStride; onValueModified: { page.normalStride=value; page.updatePreview() } } }
+                            }
+                            Text { visible: page.rightTab===1; Layout.fillWidth: true; text: "区域处理固定先降采样、再裁剪；滤波阶段仅执行其他算子，不重复体素化。"; wrapMode: Text.Wrap; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale }
+                            PointCloudProcessingPanel { objectName: "regionProcessingPanel"; stageProcessingMode: true; visible: page.rightTab===1; Layout.fillWidth: true; showToolbar: false }
+                            ColumnLayout {
+                                objectName: "regionTargetPanel"
+                                visible: page.rightTab===2
+                                Layout.fillWidth: true
+                                spacing: Theme.space8 * UiMetrics.uiScale
+                                PanelSectionHeader { title: "打磨目标" }
+                                RowLayout {
+                                    Layout.fillWidth: true; spacing: Theme.space4 * UiMetrics.uiScale
+                                    ActionButton { objectName: "regionCommitFace"; Layout.fillWidth: true; implicitWidth: 0; text: "选面草稿→目标"; enabled: PlanningController.faceComponentCount > 0; onClicked: PlanningController.commitFaceDraftAsTargets() }
+                                    ActionButton { objectName: "regionCommitLine"; Layout.fillWidth: true; implicitWidth: 0; text: "线草稿→目标"; enabled: PlanningController.selectionPointCount >= 2; onClicked: PlanningController.commitLineDraftAsTarget() }
+                                }
+                                RowLayout {
+                                    Layout.fillWidth: true; spacing: Theme.space4 * UiMetrics.uiScale
+                                    ActionButton { objectName: "regionTargetUndo"; Layout.fillWidth: true; implicitWidth: 0; text: "撤销"; enabled: PlanningController.canUndoTargets; onClicked: PlanningController.undoTargets() }
+                                    ActionButton { objectName: "regionTargetRedo"; Layout.fillWidth: true; implicitWidth: 0; text: "重做"; enabled: PlanningController.canRedoTargets; onClicked: PlanningController.redoTargets() }
+                                    ActionButton { objectName: "regionTargetClear"; Layout.fillWidth: true; implicitWidth: 0; text: "清空"; enabled: PlanningController.targetCount > 0; onClicked: PlanningController.clearTargets() }
+                                }
+                                Text { Layout.fillWidth: true; text: "目标 " + PlanningController.targetCount + " 个 · 启用且有效的目标才可交接"; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale; wrapMode: Text.Wrap }
+                                ColumnLayout {
+                                    objectName: "regionTargetList"
+                                    Layout.fillWidth: true
+                                    spacing: Theme.space4 * UiMetrics.uiScale
+                                    Repeater {
+                                        objectName: "regionTargetRepeater"
+                                        model: PlanningController.targets
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: Theme.space4 * UiMetrics.uiScale
+                                            ActionButton {
+                                                objectName: "regionTargetRow" + index
+                                                Layout.fillWidth: true; implicitWidth: 0
+                                                text: modelData.name + (modelData.state === "STALE" ? " · 待更新" : modelData.state === "INVALID" ? " · 无效" : "")
+                                                primary: PlanningController.selectedTargetId === modelData.id
+                                                onClicked: PlanningController.selectTarget(modelData.id)
+                                            }
+                                            RowLayout {
+                                                Layout.fillWidth: true; spacing: Theme.space4 * UiMetrics.uiScale
+                                                Text { Layout.fillWidth: true; elide: Text.ElideRight; text: (modelData.kind === "face" ? "面 · " + modelData.pointCount + " 点" : "线 · " + modelData.controlPointCount + " 点") + (modelData.enabled ? "" : " · 已禁用"); color: modelData.enabled ? Theme.textSecondary : Theme.textDisabled; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale }
+                                                InspectionToggle { text: "启用"; checked: modelData.enabled; onToggled: PlanningController.setTargetEnabled(modelData.id, checked) }
+                                            }
+                                        }
+                                    }
+                                }
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    visible: PlanningController.selectedTargetId !== ""
+                                    spacing: Theme.space4 * UiMetrics.uiScale
+                                    PanelSectionHeader { title: "当前目标" }
+                                    TextField {
+                                        objectName: "regionTargetName"
+                                        Layout.fillWidth: true
+                                        text: PlanningController.selectedTarget.name !== undefined ? PlanningController.selectedTarget.name : ""
+                                        placeholderText: "目标名称"
+                                        selectByMouse: true
+                                        onEditingFinished: if (PlanningController.selectedTargetId !== "") PlanningController.renameTarget(PlanningController.selectedTargetId, text)
+                                    }
+                                    Text {
+                                        Layout.fillWidth: true; wrapMode: Text.Wrap
+                                        text: (PlanningController.selectedTarget.kind === "line"
+                                                ? "线 · 长度 " + Number(PlanningController.selectedTarget.lengthMm).toFixed(1) + " mm · 采样 " + PlanningController.selectedTarget.samplePointCount + " 点"
+                                                : "面 · " + (PlanningController.selectedTarget.areaMm2 >= 0
+                                                    ? "面积 " + Number(PlanningController.selectedTarget.areaMm2).toFixed(1) + " mm²（" + PlanningController.selectedTarget.areaMethod + "）"
+                                                    : "面积待计算") + " · 边界 " + PlanningController.selectedTarget.boundaryCount + " 格")
+                                            + " · " + (PlanningController.selectedTarget.qualityChecked === true
+                                                ? (PlanningController.selectedTarget.qualityPassed ? "质量通过" : "质量未通过")
+                                                : "未检查")
+                                        color: PlanningController.selectedTarget.qualityChecked === true && !PlanningController.selectedTarget.qualityPassed
+                                            ? Theme.statusWarning : Theme.textSecondary
+                                        font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale
+                                    }
+                                    Text {
+                                        Layout.fillWidth: true; wrapMode: Text.Wrap
+                                        visible: PlanningController.selectedTarget.qualityMessage !== undefined && PlanningController.selectedTarget.qualityMessage !== ""
+                                        text: PlanningController.selectedTarget.qualityMessage !== undefined ? PlanningController.selectedTarget.qualityMessage : ""
+                                        color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale
+                                    }
+                                    Flow {
+                                        Layout.fillWidth: true; spacing: Theme.space4 * UiMetrics.uiScale
+                                        ActionButton { objectName: "regionTargetUp"; text: "↑"; implicitWidth: 40 * UiMetrics.uiScale; enabled: PlanningController.targets.length > 1; onClicked: PlanningController.moveTarget(PlanningController.selectedTargetId, -1) }
+                                        ActionButton { objectName: "regionTargetDown"; text: "↓"; implicitWidth: 40 * UiMetrics.uiScale; enabled: PlanningController.targets.length > 1; onClicked: PlanningController.moveTarget(PlanningController.selectedTargetId, 1) }
+                                        ActionButton { objectName: "regionTargetDuplicate"; text: "复制"; implicitWidth: 56 * UiMetrics.uiScale; onClicked: PlanningController.duplicateTarget(PlanningController.selectedTargetId) }
+                                        ActionButton { objectName: "regionTargetDelete"; text: "删除"; implicitWidth: 56 * UiMetrics.uiScale; onClicked: PlanningController.removeTarget(PlanningController.selectedTargetId) }
+                                    }
+                                }
+                            }
+
+}
+                    }
+                    InspectionToggle { id: following; objectName: "regionRunFollowing"; text: "继续执行后续步骤"; checked: true }
+                    RowLayout {
+                        Layout.fillWidth: true; spacing: Theme.space8 * UiMetrics.uiScale
+                        ActionButton { objectName: "regionStartStage"; Layout.fillWidth: true; implicitWidth: 0; text: "开始处理"; primary: true; enabled: PerceptionController.inputAvailable && !PerceptionController.busy && !CameraController.busy; onClicked: PerceptionController.startStage(page.selectedStage,following.checked) }
+                        ActionButton { objectName: "regionCancelStage"; Layout.fillWidth: true; implicitWidth: 0; text: "取消处理"; enabled: PerceptionController.busy; onClicked: PerceptionController.stopProcessing() }
+                    }
+                    BusyIndicator { Layout.alignment: Qt.AlignHCenter; implicitWidth: 24 * UiMetrics.uiScale; implicitHeight: 24 * UiMetrics.uiScale; running: PerceptionController.busy; visible: running }
+                }
             }
+        }
+        TechCard {
+            objectName: "regionQualityCard"
+            Layout.fillWidth: true
+            implicitHeight: 88 * UiMetrics.uiScale
+            ColumnLayout {
+                id: qualityColumn
+                anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right; anchors.margins: Theme.space8 * UiMetrics.uiScale
+                spacing: Theme.space4 * UiMetrics.uiScale
+                GridLayout {
+                    Layout.fillWidth: true; columns: 4
+                    columnSpacing: Theme.space12 * UiMetrics.uiScale
+                    Repeater {
+                        model: [{label:"有效点数 / 原始",value:PerceptionController.filteredPointCount+" / "+page.report.rawCount},
+                            {label:"平面区域覆盖率",value:page.report.referenceCells>0 ? (page.report.coverage*100).toFixed(1)+" %" : "待定义参考面"},
+                            {label:"邻域平均点间距",value:PerceptionController.statistics.spacingSamples>0 ? PerceptionController.meanPointSpacing.toFixed(2)+" mm" : "待计算"},
+                            {label:"工件定位 / 法向",value:PerceptionController.stages[3].state==="SUCCESS" ? "已知夹具 / "+(page.report.normalRatio*100).toFixed(1)+" %" : "待计算"}]
+                        ColumnLayout {
+                            Layout.fillWidth: true; Layout.minimumWidth: 0
+                            spacing: Theme.space4 * UiMetrics.uiScale
+                            Text { Layout.fillWidth: true; text: modelData.label; elide: Text.ElideRight; color: Theme.textLabel; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale }
+                            Text { Layout.fillWidth: true; text: modelData.value; elide: Text.ElideRight; color: Theme.textPrimary; font.family: UiMetrics.fontFamilyMono; font.pixelSize: Theme.fontSizeNormal * UiMetrics.uiScale }
+                        }
+                    }
+                }
+                Text { Layout.fillWidth: true; text: "离线质量：" + page.stageText(page.report.state) + " · 平面 RMS " + (page.report.residualSamples>0 ? page.report.residualMm.toFixed(3)+" mm" : "待计算") + " · 缺失 " + page.report.missingCells + " 格 · 耗时 " + page.report.elapsedMs.toFixed(1)+" ms · R"+page.report.revision; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale; elide: Text.ElideRight }
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true; spacing: Theme.space8 * UiMetrics.uiScale
+            Text { objectName: "regionStatusMessage"; Layout.fillWidth: true; Layout.maximumHeight: 48 * UiMetrics.uiScale; text: PerceptionController.statusMessage; wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight; color: page.report.state==="FAILED" ? Theme.statusWarning : Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale }
+            ActionButton { visible: !page.parametersOpen; text: "处理"; enabled: !PerceptionController.busy; onClicked: PerceptionController.startStage(page.selectedStage,true) }
+            ActionButton { visible: !page.parametersOpen; text: "取消"; enabled: PerceptionController.busy; onClicked: PerceptionController.stopProcessing() }
+            ActionButton { objectName: "regionConfirmPlanning"; text: PerceptionController.planningInputValid ? "已确认 · 离线结果" : "确认规划输入"; primary: true; enabled: PerceptionController.canConfirmPlanning && WorkflowController.currentStep===2; onClicked: WorkflowController.confirmRegion() }
+            ActionButton { objectName: "regionGenerateTrajectory"; visible: WorkflowController.currentStep>=3; text: "生成演示轨迹"; enabled: PlanningController.planningInputValid && WorkflowController.currentStep===3; onClicked: WorkflowController.generateTrajectory() }
+            ActionButton { objectName: "regionEnterSimulation"; visible: WorkflowController.currentStep>=4; text: "进入仿真"; onClicked: WorkflowController.openStep(4) }
         }
     }
 }

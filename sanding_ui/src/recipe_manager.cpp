@@ -28,7 +28,7 @@ QJsonObject RecipeManager::getRecipe(const QString &name) const {
     if (!sanding_ui::ConfigLoader::isSafeName(name))
         return {};
     QFile file(m_recipeDir + "/" + name + ".json");
-    if (!file.open(QIODevice::ReadOnly)) return {};
+    if (!file.open(QIODevice::ReadOnly) || file.size() > 1024 * 1024) return {};
     return QJsonDocument::fromJson(file.readAll()).object();
 }
 

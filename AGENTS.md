@@ -24,7 +24,7 @@ Robotic_arm_Pro/
 ├── package.xml               # ROS 包描述
 ├── launch/
 │   └── sanding_ui.launch     # ROS 启动文件
-├── include/sanding_ui/       # C++ 头文件（30 个）
+├── include/sanding_ui/       # C++ 头文件（32 个）
 │   ├── machine_controller.h      # 机械臂状态/KUKA通信
 │   ├── config_loader.h           # 统一配置查找/优先级/校验/路径白名单
 │   ├── eki_protocol.h            # EKI 帧/受限 XML 契约
@@ -35,6 +35,7 @@ Robotic_arm_Pro/
 │   ├── camera_backend_alson.h    # ALSON 相机后端（A/C 系列，SDK 可选）
 │   ├── camera_controller.h       # 相机连接/点云采集（多厂商）
 │   ├── perception_controller.h   # 点云处理/区域结果
+│   ├── point_cloud_processing.h   # 点云纯计算、配置与 PLY/PCD IO
 │   ├── planning_controller.h     # 工艺路径/运动规划
 │   ├── force_controller.h        # 力数据/力控状态
 │   ├── workflow_controller.h     # 七步流程协调、回退和演示结果保存
@@ -56,10 +57,10 @@ Robotic_arm_Pro/
 │   ├── ui_metrics_provider.h     # 响应式缩放单例
 │   └── step_geometry.h           # STEP→Qt3D 几何
 ├── sanding_ui/
-│   ├── src/                  # C++ 源文件（29 个，含独立 RSI 运行进程；含 ALSON 时再 +1）
+│   ├── src/                  # C++ 源文件（34 个，含独立 RSI 运行进程与可选 ALSON 后端）
 │   ├── qml/                  # QML 界面
 │   │   ├── App.qml               # 主窗口，响应式布局
-│   │   ├── components/           # 可复用组件（17 个）
+│   │   ├── components/           # 可复用组件（24 个）
 │   │   ├── pages/                # 功能页面（8 个）
 │   │   └── dialogs/              # 对话框（5 个）
 │   ├── images/               # 图片资源
@@ -158,105 +159,18 @@ Robotic_arm_Pro/
 
 ## 8. 关键实现要点
 
-- 控制器接入方式：main.cpp 实例化全部控制器后通过
-  `QQmlContext::setContextProperty` 暴露给 QML；Theme/UiMetrics 走 QML 单例；
-  StepGeometry 用 `qmlRegisterType` 注册为可实例化类型。
-- Qt3D 上下文：App.qml 加载后为 QQuickWindow 设置
-  `PersistentOpenGLContext` 与 `PersistentSceneGraph`，避免页面切换或视口隐藏时
-  出现 "Failed to make context current"。
-- 相机（camera_controller.cpp）：目前唯一接真实硬件模块。pimpl 后端抽象为
-  `ICameraBackend`（camera_backend.h），由 device.yaml 的 camera.vendor 选择，
-  并可在设备标定页运行时切换品牌（`CameraController.vendor`，仅列出已编译后端，
-  切换前断开当前相机并加载对应配置段，选择持久化到 QSettings）：
-  - RVC 后端（camera_backend_rvc.cpp）封装 RVC SDK（SystemInit/枚举 GigE、X1/X2 创建），
-    支持曝光、增益、单帧/连续采集、PLY 加载与点云预览渲染；
-  - ALSON 后端（camera_backend_alson.cpp，SDK 可选）封装 ALSON SDK
-    （initLog/discovery/connect/ClassicDeviceController/ParameterManager），
-    以 try/catch(ALSON::CommonException) 包裹，异常转错误信息；
-    SDK 库位于 resources/alson/lib（从 AlsonViewer AppImage 抽取），
-    头文件 alson/classic_client.h 需放置于 resources/alson/include；
-  - 连接/采集/加载/保存/断开使用单个 QtConcurrent 任务门闩串行执行，
-    品牌切换等当前操作结束后后台关闭并销毁旧后端，旧结果丢弃；正常断开不阻塞 UI。
-    RVC 以设备范围校验后的整毫秒曝光与增益填入 X1/X2 CaptureOptions（2D/3D、单曝光）；
-    parametersApplied 仅在参数与采集成功后为 true，设备生效仍需现场验证。
-  - QtConcurrent::run + QFutureWatcher 后台执行，
-    结果回主线程更新属性并发射 cameraError/captureCompleted 等信号；
-  - 点云统一为 BackendPointCloud（float XYZ，毫米），图像统一为 BackendImage。
-- STEP 解析（step_geometry.cpp）：QtConcurrent::run 后台加载，避免阻塞 UI；
-  BRepMesh_IncrementalMesh 三角化并生成法线；按源文件 SHA1 + 版本 + 大小 + 时间戳
-  做二进制缓存（*.q3dcache），命中则跳过解析。
-- 异步资源加载：加载结果经 QFutureWatcher 回主线程，避免跨线程访问 QML/UI。
-- 控制器成熟度：camera、step_geometry、calibration 数学为真实实现；machine 已提供
-  `flangePose`/`applyToolFrame` 接口与 EKI 离线连接/反馈/使能请求（真实 EKI 默认关闭，
-  机器人确认后才更新状态）；planning/perception/force/recipe/task/logger 仍为骨架/模拟，
-  真实 KUKA 运动、力控与工艺执行仍待现场对接。
-  safety/execution 已建立软件联锁：默认未知且禁止，main 显式选择演示输入；
-  启动/恢复需安全门、急停、示教、通信、力值、严重报警和演示预检共同允许。
-  门/急停/示教/通信/力值可经独立接口更新；通信中断与力值超限自动产生配置报警；
-  `alarm.yaml` 启动加载并分级，未知报警按 SEVERE 兜底；确认只标记已读，条件恢复后
-  才允许显式复位。真实输入超过 `safety.input_timeout_ms` 未更新即视为过期并撤销真实许可。
-  异常锁定 ESTOP，输入恢复后仍需显式重置与重新预检，非演示模式始终禁止执行。
-- 配置贯通现状：`build/config/{ui,device,alarm}.yaml` 已存在；`ConfigLoader`/
-  `ConfigDocument`（config_loader.h/.cpp）提供 env > QSettings > YAML > 默认真实优先级、
-  数值范围校验、名称白名单与配置文件大小上限。machine（robot 段）、force
-  （force_sensor 段）、planning（sanding/force_sensor/spindle 段）、calibration、
-  camera 与 UiMetrics（ui.yaml）均已接线；`alarm.yaml` 由 `SafetyController` 启动加载，
-  未知或非法定义使用安全默认。配置缺失使用内置默认并记录提示，非法值拒绝且不写越界值；
-  RVC/ALSON 段语义保持不变。
+本节只保留开发必须遵守的约定和能力边界；算法、接口及历史实现细节查阅 `design.md`、`sanding_ui/代码说明.md` 和对应 OpenSpec 文档。
 
-- 视觉体系（V1.12）：`ThemeProvider` 统一颜色、背景层级、语义发光色、文字层级、间距与控件高度；
-  `UiMetricsProvider` 读取 `ui.yaml` 的 `fontFamily`/`fontFamilyMono` 并做安装字体回退，主程序设置应用默认字体。
-  QML 只读引用 `Theme.*`/`UiMetrics.*`，禁止裸 HEX；间距仅 4/8/12/16/24/32；卡片与按钮实线层数不超过 2；
-  动态数值使用等宽字体与固定宽度，`ForceChart` 刷新由 `curveRefreshHz` 驱动。
-- RSI 连续轨迹（离线核心，真实运动默认关闭）：新增独立进程 `sanding_rsi_runtime`
-  与静态库 `sanding_rsi_core`。`JointTrajectory`/`TrajectoryValidator`/`TrajectorySampler`
-  为纯计算（版本化 JSON、NaN/时间/单位/模型校验、全段与插补段位置/速度/加速度/jerk、
-  分段五次/三次/线性采样且每周期最多推进一次）；`RsiProtocol` 做有限长度/深度 XML
-  编解码与 IPOC 校验；`RsiSession` 管理绑定/来源校验/重复回退/超时故障与回退不自动续跑；
-  `RsiSimulator` 为 loopback 模拟 KRC；`RsiRuntimeClient` 用有界长度前缀 IPC 与运行进程
-  通信。HMI 侧 `RsiTrajectoryController` 协调导入/准备/启动/停止/复位，默认 `demo`，
-  真实模式要求 `SafetyController` 授予绑定来源/期限/会话的真实许可；演示输入不能构造许可。
-  真实运动完成仅由运行进程按机器人终点/停止确认报告，和 `finishDemo()`、演示预检与演示
-  JSON 完全隔离。device.yaml `rsi` 段默认 `enabled:false` 且不含现场地址/真实限值；
-  缺项时真实执行关闭。运行进程与单元测试用 `--simulator`/`RsiSimulator` 离线验证。
-  现场 RSI 版本、修正语义、安全输入来源与机器人端工程仍待核实（P0/P5/P6 未完成）。
-- EKI 离线核心（项目自定义业务契约，非厂商标准）：`eki_protocol` 做 4 字节大端长度前缀帧、
-  受限 XML（禁 DTD/实体、限长/深度）、会话/序号/有限数/轴序/操作 ID/期限校验；
-  `eki_session` 在工作线程创建 socket 与定时器，主线程只收队列信号，首帧有效反馈才
-  `SYNCHRONIZED`，反馈超时 `STALE`；`eki_simulator` 提供 loopback 机器人与重复 ID 去重。
-  操作状态 `REQUESTED → ACCEPTED → RUNNING → COMPLETED/STOPPED`，接受不等于完成；
-  重复/迟到确认被忽略，命令超时锁 `FAULT` 且不自动重发。`MachineController` 默认关闭真实
-  EKI（`robot.eki.enabled=false`），启用后连接/反馈/使能/禁用/复位均以机器人反馈为准。
-  双协议运动所有权、按钮步进、工具读回事务、真实停止/终点映射与现场验收仍待完成。
-- 操作流程：`WorkflowController` 协调七步状态，通过控制器信号更新，QML 仅显示和发起操作。
-  右侧常驻纵向步骤；刷新不重复动作，回退撤销目标及后续确认；忙碌时禁止回退/重置。
-  预检和执行明确为演示，不代表真实运动联锁；JSON 结果明确标记演示，仅在成功落盘后完成。
-- 参数面板：位于设备标定标签页，保持只读、绑定控制器值；全局实时监控已移除。
-- 设备标定分区（阶段3）：`CalibrationPage` 固定四标签——相机标定（品牌/采集准备/手眼，含
-  `Robot3DView`）、机械臂标定（TCP/工具负载/法兰位姿）、机械臂控制（RSI/EKI 连接卡与
-  有界步进）、参数面板（只读）；切换标签只切换展示，不连接、不采样、不运动。控制标签经
-  `RobotConnectionCard`（qml/components，已在 qml.qrc 登记）只读展示连接状态、反馈、能力与
-  禁止原因，运动/使能按钮按能力保持禁用，真实运动接线见后续任务。
-- 标定：`CalibrationController` 对 TCP 与手眼维护两类独立会话（各自样本/结果/应用/失效原因），
-  标签切换或交替采样不覆盖另一类；结果摘要经 `tcpSampleCount/handEyeSampleCount`、
-  `tcpResultReady/handEyeResultReady`、`tcpApplied/handEyeApplied`、`tcpResultSummary/
-  handEyeResultSummary`、`tcpInvalidReason/handEyeInvalidReason` 暴露；设备/版本变更经
-  `invalidateSession(type, reason)` 与 `notifyDeviceChanged(device, reason)` 使依赖结果失效
-  （工具→TCP，相机/基座等共同依赖→两类），步骤为准备→采样→计算→应用。
-  手眼支持两种安装方式（`mounting`）：眼在手上（相机随法兰，解 `法兰→相机`）与
-  眼在手外（相机固定，解 `基座→相机`），均由 Tsai-Lenz 求解 `AX=XB`（真实数学）。
-  法兰位姿经 `MachineController::flangePose()` 读取，标定板位姿经 `setTargetPose()` 配对；
-  手眼建议采集 10–15 组（device.yaml `calibration.hand_eye` 段配置 mounting/min/max/threshold）。
-  TCP 对话框显示接触点（球心）与各样本到接触点距离，并可设置工具负载（质量/质心，写入 `$LOAD`）。
-  两类标定均支持手动输入完整 6 自由度（X/Y/Z/A/B/C）位姿并添加样本，样本集合显示完整 6 自由度；
-  手眼另需输入标定板 6 自由度位姿，可一键读取当前法兰位姿。
-  `CalibrationDialog` 显示机器人当前位姿与采集数据集合，样本标记真实/演示来源。
-  结果 JSON 标记 `mode=demo`；`hardwareValidated` 始终为 false，现场验收以独立记录表达。
-  `apply()` 将 TCP 经 `MachineController::applyToolFrame()` 保存为 `$TOOL`（真实下发待 EKI 接线），
-  手眼变换仅更新界面指标并发射信号，尚未发布真实 TF。页面经 `CalibrationDialog` 调用。
-- Qt 版本：精确使用 5.15.15，各组件同源，独立构建目录；OpenGL 3.2 Core（默认 basic 渲染循环，避免 Scene3D 页面切换冻结）。
-  CMake 支持 `SANDING_QT_ROOT` 配置和当前用户 qt515 环境查找；配置时刷新 Qt 组件缓存并统一 qmake。
-  QML 缩放表达式直接引用 `UiMetrics.uiScale`，确保窗口变化能触发重新计算。
+- **控制器与线程**：控制器在 `main.cpp` 注册到 QML；Theme/UiMetrics 使用单例，StepGeometry 注册为 QML 类型。耗时任务后台执行，结果经 QFutureWatcher 回主线程；取消或版本变化后不得提交旧结果。
+- **Qt 与三维视图**：统一 Qt 5.15.15，使用独立构建目录和 OpenGL 3.2 Core/basic 渲染循环；保留 Qt3D 上下文与场景图，OpenCASCADE 加载串行执行，避免页面切换冻结或并发访问。
+- **相机**：通过 ICameraBackend 接入 RVC/可选 ALSON，品牌由配置或设备标定页选择。连接、采集、文件操作和后端销毁串行异步执行；切换品牌丢弃旧结果。点云统一为毫米 XYZ，离线文件处理不初始化 SDK。
+- **配置与视觉**：ConfigLoader 按环境变量 > QSettings > YAML > 默认值解析并校验；配置位于 `build/config/`。界面使用 Theme/UiMetrics，禁止裸 HEX；间距、控件尺寸和字体遵循 `design.md` 第 9.2 节，演示指标须明确标识。
+- **安全与通信**：SafetyController 统一联锁，输入未知/过期或异常时撤销许可，恢复后须显式复位；未知报警按严重级处理，确认报警不等于解除。RSI/EKI 已有离线核心，真实控制默认关闭；命令接受不等于完成，故障不自动重发或续跑，现场适配仍待验收。
+- **工作流与标定**：七步流程由 WorkflowController 协调，刷新不重复动作，回退撤销后续确认，忙碌时禁止回退/重置；保存成功以实际落盘为准。TCP/手眼会话独立，设备变化使依赖标定失效；切换标定标签不触发设备操作，参数面板保持只读。
+- **点云与交互**：复用 BackendPointCloud 和有界纯计算，不引入 PCL。预览后台限频并只保留最新请求，显示抽样及旋转/平移/缩放不改变实际点云；二维图片不启用点云交互。ROI 为一次性按钮，释放、取消、切页或输入不可用后恢复拖动。
+- **区域确认**：顺序固定为降采样→裁剪→去噪→定位→法向→质检，下游复用有效缓存。确认使用 canConfirmPlanning/confirmPlanningInput 及不可变版本输入，规划接收端再次核验；输入、参数、任务或标定变化撤销依赖确认。配方规则缺失不得放行，平面质检不代表任意曲面覆盖或自动 CAD 配准。
+- **打磨目标进度**：P0 基础与 P1.1–P1.7 已实施：互斥选面/选线工具、可见矩形/多边形/种子选面、连通面分离、增减选、禁磨区、目标对象化/列表编辑/撤销重做、平面网格面积与边界估计、手动线控制点编辑及整段贴面校验。线宽/方向/所属面等工艺属性、自动合模线/毛刺线、曲面质量、目标保存和批次交接仍待实施，详见活动 change `plan-grinding-surface-and-line-selection`。
+- **实现与验收边界**：相机、STEP、标定数学和点云处理已有实际实现；真实工艺轨迹、力控及执行闭环仍待接入。演示预检/轨迹/执行不代表真实运动验收，结果保持 `hardwareValidated=false`，不得绕过第 6 节要求。
 
 ## 9. 构建与验证
 
@@ -301,10 +215,33 @@ ctest --test-dir build/qt515 --output-on-failure
 | 2026-10-23 | V1.10 | 接通安全联锁：门/急停/示教/通信/力值独立输入，`alarm.yaml` 分级加载与未知报警 SEVERE 兜底，确认只读/显式复位，真实输入时效监视与许可撤销，工作流阻断原因显示，执行层急停安全通道锁存；新增四项安全回归；`activate-safety-interlock` 完成并归档 |
 | 2026-10-23 | V1.11 | 新增 EKI 离线核心：长度前缀帧/受限 XML、固定工作线程会话、loopback 模拟器、操作 ID 与接受/运行/完成/停止确认、重复拒绝与超时不重发；`MachineController` 接通 EKI 连接/反馈/使能请求，真实控制默认关闭；新增 `tst_eki` 与门面集成回归 |
 | 2026-10-23 | V1.12 | 落地赛博工业暗黑风视觉体系：`Theme` 新增背景层级/语义色/间距/高度/字体令牌，卡片与按钮降为两层，QML 裸色值全部替换，间距仅用 4/8/12/16/24/32，顶栏 48/底栏 56/标准控件 32；新增令牌、QML 扫描与三档布局回归 |
+| 2026-10-26 | V1.13 | 参考 HTML 优化为高密度工业控制台：横向七步向导、首页 3D/四设备矩阵、任务工艺/演示曲线看板与安全底栏；顶栏 56/底栏 32；完整风格规范并入 design.md；多视口 STEP 加载串行进入 OCC |
+| 2026-11-05 | V1.14 | 实现在线/离线结构光点云异步预处理、独立 PLY/PCD 读写、单位转换、ROI/体素/半径去噪/最大连通区域、真实统计、预览与导出；候选区域不代表配准，真实运动仍关闭 |
+| 2026-11-06 | V1.14.1 | 修复扫描/区域页点云鼠标旋转：支持左键或中键拖动、双击复位，防止滚动容器抢占；补充真实鼠标事件、二维图片禁用及三档回归 |
+| 2026-11-06 | V1.14.2 | 优化点云拖动：独立单线程后台预览、最新请求合并与限频、拖动轻量/松手细节恢复、显示缓存和直接像素写入；增加大点云性能及旧帧/清空/销毁回归 |
+| 2026-11-06 | V1.14.3 | 点云预览新增滚轮缩放：有界倍率、双击复位同时恢复倍率，区域页滚轮不翻页、二维图片不缩放；补充 C++ 与真实滚轮事件回归 |
+| 2026-11-09 | V1.14.4 | 修复相机销毁后 PerceptionController 仍访问相机的悬空指针；邻域检查预算改为去噪/聚类/间距统计各阶段独立计算，默认 `max_neighbor_checks` 提高到 3×10⁸，结果暴露 `neighborChecks`；补充预算与相机销毁回归 |
+| 2026-11-09 | V1.14.5 | 点云处理拆解为 ROI 裁剪、体素降采样、半径去噪、最大连通区域四个可排序算子，流水线按列表执行并校验不重复；区域页新增算子目录按钮与流水线卡片（上移/下移/移除/参数），`roiEnabled`/`largestCluster` 兼容保留；新增 `PointCloudParamField` 组件；对应 OpenSpec change `add-point-cloud-operator-pipeline` |
+| 2026-11-11 | V1.14.6 | 区域规划页改为三段式控制台：左栏数据管理与显示控制、中央自适应点云视图（含原始/处理/确认与浮动缩放复位）、右栏“概览/处理”标签（数据概览、处理阶段、算子流水线与规划输出）；新增 `PanelSectionHeader`、`ProcessingStatBar`、`PointCloudOperatorEditor` 组件，`PointCloudProcessingPanel` 支持隐藏工具栏；布局回归覆盖三档分辨率与标签切换；对应 OpenSpec change `redesign-region-planning-console` |
+| 2026-11-11 | V1.15 | 区域规划新增五步点云处理、统计去噪、已知夹具变换、PCA 法向、平面参考质量及配方规则；版本化不可变规划交接与失效门禁，共享坐标对比/平移/视角/ROI 框选；真实运动仍关闭，对应 `complete-region-point-cloud-workflow` |
+| 2026-11-11 | V1.15.1 | 区域规划新增独立首步体素降采样，六步执行顺序及阶段缓存/参数失效同步；滤波不重复体素化，高级算子按页面区分固定步骤；新增顺序/限额/缓存和六步布局回归 |
+| 2026-11-12 | V1.15.2 | ROI 框选改为一次性按钮，松开/取消后自动恢复拖动；切页/输入变化撤销模式，补充三档真实鼠标交互回归 |
+| 2026-11-12 | V1.15.3 | OpenSpec 归档整理：点云算子流水线、相机后端生命周期、区域规划三段式布局、赛博工业视觉规格增量合入主规格（新增 `ui-design-system`/`ui-layout-grid` 能力），四个 change 移入 archive；未改运行时代码，现场验收与专项测试遗留项保留 |
+| 2026-11-12 | V1.15.4 | 打磨面/线选取 P0 基础：新增目标数据契约（上下文/面/线/候选/确认批次）、点云摘要与坐标变换、有界空间索引；预览增加显示点序号映射与深度/ID 拾取缓冲，后台可见前层拾取并拒绝旧帧；新增 `tst_grinding_target` 与 `pointCloudVisiblePick` 回归，`ctest` 5/5；并用外部 135.8 万有效点样件验证加载/预处理/索引/拾取（`SANDING_SAMPLE_PCD` 可选，入库不含原始数据）；选面/选线 UI、自动识别、质量规则与交接仍待实施 |
+| 2026-11-12 | V1.15.5 | 打磨面/线 P1.1：`PlanningController` 统一互斥的浏览/ROI/矩形选面/手动选线状态与可用性，原始图层禁用面/线；`CameraController` 新增可见矩形选点（深度/ID 缓冲、前层、帧版本、索引上限）；区域页新增工具行、提示、完成/撤销/取消，按实际绘制矩形归一化坐标；新增 `planningSelectionToolState` 与三档 QML 工具/矩形回归，`ctest` 5/5；目标对象化、多边形/种子扩展与线贴面待续 |
+| 2026-11-12 | V1.15.6 | 打磨面/线 P1.2：新增可见多边形选点、QML 顶点叠加与闭合/撤销；`splitFaceComponents` 用有界索引把选点拆分为连通面（真实点序号、包围盒、小面标记、截断/预算/取消），绑定选择帧点云并异步执行；新增连通面配置项与纯计算/QML 回归，`ctest` 5/5；目标对象化、孔洞/禁磨区与面积待续 |
+| 2026-11-12 | V1.15.7 | 打磨面/线 P1.3：新增有界种子扩展（半径、PCA 法向、边界比例、禁磨区、点数/预算停止并分类报告）；支持替换/添加/减去/禁磨区组合与三维排除盒；QML 增加种子入口、组合方式和禁磨区计数/清除；新增纯计算与控制器/QML 回归，`ctest` 5/5；目标对象化、面积与线贴面待续 |
+| 2026-11-12 | V1.15.8 | 打磨面/线 P1.4：选面/线草稿对象化为目标，新增多目标列表、选择、重命名、启停、排序、复制、删除、清空与有界撤销/重做；目标绑定几何上下文/点云摘要，点云/参数/标定变化标记待更新；右栏新增“打磨目标”标签；新增控制器与三档 QML 回归，`ctest` 5/5；面积、线贴面与批次交接待续 |
+| 2026-11-12 | V1.15.9 | 打磨面/线 P1.5–P1.7：平面拟合+占据网格面积/边界估计（孔洞不填充、曲面显示待计算）；手动线控制点选择/插点/移点/删除/反向/开闭合，编辑使旧校验失效；`fitSurfaceLine` 弦长采样投影检查支持/法向/禁磨区/间隙，跨孔与异常分类失败；新增纯计算/控制器/QML 回归，`ctest` 5/5；线宽/方向/所属面与批次交接待续 |
+| 2026-11-13 | V1.15.10 | 区域规划页布局调整：点云显示改为左侧正方形自适应视图，六步导航保留顶部；右侧改为“步骤/算子/操作/目标”四标签，工具、组合、显示开关、线编辑集中到“操作”标签，参数/目标在右侧滚动查看；三档分辨率与鼠标回归通过，未改处理算法 |
+| 2026-11-12 | 规划记录（P0 基础已实施） | 完成打磨面、手动打磨线及自动合模线/毛刺线功能规划；两种线方式均为必做。OpenSpec `plan-grinding-surface-and-line-selection` 保持活动，P0 契约/拾取/索引已实施，P0.1/P0.2 现场样件、P1–P3 待办；未合并主规格、未归档 |
+| 2026-11-12 | 文档维护 | 简化第 8 节关键实现要点，保留核心约定、能力状态与安全边界，详细实现改为文档索引；未改运行时代码 |
 
 > 更新约定：新增/修改代码后，在本表追加一行，记录日期、版本与改动要点。
 
 ## 11. 相关文档
+
+- `openspec/changes/plan-grinding-surface-and-line-selection/`：打磨面/线功能规划，手动与自动均需要；P0 基础已实施，其余待办
 
 - `README.md`：项目与编译说明
 - `openspec/config.yaml` 与 `openspec/changes/`：功能提案、设计、行为规格和开发任务；RSI 方案见 `openspec/changes/add-kuka-rsi-trajectory-control/`

@@ -77,6 +77,10 @@ int main(int argc, char *argv[])
     // RSI 连续轨迹协调器：默认为 demo，真实运动默认关闭（无真实输入/许可）。
     auto *rsiCtrl = new RsiTrajectoryController(machineCtrl, safetyCtrl, &app);
 
+    perceptionCtrl->setRecipeManager(recipeMgr);
+    // 标定应用/失效与相机品牌变化撤销离线坐标确认；不产生真实运动许可。
+    QObject::connect(calibrationCtrl, &CalibrationController::stateChanged, perceptionCtrl, &PerceptionController::invalidateCalibration);
+    QObject::connect(cameraCtrl, &CameraController::vendorChanged, perceptionCtrl, &PerceptionController::invalidateCalibration);
     auto *workflow = new WorkflowController(cameraCtrl, perceptionCtrl, planningCtrl,
                                              executionCtrl, safetyCtrl, taskMgr, &app);
 

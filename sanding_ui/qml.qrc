@@ -18,6 +18,13 @@
         <file>qml/components/TechButton.qml</file>
         <file>qml/components/Robot3DView.qml</file>
         <file>qml/components/RobotConnectionCard.qml</file>
+        <file>qml/components/PointCloudProcessingPanel.qml</file>
+        <file>qml/components/PointCloudParamField.qml</file>
+        <file>qml/components/InspectionParamField.qml</file>
+        <file>qml/components/InspectionToggle.qml</file>
+        <file>qml/components/PointCloudOperatorEditor.qml</file>
+        <file>qml/components/PanelSectionHeader.qml</file>
+        <file>qml/components/ProcessingStatBar.qml</file>
         <file>qml/pages/DashboardPage.qml</file>
         <file>qml/pages/CalibrationPage.qml</file>
         <file>qml/pages/ScanPage.qml</file>

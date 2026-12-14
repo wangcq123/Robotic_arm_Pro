@@ -84,6 +84,8 @@ set(UI_HEADERS
     ${UI_INCLUDE_DIR}/sanding_ui/camera_backend_rvc.h
     ${UI_INCLUDE_DIR}/sanding_ui/camera_controller.h
     ${UI_INCLUDE_DIR}/sanding_ui/perception_controller.h
+    ${UI_INCLUDE_DIR}/sanding_ui/point_cloud_processing.h
+    ${UI_INCLUDE_DIR}/sanding_ui/grinding_target.h
     ${UI_INCLUDE_DIR}/sanding_ui/planning_controller.h
     ${UI_INCLUDE_DIR}/sanding_ui/force_controller.h
     ${UI_INCLUDE_DIR}/sanding_ui/execution_controller.h
@@ -110,6 +112,11 @@ set(UI_SOURCES
     ${UI_SOURCE_DIR}/src/camera_backend_rvc.cpp
     ${UI_SOURCE_DIR}/src/camera_controller.cpp
     ${UI_SOURCE_DIR}/src/perception_controller.cpp
+    ${UI_SOURCE_DIR}/src/perception_inspection.cpp
+    ${UI_SOURCE_DIR}/src/point_cloud_processing.cpp
+    ${UI_SOURCE_DIR}/src/grinding_target.cpp
+    ${UI_SOURCE_DIR}/src/point_cloud_inspection.cpp
+    ${UI_SOURCE_DIR}/src/point_cloud_io.cpp
     ${UI_SOURCE_DIR}/src/planning_controller.cpp
     ${UI_SOURCE_DIR}/src/force_controller.cpp
     ${UI_SOURCE_DIR}/src/execution_controller.cpp
@@ -268,6 +275,33 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME workflow COMMAND tst_workflow)
     set_tests_properties(workflow PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;XDG_CACHE_HOME=/tmp/sanding-ui-test-cache")
+
+    # 点云纯计算与文件 IO 回归，不初始化任何厂商 SDK。
+    add_executable(tst_point_cloud tests/tst_point_cloud.cpp
+        ${UI_SOURCE_DIR}/src/point_cloud_processing.cpp
+        ${UI_SOURCE_DIR}/src/point_cloud_inspection.cpp
+        ${UI_SOURCE_DIR}/src/grinding_target.cpp
+        ${UI_SOURCE_DIR}/src/point_cloud_io.cpp)
+    target_include_directories(tst_point_cloud PRIVATE ${UI_INCLUDE_DIR})
+    target_link_libraries(tst_point_cloud PRIVATE Qt5::Core Qt5::Test)
+    if(EXISTS "${QT_RUNTIME_LIBRARY_DIR}/libstdc++.so.6")
+        target_link_libraries(tst_point_cloud PRIVATE "${QT_RUNTIME_LIBRARY_DIR}/libstdc++.so.6")
+        target_link_options(tst_point_cloud PRIVATE "-Wl,--disable-new-dtags")
+    endif()
+    add_test(NAME point_cloud COMMAND tst_point_cloud)
+    set_tests_properties(point_cloud PROPERTIES TIMEOUT 60)
+
+    # 打磨目标契约、序列化与有界空间索引回归，不依赖相机/UI。
+    add_executable(tst_grinding_target tests/tst_grinding_target.cpp
+        ${UI_SOURCE_DIR}/src/grinding_target.cpp)
+    target_include_directories(tst_grinding_target PRIVATE ${UI_INCLUDE_DIR})
+    target_link_libraries(tst_grinding_target PRIVATE Qt5::Core Qt5::Test)
+    if(EXISTS "${QT_RUNTIME_LIBRARY_DIR}/libstdc++.so.6")
+        target_link_libraries(tst_grinding_target PRIVATE "${QT_RUNTIME_LIBRARY_DIR}/libstdc++.so.6")
+        target_link_options(tst_grinding_target PRIVATE "-Wl,--disable-new-dtags")
+    endif()
+    add_test(NAME grinding_target COMMAND tst_grinding_target)
+    set_tests_properties(grinding_target PROPERTIES TIMEOUT 120)
 
     # 不依赖相机 SDK 的 RSI 离线回归测试。
     add_executable(tst_rsi tests/tst_rsi.cpp)

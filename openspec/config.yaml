@@ -49,8 +49,8 @@ context: |
 
   ## 当前实现现状（编写规格时区分真实与演示）
   - 真实实现：相机后端（RVC/ALSON）与异步编排、STEP 几何解析与缓存、
-    TCP 四点法与手眼 Tsai-Lenz 标定数学、七步工作流状态协调。
-  - 骨架/模拟：machine、perception、planning、force、execution、task、logger 等
+    TCP 四点法与手眼 Tsai-Lenz 标定数学、七步工作流状态协调、在线/离线结构光点云预处理与候选区域。
+  - 骨架/模拟：machine、planning、force、execution、task、logger 等
     尚无真实 KUKA/力控/运动通信；safety/execution 有演示软件联锁，但无真实 PLC/安全输入。
   - 演示结果必须明确标记 mode=demo 与 hardwareValidated=false；不得把演示
     当作真实打磨验收结果。

@@ -3,114 +3,169 @@ import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
 
 Rectangle {
+    id: stepBar
     color: Theme.bgCardTop
     border.color: Theme.borderMuted
-    ColumnLayout {
+    border.width: 1
+    radius: Theme.radiusMedium * UiMetrics.uiScale
+
+    property var stepEntries: WorkflowController.steps
+
+    Row {
         anchors.fill: parent
-        anchors.margins: Theme.space12 * UiMetrics.uiScale
+        anchors.leftMargin: Theme.space12 * UiMetrics.uiScale
+        anchors.rightMargin: Theme.space12 * UiMetrics.uiScale
         spacing: Theme.space8 * UiMetrics.uiScale
-        Text {
-            text: "操作流程"
-            color: Theme.textPrimary
-            font.bold: true
-            font.pixelSize: Theme.fontSizeCardTitle * UiMetrics.uiScale
+
+        ColumnLayout {
+            id: stepTitle
+            width: 88 * UiMetrics.uiScale
+            spacing: Theme.space4 * UiMetrics.uiScale
+
+            Text {
+                text: "免示教向导"
+                color: Theme.textTitle
+                font.bold: true
+                font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale
+            }
+            Text {
+                text: "演示 · 非真实运动"
+                color: Theme.warningAmber
+                font.pixelSize: Theme.fontSizeUnit * UiMetrics.uiScale
+                elide: Text.ElideRight
+                Layout.fillWidth: true
+            }
         }
-        Text {
-            Layout.fillWidth: true
-            text: "演示模式 · 未接入真实运动"
-            wrapMode: Text.WordWrap
-            color: Theme.statusWarning
-            font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale
-        }
-        ListView {
-            id: stepList
-            Layout.fillWidth: true
-            Layout.fillHeight: true
+
+        Item {
+            id: stepItems
+            width: Math.max(0, parent.width - stepTitle.width - stepActions.width - 2 * parent.spacing)
+            height: parent.height
             clip: true
-            spacing: Theme.space8 * UiMetrics.uiScale
-            model: WorkflowController.steps
-            ScrollBar.vertical: ScrollBar {}
-            delegate: ItemDelegate {
-                padding: Theme.space8 * UiMetrics.uiScale
-                width: stepList.width
-                height: 48 * UiMetrics.uiScale
-                enabled: modelData.available
-                onClicked: WorkflowController.openStep(index)
-                background: Rectangle {
-                    radius: ((Theme.radiusSmall) * UiMetrics.uiScale)
-                    color: modelData.active ? Theme.primaryCyanSoft : "transparent"
-                    border.color: modelData.active ? Theme.accent : Theme.divider
-                }
-                contentItem: RowLayout {
-                    spacing: Theme.space12 * UiMetrics.uiScale
-                    Rectangle {
-                        Layout.preferredWidth: 32 * UiMetrics.uiScale
-                        Layout.preferredHeight: width
-                        radius: width / 2
-                        color: modelData.done ? Theme.statusNormal : Theme.bgPanel2
-                        border.color: modelData.active ? Theme.accent : Theme.divider
-                        Text {
-                            anchors.centerIn: parent
-                            text: index + 1
-                            color: Theme.textPrimary
-                            font.pixelSize: Theme.fontSizeNormal * UiMetrics.uiScale
-                            font.bold: true
+
+            Repeater {
+                id: stepRepeater
+                objectName: "workflowStepRepeater"
+                model: 7
+
+                delegate: Item {
+                    objectName: "workflowStep"
+                    readonly property var stepEntry: stepBar.stepEntries[index]
+                    x: index * width
+                    width: stepItems.width / Math.max(1, stepRepeater.count)
+                    height: stepItems.height
+
+                    ItemDelegate {
+                        id: stepDelegate
+                        anchors.left: parent.left
+                        anchors.top: parent.top
+                        width: parent.width - (index < stepRepeater.count - 1 ? 12 * UiMetrics.uiScale : 0)
+                        height: parent.height
+                        padding: 0
+                        enabled: stepEntry.available
+                        hoverEnabled: true
+                        onClicked: WorkflowController.openStep(index)
+
+                        background: Rectangle {
+                            radius: Theme.radiusSmall * UiMetrics.uiScale
+                            color: stepEntry.active ? Theme.primaryCyanSoft
+                                   : stepDelegate.hovered ? Theme.bgElevated : "transparent"
+                            border.color: stepEntry.active ? Theme.primaryCyanBorder : "transparent"
+                            border.width: 1
+                        }
+
+                        contentItem: RowLayout {
+                            spacing: Theme.space4 * UiMetrics.uiScale
+
+                            Rectangle {
+                                Layout.preferredWidth: 24 * UiMetrics.uiScale
+                                Layout.preferredHeight: 24 * UiMetrics.uiScale
+                                Layout.alignment: Qt.AlignVCenter
+                                radius: width / 2
+                                color: stepEntry.done ? Theme.successGreenSoft
+                                       : stepEntry.active ? Theme.primaryBlue : Theme.bgElevated
+                                border.color: stepEntry.done ? Theme.successGreen
+                                              : stepEntry.active ? Theme.primaryCyan : Theme.borderMuted
+                                border.width: 1
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: stepEntry.done ? "✓" : index + 1
+                                    color: stepEntry.done ? Theme.successGreen : Theme.textTitle
+                                    font.family: UiMetrics.fontFamilyMono
+                                    font.bold: true
+                                    font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale
+                                }
+                            }
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                spacing: 0
+                                visible: !rootWindow.narrowMode
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: stepEntry.name
+                                    color: stepEntry.available ? Theme.textTitle : Theme.textUnit
+                                    font.bold: stepEntry.active
+                                    font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: stepEntry.status
+                                    color: stepEntry.active ? Theme.primaryCyan : Theme.textLabel
+                                    font.pixelSize: Theme.fontSizeUnit * UiMetrics.uiScale
+                                    elide: Text.ElideRight
+                                }
+                            }
                         }
                     }
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: Theme.space4 * UiMetrics.uiScale
-                        Text {
-                            Layout.fillWidth: true
-                            text: modelData.name
-                            color: modelData.available ? Theme.textPrimary : Theme.textDisabled
-                            font.pixelSize: Theme.fontSizeNormal * UiMetrics.uiScale
-                            elide: Text.ElideRight
-                        }
-                        Text {
-                            Layout.fillWidth: true
-                            text: modelData.status
-                            color: modelData.active ? Theme.accent : Theme.textSecondary
-                            font.pixelSize: Theme.fontSizeUnit * UiMetrics.uiScale
-                            elide: Text.ElideRight
-                        }
+
+                    Rectangle {
+                        visible: index < stepRepeater.count - 1
+                        anchors.right: parent.right
+                        anchors.rightMargin: Theme.space4 * UiMetrics.uiScale
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Theme.space4 * UiMetrics.uiScale
+                        height: 1
+                        color: stepEntry.done ? Theme.successGreenBorder : Theme.borderMuted
                     }
                 }
             }
         }
-        Text {
-            Layout.fillWidth: true
-            text: WorkflowController.message
-            color: Theme.textSecondary
-            font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale
-            wrapMode: Text.Wrap
-        }
+
         RowLayout {
-            Layout.fillWidth: true
+            id: stepActions
+            spacing: Theme.space4 * UiMetrics.uiScale
+
             TechButton {
                 objectName: "refreshWorkflow"
-                text: "刷新状态"
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
+                text: rootWindow.narrowMode ? "刷新" : "刷新状态"
+                Layout.preferredWidth: 96 * UiMetrics.uiScale
+                Layout.preferredHeight: Theme.heightControl * UiMetrics.uiScale
                 onClicked: WorkflowController.refresh()
             }
             TechButton {
                 objectName: "backWorkflow"
-                text: "回退一步"
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
+                text: rootWindow.narrowMode ? "回退" : "回退一步"
+                Layout.preferredWidth: 96 * UiMetrics.uiScale
+                Layout.preferredHeight: Theme.heightControl * UiMetrics.uiScale
                 enabled: WorkflowController.canGoBack
                 onClicked: WorkflowController.goBack()
             }
-        }
-        TechButton {
-            objectName: "restartWorkflow"
-            text: "重新开始"
-            Layout.fillWidth: true
-            enabled: !WorkflowController.busy
-            onClicked: restartDialog.open()
+            TechButton {
+                objectName: "restartWorkflow"
+                text: rootWindow.narrowMode ? "重启" : "重新开始"
+                Layout.preferredWidth: 96 * UiMetrics.uiScale
+                Layout.preferredHeight: Theme.heightControl * UiMetrics.uiScale
+                enabled: !WorkflowController.busy
+                onClicked: restartDialog.open()
+            }
         }
     }
+
     ConfirmDialog {
         id: restartDialog
         parent: Overlay.overlay

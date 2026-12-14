@@ -54,10 +54,12 @@ class ThemeProvider : public QObject
     Q_PROPERTY(QColor bgCanvas     READ bgCanvas     CONSTANT)
     Q_PROPERTY(QColor bgCardTop    READ bgCardTop    CONSTANT)
     Q_PROPERTY(QColor bgCardBottom READ bgCardBottom CONSTANT)
+    Q_PROPERTY(QColor bgElevated   READ bgElevated   CONSTANT)
     Q_PROPERTY(QColor bgSlot       READ bgSlot       CONSTANT)
     Q_PROPERTY(QColor bgHudOverlay READ bgHudOverlay CONSTANT)
 
     // ── 语义与发光色 ──────────────────────────────
+    Q_PROPERTY(QColor primaryBlue    READ primaryBlue    CONSTANT)
     Q_PROPERTY(QColor primaryCyan    READ primaryCyan    CONSTANT)
     Q_PROPERTY(QColor successGreen   READ successGreen   CONSTANT)
     Q_PROPERTY(QColor warningAmber   READ warningAmber   CONSTANT)
@@ -113,7 +115,7 @@ public:
     QColor accentHover() const { return QColor("#4ADBFF"); }
     QColor accentPress() const { return QColor("#0090F0"); }
     QColor accentSoft()  const { return primaryCyan(); }
-    QColor accentDeep()  const { return QColor("#0088E8"); }
+    QColor accentDeep()  const { return primaryBlue(); }
     QColor glowColor()   const { return primaryCyan(); }
     QColor bgGlow()      const { return QColor("#062A52"); }
     QColor statusNormal()  const { return successGreen(); }
@@ -135,18 +137,20 @@ public:
     int radiusLarge()  const { return 8; }
 
     // 背景层级
-    QColor bgCanvas()     const { return QColor("#050A10"); }
+    QColor bgCanvas()     const { return QColor("#070D17"); }
     QColor bgCardTop()    const { return QColor("#0E1A2B"); }
-    QColor bgCardBottom() const { return QColor("#08111C"); }
-    QColor bgSlot()       const { return QColor("#060D16"); }
-    QColor bgHudOverlay() const { return QColor(10, 22, 36, 179); } // 70%
+    QColor bgCardBottom() const { return QColor("#0A1422"); }
+    QColor bgElevated()   const { return QColor("#162842"); }
+    QColor bgSlot()       const { return QColor("#070D17"); }
+    QColor bgHudOverlay() const { return QColor(14, 26, 43, 230); } // 90%
 
     // 语义色
+    QColor primaryBlue()  const { return QColor("#00A8FF"); }
     QColor primaryCyan()  const { return QColor("#00E5FF"); }
-    QColor successGreen() const { return QColor("#00FF9D"); }
-    QColor warningAmber() const { return QColor("#FFB020"); }
-    QColor dangerRed()    const { return QColor("#FF4D4F"); }
-    QColor borderMuted()  const { return QColor("#162C46"); }
+    QColor successGreen() const { return QColor("#00E676"); }
+    QColor warningAmber() const { return QColor("#FFB300"); }
+    QColor dangerRed()    const { return QColor("#FF1744"); }
+    QColor borderMuted()  const { return QColor("#1E3452"); }
     QColor primaryCyanSoft()   const { return withAlpha(primaryCyan(), 0x26); }
     QColor primaryCyanBorder() const { return withAlpha(primaryCyan(), 0x73); }
     QColor successGreenSoft()   const { return withAlpha(successGreen(), 0x26); }
@@ -157,10 +161,10 @@ public:
     QColor dangerRedBorder() const { return withAlpha(dangerRed(), 0x73); }
 
     // 文字层级
-    QColor textTitle() const { return QColor("#E6F4FF"); }
+    QColor textTitle() const { return QColor("#F0F6FC"); }
     QColor textBody()  const { return QColor("#C4D9ED"); }
-    QColor textLabel() const { return QColor("#7A99B8"); }
-    QColor textUnit()  const { return QColor("#4B6B8A"); }
+    QColor textLabel() const { return QColor("#8B9EB7"); }
+    QColor textUnit()  const { return QColor("#6686A8"); }
 
     // 字号层级
     int fontSizeMetric() const { return 22; }
@@ -173,8 +177,8 @@ public:
     int space16() const { return 16; }
     int space24() const { return 24; }
     int space32() const { return 32; }
-    int heightTopBar()         const { return 48; }
-    int heightStatusBar()      const { return 56; }
+    int heightTopBar()         const { return 56; }
+    int heightStatusBar()      const { return 32; }
     int heightPanelHeader()    const { return 36; }
     int heightControl()        const { return 32; }
     int heightControlPrimary() const { return 36; }

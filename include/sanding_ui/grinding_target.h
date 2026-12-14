@@ -1,0 +1,315 @@
+#ifndef GRINDING_TARGET_H
+#define GRINDING_TARGET_H
+
+/**
+ * @file grinding_target.h
+ * @brief 打磨目标（面/线）数据契约、版本上下文与有界空间索引。
+ *
+ * 本模块只做纯数据校验、序列化与几何查询，不依赖相机 SDK、Qt GUI 或 QML。
+ * 目标几何统一使用工件坐标系 workpiece、毫米；源坐标系通过 T_workpiece_source 绑定。
+ * 选择目标不改写预处理输入，也不生成机器人轨迹。
+ */
+#include "sanding_ui/camera_backend.h"
+
+#include <QByteArray>
+#include <QString>
+#include <QVariantMap>
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <unordered_map>
+#include <vector>
+
+namespace sanding_ui {
+
+constexpr int kGrindingTargetSchemaVersion = 1;
+constexpr int kMaxTargetPoints = 2000000;
+constexpr int kMaxTargetCount = 4096;
+constexpr int kMaxControlPoints = 100000;
+
+/** @brief 目标引用的几何与版本上下文；任何字段变化都使依赖目标失效。 */
+struct GeometryContext {
+    QString taskId;
+    quint64 inputRevision = 0;
+    quint64 parametersRevision = 0;
+    quint64 calibrationRevision = 0;
+    quint64 geometryRevision = 0;
+    QString geometryDigest;
+    QString sourceFrame = QStringLiteral("source");
+    QString targetFrame = QStringLiteral("workpiece");
+    QString sourceUnit = QStringLiteral("mm");
+    std::array<double, 6> pose{{0, 0, 0, 0, 0, 0}}; // T_workpiece_source：Rz(A)Ry(B)Rx(C)+XYZ
+    QString algorithmVersion = QStringLiteral("grinding-target-v1");
+
+    bool validate(QString &error) const;
+    QVariantMap toVariant() const;
+    static bool fromVariant(const QVariantMap &value, GeometryContext &context, QString &error);
+};
+
+/** @brief 可见拾取请求；只接受与操作员实际所见渲染帧一致的请求。 */
+struct PickRequest {
+    quint64 requestId = 0;
+    quint64 frameId = 0;
+    quint64 cloudRevision = 0;
+    QString layer; // processed / raw
+    double u = 0.0; // 图像内容矩形内归一化坐标
+    double v = 0.0;
+    bool validate(QString &error) const;
+};
+
+/** @brief 可见拾取结果；pointIndex 绑定请求帧的处理点集。 */
+struct PickResult {
+    bool ok = false;
+    QString status; // hit / blank / ambiguous / stale / invalid
+    QString message;
+    quint64 requestId = 0;
+    quint64 frameId = 0;
+    quint64 cloudRevision = 0;
+    int pointIndex = -1;
+    std::array<double, 3> position{{0, 0, 0}};
+    bool ambiguous = false;
+    QVariantMap toVariant() const;
+};
+
+enum class GrindingTargetKind { Face, Line };
+enum class GrindingTargetState { Draft, Ready, Confirmed, Invalid, Stale };
+
+QString grindingTargetKindName(GrindingTargetKind kind);
+bool grindingTargetKindFromName(const QString &name, GrindingTargetKind &kind);
+QString grindingTargetStateName(GrindingTargetState state);
+
+/** @brief 目标局部质量结论；不含运动许可。 */
+struct TargetQuality {
+    bool checked = false;
+    bool passed = false;
+    QString ruleId;
+    QString message;
+    double lengthMm = 0.0;
+    double areaMm2 = -1.0; // 负值表示待计算/无有效依据。
+    int boundaryCount = 0;
+};
+
+/** @brief 面或线目标；线与面共享公共字段，线专用字段在 kind=Line 时有效。 */
+struct GrindingTarget {
+    QString id;
+    QString name;
+    GrindingTargetKind kind = GrindingTargetKind::Face;
+    GrindingTargetState state = GrindingTargetState::Draft;
+    bool enabled = true;
+    int order = 0;
+    GeometryContext context;
+    QString selectionMode; // rect / polygon / seed / manual / auto
+    QString source;        // manual / auto
+    QString candidateId;   // 自动候选来源标识
+    std::vector<int> pointIndices;
+    std::vector<std::array<double, 3>> controlPoints;
+    std::vector<std::array<double, 3>> sampledPoints; ///< 贴面拟合后的有序采样点。
+    std::array<double, 3> normalSide{{0, 0, 1}};
+    double widthMm = -1.0;
+    bool closed = false;
+    bool reversed = false;
+    double lengthMm = 0.0;
+    double areaMm2 = -1.0;
+    QString areaMethod = QStringLiteral("unavailable");
+    TargetQuality quality;
+
+    bool validate(QString &error) const;
+    QVariantMap toVariant() const;
+    static bool fromVariant(const QVariantMap &value, GrindingTarget &target, QString &error);
+};
+
+/** @brief 自动识别候选；评分只是可解释的几何排序分，不是缺陷概率。 */
+struct FeatureCandidate {
+    QString id;
+    GrindingTargetKind kind = GrindingTargetKind::Line;
+    QString featureType; // parting_line / burr_line
+    double score = 0.0;
+    QString algorithmVersion;
+    std::vector<std::array<double, 3>> controlPoints;
+    std::vector<std::array<double, 3>> evidencePoints;
+    bool hasBranch = false;
+    bool hasGap = false;
+    double lengthMm = 0.0;
+    double maxGapMm = 0.0;
+
+    bool validate(QString &error) const;
+    QVariantMap toVariant() const;
+    static bool fromVariant(const QVariantMap &value, FeatureCandidate &candidate, QString &error);
+};
+
+/** @brief 已确认的启用目标批次；仅用于离线交接，不含执行许可。 */
+struct ConfirmedTargetBundle {
+    int schemaVersion = kGrindingTargetSchemaVersion;
+    GeometryContext context;
+    quint64 selectionRevision = 0;
+    QString createdAt;
+    QString mode = QStringLiteral("offline");
+    bool hardwareValidated = false;
+    std::vector<GrindingTarget> targets;
+
+    bool validate(QString &error) const;
+    QVariantMap toVariant() const;
+    static bool fromVariant(const QVariantMap &value, ConfirmedTargetBundle &bundle, QString &error);
+};
+
+/** @brief 点云内容摘要，用于目标恢复和版本绑定。 */
+QString pointCloudDigest(const BackendPointCloud &cloud);
+/** @brief 使用 T_workpiece_source 将源坐标点/向量变换到工件坐标。 */
+std::array<double, 3> grindingTransformPoint(const GeometryContext &context,
+                                             const std::array<double, 3> &point,
+                                             bool inverse = false);
+
+/** @brief 选面草稿中的一个连通面；只保存真实点序号，不用包围盒代替选区。 */
+struct FaceComponent {
+    std::vector<int> pointIndices;
+    std::array<double, 3> min{{0, 0, 0}}, max{{0, 0, 0}};
+    bool small = false; ///< 点数低于建议门限，仅提示，不静默丢弃。
+    bool areaValid = false;
+    double areaMm2 = -1.0, areaResidualMm = 0.0;
+    QString areaMethod = QStringLiteral("unavailable");
+    int boundaryCount = 0;
+    std::vector<std::array<double, 3>> boundaryPoints;
+    int pointCount() const { return int(pointIndices.size()); }
+};
+
+/** @brief 面边界/面积估计结果；平面网格投影为估计值，不代表真实曲面面积。 */
+struct FaceAreaResult {
+    bool valid = false, cancelled = false;
+    QString method = QStringLiteral("unavailable");
+    QString error;
+    double areaMm2 = -1.0, residualMm = 0.0;
+    int cellCount = 0, boundaryCount = 0;
+    std::vector<std::array<double, 3>> boundaryPoints;
+};
+
+/**
+ * @brief 估计面目标边界与面积。
+ *
+ * 先对点集做平面拟合；残差超过阈值时返回 `unavailable_curved`，不伪造曲面面积。
+ * 通过时在拟合平面内做有界占据网格，面积 = 占据格数 × 格面积；内部空洞不计入。
+ */
+FaceAreaResult estimateFaceArea(const BackendPointCloud &cloud, const std::vector<int> &pointIndices,
+                                double cellMm, double maxResidualMm, int maxBoundaryPoints,
+                                const std::shared_ptr<std::atomic_bool> &cancel = {});
+
+/** @brief 源/工件坐标系中的轴对齐排除区（禁磨区/保护面）。 */
+struct TargetBox {
+    std::array<double, 3> min{{0, 0, 0}}, max{{0, 0, 0}};
+    bool valid(QString &error) const;
+    bool contains(const std::array<double, 3> &point) const;
+};
+
+/** @brief 贴面线拟合结果；samplePoints 为实际验证后的三维采样点。 */
+struct LineFitResult {
+    bool ok = false, cancelled = false;
+    QString error;
+    quint64 requestId = 0;
+    double lengthMm = 0.0, maxProjectionMm = 0.0, maxGapMm = 0.0;
+    int unsupportedSamples = 0, excludedSamples = 0, normalFailures = 0, gapFailures = 0;
+    std::vector<std::array<double, 3>> samplePoints;
+};
+
+/**
+ * @brief 沿受支持表面对有顺序控制点做弦长采样与整段校验。
+ *
+ * 每个采样点必须在 `maxProjectionMm` 内找到表面点，并满足邻域支持、法向连续性、
+ * 禁磨区与相邻采样最大间隙；跨孔/跨空返回失败，不自动架桥。
+ */
+LineFitResult fitSurfaceLine(const BackendPointCloud &cloud,
+                             const std::vector<std::array<double, 3>> &controlPoints,
+                             bool closed, double sampleStepMm, double maxProjectionMm,
+                             double maxGapMm, double maxNormalAngleDeg, int minNeighbors,
+                             qint64 maxChecks,
+                             const std::vector<TargetBox> &exclusions = {},
+                             const std::shared_ptr<std::atomic_bool> &cancel = {});
+
+struct FaceComponentSplit {
+    bool ok = false, cancelled = false, truncated = false;
+    QString error;
+    int inputCount = 0, componentCount = 0;
+    qint64 checks = 0;
+    quint64 requestId = 0;
+    std::vector<FaceComponent> components;
+};
+
+struct FaceSeedExpansion {
+    bool ok = false, cancelled = false, truncated = false;
+    QString error;
+    int seedIndex = -1;
+    int boundaryCount = 0, edgeCount = 0, excludedCount = 0;
+    qint64 checks = 0;
+    quint64 requestId = 0;
+    std::vector<int> pointIndices;
+};
+
+/**
+ * @brief 从可见种子点沿局部邻接扩展打磨面草稿。
+ *
+ * 扩展在半径邻接和法向连续性约束下进行；无足够邻点、法向突变、排除区、
+ * 点数或预算上限都会停止并记录原因。结果只包含真实点序号。
+ */
+FaceSeedExpansion expandFaceSeed(const BackendPointCloud &cloud, int seedIndex,
+                                 double connectRadiusMm, double maxNormalAngleDeg,
+                                 int minNeighbors, double boundaryRatio, int maxPoints, qint64 maxChecks,
+                                 const std::vector<TargetBox> &exclusions = {},
+                                 const std::shared_ptr<std::atomic_bool> &cancel = {});
+
+/**
+ * @brief 按空间邻接把可见点拆分为连通面。
+ * @param connectRadiusMm 邻接半径；来自配置并有界校验。
+ * @param minPoints 建议最小支持点数，低于该值只标记 small，不丢弃。
+ * @param maxComponents 输出面数上限，超出时保留最大面并报告截断。
+ */
+FaceComponentSplit splitFaceComponents(const BackendPointCloud &cloud,
+                                       const std::vector<int> &pointIndices,
+                                       double connectRadiusMm, int minPoints,
+                                       int maxComponents, qint64 maxChecks,
+                                       const std::shared_ptr<std::atomic_bool> &cancel = {});
+
+/** @brief 有界空间索引；用于邻域扩展、线贴合和自动候选。 */
+class TargetSpatialIndex {
+public:
+    struct Options {
+        double cellMm = 5.0;
+        int maxPoints = 500000;
+        qint64 maxChecks = 20000000;
+    };
+
+    /**
+     * @brief 建立索引。subset 为空时使用全部有限点。
+     * @return 成功返回 true；超限、取消或非法输入返回 false 并写入 error。
+     */
+    bool build(const BackendPointCloud &cloud, const std::vector<int> &subset,
+               const Options &options, QString &error,
+               const std::shared_ptr<std::atomic_bool> &cancel = {});
+    /** @brief 半径查询，返回原始点序号；工作量超过预算时失败。 */
+    bool queryRadius(const std::array<double, 3> &center, double radiusMm,
+                     std::vector<int> &indices, QString &error,
+                     const std::shared_ptr<std::atomic_bool> &cancel = {}) const;
+    int pointCount() const { return int(m_points.size()); }
+    qint64 checks() const { return m_checks; }
+    bool budgetExceeded() const { return m_budgetExceeded; }
+
+private:
+    struct CellKey {
+        int x = 0, y = 0, z = 0;
+        bool operator==(const CellKey &other) const {
+            return x == other.x && y == other.y && z == other.z;
+        }
+    };
+    struct CellHash {
+        size_t operator()(const CellKey &key) const;
+    };
+
+    std::vector<std::array<double, 3>> m_points;
+    std::vector<int> m_ids;
+    std::unordered_map<CellKey, std::vector<int>, CellHash> m_cells;
+    Options m_options;
+    mutable qint64 m_checks = 0;
+    mutable bool m_budgetExceeded = false;
+};
+
+} // namespace sanding_ui
+
+#endif // GRINDING_TARGET_H
