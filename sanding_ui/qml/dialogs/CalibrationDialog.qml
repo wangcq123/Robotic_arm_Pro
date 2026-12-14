@@ -445,7 +445,7 @@ Dialog {
                         font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
                     }
                     Text {
-                        text: "· 合成；手 手动；馈 反馈；均未经硬件验收"
+                        text: "· 合成演示；手 手动；馈 反馈；均未经硬件验收"
                         color: Theme.textDisabled
                         font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
                     }
@@ -489,10 +489,14 @@ Dialog {
                         elide: Text.ElideRight
                     }
                     Text {
+                        Layout.fillWidth: true
                         visible: CalibrationController.resultReady
                         text: "mode=demo，未经过真实设备验证"
+                              + (CalibrationController.tcpOrientationNote.length > 0
+                                 ? "；" + CalibrationController.tcpOrientationNote : "")
                         color: Theme.statusWarning
                         font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
+                        elide: Text.ElideRight
                     }
                 }
             }
@@ -563,6 +567,14 @@ Dialog {
                 Layout.fillWidth: true
                 enabled: CalibrationController.calibrationType !== ""
                 onClicked: CalibrationController.addSample()
+            }
+            TechButton {
+                text: "演示样本"
+                Layout.fillWidth: true
+                enabled: CalibrationController.calibrationType !== ""
+                onClicked: CalibrationController.addDemoSample()
+                ToolTip.visible: hovered
+                ToolTip.text: "追加合成演示样本（非真实数据，来源标记为合成），仅用于离线演示"
             }
             TechButton {
                 text: "撤销"

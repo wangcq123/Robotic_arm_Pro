@@ -39,6 +39,7 @@ namespace sanding_ui
         Q_PROPERTY(int sampleCount READ sampleCount NOTIFY stateChanged)
         Q_PROPERTY(int minSamples READ minSamples NOTIFY stateChanged)
         Q_PROPERTY(int maxSamples READ maxSamples NOTIFY stateChanged)
+        Q_PROPERTY(bool targetPoseAvailable READ targetPoseAvailable NOTIFY stateChanged)
         Q_PROPERTY(QString sampleHint READ sampleHint NOTIFY stateChanged)
         Q_PROPERTY(QString mounting READ mounting WRITE setMounting NOTIFY stateChanged)
         Q_PROPERTY(QVariantList samples READ samples NOTIFY stateChanged)
@@ -69,6 +70,7 @@ namespace sanding_ui
         Q_PROPERTY(QString handEyeResultSummary READ handEyeResultSummary NOTIFY stateChanged)
         Q_PROPERTY(QString tcpInvalidReason READ tcpInvalidReason NOTIFY stateChanged)
         Q_PROPERTY(QString handEyeInvalidReason READ handEyeInvalidReason NOTIFY stateChanged)
+        Q_PROPERTY(QString tcpOrientationNote READ tcpOrientationNote NOTIFY stateChanged)
 
     public:
         explicit CalibrationController(MachineController *machine = nullptr, QObject *parent = nullptr);
@@ -80,6 +82,8 @@ namespace sanding_ui
         int sampleCount() const { return m_type == Type::None ? 0 : active().samples.size(); }
         int minSamples() const;
         int maxSamples() const;
+        /** @brief 是否已设置待配对的标定板位姿（仅手眼采样使用） */
+        bool targetPoseAvailable() const { return m_type == Type::None ? false : active().hasTargetPose; }
         QString sampleHint() const;
         /** @brief 手眼安装方式："eye_in_hand"（眼在手上）/ "eye_to_hand"（眼在手外） */
         QString mounting() const { return m_mounting; }
@@ -119,13 +123,17 @@ namespace sanding_ui
         QString handEyeResultSummary() const { return m_handEye.resultSummary; }
         QString tcpInvalidReason() const { return m_tcp.invalidReason; }
         QString handEyeInvalidReason() const { return m_handEye.invalidReason; }
+        /** @brief TCP 结果姿态可用性说明；四点法只解位置，姿态不可用 */
+        QString tcpOrientationNote() const;
 
         /** @brief 开始 TCP 标定，仅清空 TCP 会话，不影响手眼会话 */
         Q_INVOKABLE void startTcpCalibration();
         /** @brief 开始手眼标定，仅清空手眼会话，不影响 TCP 会话 */
         Q_INVOKABLE void startHandEyeCalibration();
-        /** @brief 采集一个位姿样本（实盘应从 MachineController 读取当前位姿） */
+        /** @brief 采集一个位姿样本：仅接受真实法兰反馈，读取失败时报错且不生成样本 */
         Q_INVOKABLE void addSample();
+        /** @brief 追加一个显式演示样本（合成数据，非真实，仅用于离线演示与回归） */
+        Q_INVOKABLE void addDemoSample();
         /** @brief 手动输入完整 6 自由度法兰位姿并添加 TCP 样本 */
         Q_INVOKABLE void addManualSample(double x, double y, double z,
                                          double a, double b, double c);

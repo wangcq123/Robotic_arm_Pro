@@ -102,18 +102,22 @@ STEP 文件
 
 - **TCP 标定**：按完整位姿约束 `R_i·TCP+p_i=c` 求 TCP 平移与接触点，使用带列主元
   Householder QR 拒绝秩不足/近退化姿态；误差为各样本工具尖端位置的三维 RMS（毫米）。
-  仅计算 TCP 平移；输出 A/B/C=0 是演示工具方向占位，不是方向标定结果。
+  仅计算 TCP 平移；结果显式标注 `orientationAvailable=false`，A/B/C 的占位 0 不作为工具方向。
 - **手眼标定**：采集法兰位姿 `F`（基座→法兰）与标定板位姿 `T`（相机→标定板），
   由 `F X = Z T` 得 `A X = X B`，用 Tsai-Lenz 线性法求解 `X`（法兰→标定板），
   再取 `Z = F X T^{-1}` 均值得基座→相机；残差由 `Z^{-1} F X T^{-1}` 与单位阵偏差计算。
   法兰位姿经 `MachineController::flangePose()` 读取，标定板位姿经 `setTargetPose()` 配对。
 - 样本门槛与误差阈值来自 `device.yaml` 的 `calibration` 段；手眼建议 10–15 组。
+- 采集 `addSample()` 只接受 `MachineController::flangePose()` 的有效反馈；读取失败发出
+  `NO_REAL_POSE` 并拒绝采样，不静默合成。离线演示只能走显式入口 `addDemoSample()`，
+  来源记为 `synthetic`，并受同一最大样本数约束。
 - 两类标定均支持手动输入完整 6 自由度位姿添加样本；手眼需同时输入标定板位姿，
-  界面可一键读取当前法兰位姿，样本集合显示完整 6 自由度。
+  界面可一键读取当前法兰位姿，样本集合显示完整 6 自由度。`setTargetPose`/`clearTargetPose`
+  发出状态信号，界面据此刷新待配对状态。
 - 结果经 `QSaveFile` 原子写为本地 JSON；`hardwareValidated` 始终为 false；sampleData 逐项记录 synthetic/manual/feedback 来源。
 - 应用：TCP 经 `MachineController::applyToolFrame()` 保存为 `$TOOL`（真实 EKI 下发待接线），
   工具负载经 `applyToolLoad()` 保存为 `$LOAD`（质量 kg + 质心 mm）；TCP 结果含接触点（球心）
-  与半径，界面显示接触点及各样本到接触点距离。
+  与半径，界面显示接触点及各样本到接触点距离，并显示姿态不可用说明。
   手眼结果发射 `calibrationApplied`，真实 TF 发布待接线。
 
 ### 3.5 EKI 连接与操作确认
@@ -348,6 +352,7 @@ Qt 查找修复（V1.2.1）：在 find_package 前清除 `Qt5<组件>_DIR` 缓�
 | 2026-10-09 | V1.8 | 设备标定页拆为相机/机械臂标定/机械臂控制/参数四标签；CalibrationController 改为 TCP/手眼独立会话并支持设备变更失效；新增 RobotConnectionCard；对应 OpenSpec change 阶段3，EKI/安全/现场验证待办 |
 | 2026-10-23 | V1.12 | 赛博工业暗黑风视觉体系：令牌集中、组件降层、8px 栅格、字体回退、数值防抖与 QML 扫描回归 |
 | 2026-10-26 | V1.13 | 参考 HTML 原型重构工业控制台：全局横向七步向导、首页 3D/设备矩阵与任务工艺/演示曲线看板；新增完整风格规范，STEP 多视口加载串行进入 OCC |
+| 2026-12-14 | V1.15.11 | 校正标定样本真实性：`addSample` 仅接受真实法兰反馈、失败显式报错，新增显式演示入口 `addDemoSample`；样本上限硬约束；TCP 结果标注姿态不可用；标定板位姿变更发状态信号 |
 
 ## V1.6 联锁与数据可信度
 

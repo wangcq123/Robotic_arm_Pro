@@ -302,6 +302,16 @@ Item {
                         wrapMode: Text.Wrap
                         font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
                     }
+
+                    Text {
+                        Layout.fillWidth: true
+                        visible: CalibrationController.tcpResultReady
+                                 && CalibrationController.tcpOrientationNote.length > 0
+                        text: CalibrationController.tcpOrientationNote
+                        color: Theme.textDisabled
+                        wrapMode: Text.Wrap
+                        font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
+                    }
                 }
             }
 

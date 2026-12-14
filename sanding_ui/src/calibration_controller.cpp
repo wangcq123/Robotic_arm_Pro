@@ -487,6 +487,14 @@ namespace sanding_ui
         return m_type == Type::HandEye ? m_handEyeMaxSamples : 0;
     }
 
+    QString CalibrationController::tcpOrientationNote() const
+    {
+        if (!m_tcp.resultReady)
+            return QString();
+        // 姿态不可用来自四点法能力边界，不是配置或暂时性失败。
+        return QStringLiteral("姿态：不可用（四点法只解位置，未标定工具方向）");
+    }
+
     QString CalibrationController::sampleHint() const
     {
         if (m_type == Type::Tcp)
@@ -668,16 +676,22 @@ namespace sanding_ui
     void CalibrationController::setTargetPose(double x, double y, double z,
                                               double a, double b, double c)
     {
-        active().targetPosition = QVector3D(float(x), float(y), float(z));
-        active().targetA = a;
-        active().targetB = b;
-        active().targetC = c;
-        active().hasTargetPose = true;
+        Session &session = active();
+        session.targetPosition = QVector3D(float(x), float(y), float(z));
+        session.targetA = a;
+        session.targetB = b;
+        session.targetC = c;
+        session.hasTargetPose = true;
+        // 待配对位姿是采样前提，界面据此提示，变更时必须通知。
+        emit stateChanged();
     }
 
     void CalibrationController::clearTargetPose()
     {
+        if (!active().hasTargetPose)
+            return;
         active().hasTargetPose = false;
+        emit stateChanged();
     }
 
     bool CalibrationController::readMachinePose(QVector3D &position, double &a,
@@ -711,65 +725,71 @@ namespace sanding_ui
         double fa = 0.0, fb = 0.0, fc = 0.0;
         const bool realFlange = readMachinePose(flangePos, fa, fb, fc);
 
+        // 无真实法兰反馈时不再合成样本：采样失败必须显式暴露，
+        // 离线演示只能通过 addDemoSample() 的显式入口并标记为非真实来源。
+        if (!realFlange)
+        {
+            emit calibrationError(QStringLiteral("NO_REAL_POSE"),
+                                  QStringLiteral("未读取到有效法兰位姿，已拒绝采样；"
+                                                 "离线演示请使用“演示样本”（非真实数据）"));
+            return;
+        }
+
         if (m_type == Type::Tcp)
         {
-            if (realFlange)
-            {
-                Sample s;
-                s.position = flangePos;
-                s.a = fa;
-                s.b = fb;
-                s.c = fc;
-                s.source = "feedback";
-                if (!validateSample(s)) return;
-                invalidateResult();
-                active().samples.append(s);
-                emit stateChanged();
-            }
-            else
-            {
-                appendSyntheticSample();
-            }
+            Sample s;
+            s.position = flangePos;
+            s.a = fa;
+            s.b = fb;
+            s.c = fc;
+            s.source = "feedback";
+            if (!validateSample(s)) return;
+            invalidateResult();
+            active().samples.append(s);
         }
         else
         {
-            if (realFlange && !active().hasTargetPose)
+            if (!active().hasTargetPose)
             {
                 emit calibrationError(QStringLiteral("NO_TARGET_POSE"),
                                       QStringLiteral("缺少相机检测的标定板位姿，无法配对采样"));
                 return;
             }
-            if (realFlange)
-            {
-                Sample s;
-                s.position = flangePos;
-                s.a = fa;
-                s.b = fb;
-                s.c = fc;
-                s.targetPosition = active().targetPosition;
-                s.targetA = active().targetA;
-                s.targetB = active().targetB;
-                s.targetC = active().targetC;
-                s.hasTarget = true;
-                s.source = "feedback";
-                if (!validateSample(s)) return;
-                invalidateResult();
-                active().samples.append(s);
-                active().hasTargetPose = false;
-                emit stateChanged();
-            }
-            else
-            {
-                appendSyntheticSample();
-                active().hasTargetPose = false;
-            }
+            Sample s;
+            s.position = flangePos;
+            s.a = fa;
+            s.b = fb;
+            s.c = fc;
+            s.targetPosition = active().targetPosition;
+            s.targetA = active().targetA;
+            s.targetB = active().targetB;
+            s.targetC = active().targetC;
+            s.hasTarget = true;
+            s.source = "feedback";
+            if (!validateSample(s)) return;
+            invalidateResult();
+            active().samples.append(s);
+            active().hasTargetPose = false;
         }
 
-        if (sampleCount() >= minSamples())
-            setStatus(QStringLiteral("已采集 %1 组数据，达到最小样本数，可以计算。").arg(sampleCount()));
-        else
-            setStatus(QStringLiteral("已采集 %1 组，还需 %2 组（建议 %3）。")
-                          .arg(sampleCount()).arg(minSamples() - sampleCount()).arg(sampleHint()));
+        updateSampleStatus();
+    }
+
+    void CalibrationController::addDemoSample()
+    {
+        if (m_type == Type::None)
+        {
+            emit calibrationError(QStringLiteral("NO_TYPE"), QStringLiteral("请先选择标定类型"));
+            return;
+        }
+        if (m_busy)
+            return;
+
+        const int before = sampleCount();
+        appendSyntheticSample();
+        // 仅在样本确实加入后更新提示，上限拒绝或非法值失败保持原状态。
+        if (sampleCount() > before)
+            updateSampleStatus();
     }
 
     void CalibrationController::invalidateResult()
@@ -1062,6 +1082,7 @@ namespace sanding_ui
             s.a = a;
             s.b = b;
             s.c = c;
+            s.source = "synthetic";
         }
         else
         {
@@ -1176,6 +1197,10 @@ namespace sanding_ui
         active().result = QVariantMap{
             {"type", "tcp"}, {"x", solution[0]}, {"y", solution[1]}, {"z", solution[2]},
             {"a", 0.0}, {"b", 0.0}, {"c", 0.0},
+            // 四点法只约束工具尖端位置，无法确定工具方向：
+            // 显式标注姿态不可用，避免把占位 0 当作真实姿态结果。
+            {"orientationAvailable", false},
+            {"orientationNote", "四点法只解位置，工具姿态不可用（未标定方向）"},
             {"contactX", solution[3]}, {"contactY", solution[4]}, {"contactZ", solution[5]},
             {"radiusMm", radius}, {"massKg", m_toolMass},
             {"cogX", m_toolCogX}, {"cogY", m_toolCogY}, {"cogZ", m_toolCogZ},

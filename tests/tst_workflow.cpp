@@ -289,7 +289,7 @@ private slots:
         calibration.startTcpCalibration();
         QCOMPARE(calibration.calibrationType(), QString("tcp"));
         QCOMPARE(calibration.minSamples(), 4);
-        for (int i = 0; i < 4; ++i) calibration.addSample();
+        for (int i = 0; i < 4; ++i) calibration.addDemoSample();
         QCOMPARE(calibration.sampleCount(), 4);
         calibration.compute();
         QVERIFY(calibration.resultReady());
@@ -317,6 +317,10 @@ private slots:
         QCOMPARE(result["type"].toString(), QString("tcp"));
         QCOMPARE(result["mode"].toString(), QString("demo"));
         QVERIFY(!result["hardwareValidated"].toBool());
+        // 四点法只解位置：姿态必须显式标注不可用，不能把占位 0 当作真实姿态。
+        QVERIFY(!result["orientationAvailable"].toBool());
+        QVERIFY(!result["orientationNote"].toString().isEmpty());
+        QVERIFY(!calibration.tcpOrientationNote().isEmpty());
     }
     void calibrationHandEyeFlow() {
         calibration.setMounting("eye_to_hand");
@@ -324,7 +328,7 @@ private slots:
         QCOMPARE(calibration.calibrationType(), QString("hand_eye"));
         QCOMPARE(calibration.minSamples(), 10);
         QCOMPARE(calibration.maxSamples(), 15);
-        for (int i = 0; i < 12; ++i) calibration.addSample();
+        for (int i = 0; i < 12; ++i) calibration.addDemoSample();
         QCOMPARE(calibration.sampleCount(), 12);
         calibration.compute();
         QVERIFY(calibration.resultReady());
@@ -340,7 +344,7 @@ private slots:
     void calibrationHandEyeEyeInHand() {
         calibration.setMounting("eye_in_hand");
         calibration.startHandEyeCalibration();
-        for (int i = 0; i < 12; ++i) calibration.addSample();
+        for (int i = 0; i < 12; ++i) calibration.addDemoSample();
         calibration.compute();
         QVERIFY(calibration.resultReady());
         const auto result = calibration.result();
@@ -360,6 +364,54 @@ private slots:
         QCOMPARE(calibration.sampleCount(), 0);
         QCOMPARE(spy.count(), 1);
         machine.clearFlangePose();
+    }
+    void calibrationSampleSourceAndLimits() {
+        // 无真实法兰反馈时 addSample 必须报错且不生成样本，不再静默合成。
+        CalibrationController cal(&machine);
+        machine.clearFlangePose();
+        cal.startTcpCalibration();
+        QSignalSpy errors(&cal, &CalibrationController::calibrationError);
+        cal.addSample();
+        QCOMPARE(cal.sampleCount(), 0);
+        QCOMPARE(errors.count(), 1);
+        QCOMPARE(errors.first().at(0).toString(), QString("NO_REAL_POSE"));
+
+        // 显式演示样本入口仍可用于离线演示，但来源标记为合成（非真实）。
+        cal.addDemoSample();
+        QCOMPARE(cal.sampleCount(), 1);
+        const auto demo = cal.samples().first().toMap();
+        QCOMPARE(demo["source"].toString(), QString("synthetic"));
+        QCOMPARE(demo["real"].toBool(), false);
+
+        // 手眼样本达到最大数量后拒绝继续添加，并保持已有样本不变。
+        CalibrationController limit;
+        limit.startHandEyeCalibration();
+        const int max = limit.maxSamples();
+        QVERIFY(max > 0);
+        for (int i = 0; i < max; ++i) limit.addDemoSample();
+        QCOMPARE(limit.sampleCount(), max);
+        QSignalSpy limitErrors(&limit, &CalibrationController::calibrationError);
+        limit.addDemoSample();
+        QCOMPARE(limit.sampleCount(), max);
+        QCOMPARE(limitErrors.count(), 1);
+        QCOMPARE(limitErrors.first().at(0).toString(), QString("TOO_MANY_SAMPLES"));
+
+        // 标定板待配对位姿变更必须发出状态信号，供界面刷新可采样状态。
+        CalibrationController pose;
+        pose.startHandEyeCalibration();
+        QSignalSpy state(&pose, &CalibrationController::stateChanged);
+        QVERIFY(!pose.targetPoseAvailable());
+        pose.setTargetPose(1, 2, 3, 4, 5, 6);
+        QVERIFY(pose.targetPoseAvailable());
+        QVERIFY(state.count() > 0);
+        const int afterSet = state.count();
+        pose.clearTargetPose();
+        QVERIFY(!pose.targetPoseAvailable());
+        QVERIFY(state.count() > afterSet);
+        // 重复清除不重复发信号。
+        const int afterClear = state.count();
+        pose.clearTargetPose();
+        QCOMPARE(state.count(), afterClear);
     }
     void calibrationManualInput() {
         calibration.startHandEyeCalibration();
@@ -426,10 +478,10 @@ private slots:
     void calibrationResultInvalidationAndSources() {
         CalibrationController cal;
         cal.startTcpCalibration();
-        for (int i = 0; i < 5; ++i) cal.addSample();
+        for (int i = 0; i < 5; ++i) cal.addDemoSample();
         cal.compute(); QVERIFY(cal.canApply());
         cal.apply(); QVERIFY(cal.applied());
-        cal.addSample();
+        cal.addDemoSample();
         QVERIFY(!cal.applied()); QVERIFY(!cal.resultReady());
         cal.compute(); QVERIFY(cal.canApply());
         cal.removeLastSample(); QVERIFY(!cal.resultReady());
@@ -438,7 +490,7 @@ private slots:
         QCOMPARE(cal.sampleCount(), count);
 
         cal.startHandEyeCalibration();
-        for (int i = 0; i < 12; ++i) cal.addSample();
+        for (int i = 0; i < 12; ++i) cal.addDemoSample();
         const auto generated = cal.samples();
         cal.startHandEyeCalibration();
         for (const auto &value : generated) {
@@ -457,7 +509,7 @@ private slots:
         feedback.startTcpCalibration();
         for (int i = 0; i < 5; ++i) {
             cal.startTcpCalibration(); // 下方独立生成演示位姿并经反馈接口输入。
-            for (int j = 0; j <= i; ++j) cal.addSample();
+            for (int j = 0; j <= i; ++j) cal.addDemoSample();
             const auto v = cal.samples().last().toMap();
             robot.updateFlangePose(v["x"].toDouble(),v["y"].toDouble(),v["z"].toDouble(),
                                   v["a"].toDouble(),v["b"].toDouble(),v["c"].toDouble());
@@ -471,11 +523,11 @@ private slots:
         CalibrationController cal(&machine);
         machine.clearFlangePose();
         cal.startTcpCalibration();
-        for (int i = 0; i < 5; ++i) cal.addSample();
+        for (int i = 0; i < 5; ++i) cal.addDemoSample();
         cal.compute();
         QVERIFY(cal.tcpResultReady());
         cal.startHandEyeCalibration();
-        for (int i = 0; i < 12; ++i) cal.addSample();
+        for (int i = 0; i < 12; ++i) cal.addDemoSample();
         cal.compute();
         QVERIFY(cal.handEyeResultReady());
         // 交替采样/计算不覆盖另一类会话。
@@ -491,7 +543,7 @@ private slots:
         QVERIFY(cal.handEyeResultReady());
         QCOMPARE(cal.tcpInvalidReason(), QString("tool version changed"));
         cal.startTcpCalibration();
-        for (int i = 0; i < 5; ++i) cal.addSample();
+        for (int i = 0; i < 5; ++i) cal.addDemoSample();
         cal.compute();
         QVERIFY(cal.tcpResultReady());
         // 共同设备（基座）变更使两类结果均失效。

@@ -276,3 +276,14 @@ V1.4.1：修复标定对话框首次打开时步骤面板塌缩/内容溢出，�
 - [x] 点云显示改为左侧正方形自适应视图，按可用宽高取最小边长，预览/鼠标/叠加层同步。
 - [x] 右侧改为“步骤/算子/操作/目标”四标签；工具、组合、显示开关、缩放与线编辑集中到“操作”，参数/目标在右侧滚动查看。
 - [x] 三档分辨率、ROI/选面/选线/目标/参数鼠标回归通过；未修改处理算法或设备行为。
+
+
+## V1.15.11 标定样本真实性（2026-12-14）
+
+- [x] `addSample` 仅接受 `MachineController` 有效法兰反馈；读取失败发出 `NO_REAL_POSE` 并拒绝采样，移除静默合成回退。
+- [x] 新增显式 `addDemoSample` 演示入口，样本来源 `synthetic`、`real=false`，受手眼最大样本数约束；标定对话框新增“演示样本”按钮。
+- [x] `setTargetPose`/`clearTargetPose` 发出状态信号，新增只读 `targetPoseAvailable`；重复清除不重复发信号。
+- [x] TCP 结果标注 `orientationAvailable=false`/`orientationNote`，新增 `tcpOrientationNote`，对话框与机械臂标定标签显示姿态不可用。
+- [x] 新增 `calibrationSampleSourceAndLimits` 回归，`calibrationTcpFlow` 增加姿态断言；离线采集用例改用显式演示入口。
+- [x] 规格增量合入 `openspec/specs/hand-eye-calibration`、`tcp-calibration`，change 归档至 `2026-12-14-enforce-calibration-sample-integrity`。
+- [ ] 真实 EKI/RSI 法兰位姿回传、相机标定板检测与 `$TOOL`/`$LOAD` 下发仍待现场接线。
