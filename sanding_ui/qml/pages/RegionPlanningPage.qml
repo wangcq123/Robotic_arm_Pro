@@ -36,6 +36,14 @@ Item {
         if (u < 0 || u > 1 || v < 0 || v > 1) return null
         return {u: u, v: v}
     }
+    // 线目标状态显示：就绪仅表示属性与带宽检查通过，仍需批次确认。
+    function targetStateLabel(state, issues) {
+        if (state === "READY") return "就绪（待批次确认）"
+        if (state === "STALE") return "待更新"
+        if (state === "INVALID") return "无效"
+        if (issues && issues.length > 0) return "草稿 · " + issues
+        return "草稿"
+    }
     property var report: PerceptionController.qualityReport
     property var settings: PerceptionController.inspectionParameters
     component ActionButton: TechButton {
@@ -479,6 +487,166 @@ ScrollView {
                                         selectByMouse: true
                                         onEditingFinished: if (PlanningController.selectedTargetId !== "") PlanningController.renameTarget(PlanningController.selectedTargetId, text)
                                     }
+                                    // 线工艺属性：线宽、偏置、道数、所属面、法向侧别、方向与带宽校验。
+                                    ColumnLayout {
+                                        objectName: "regionTargetLineEditor"
+                                        Layout.fillWidth: true
+                                        visible: PlanningController.selectedTarget.kind === "line"
+                                        spacing: Theme.space4 * UiMetrics.uiScale
+                                        PanelSectionHeader { title: "线工艺属性" }
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: Theme.space4 * UiMetrics.uiScale
+                                            Text { text: "线宽"; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale }
+                                            TextField {
+                                                objectName: "regionTargetLineWidth"
+                                                Layout.fillWidth: true
+                                                Layout.minimumWidth: 0
+                                                implicitWidth: 72 * UiMetrics.uiScale
+                                                Layout.preferredHeight: Theme.heightControl * UiMetrics.uiScale
+                                                selectByMouse: true
+                                                inputMethodHints: Qt.ImhFormattedNumbersOnly
+                                                text: PlanningController.selectedTarget.widthMm !== undefined
+                                                      && PlanningController.selectedTarget.widthMm >= 0
+                                                      ? Number(PlanningController.selectedTarget.widthMm).toFixed(2) : ""
+                                                placeholderText: "必填"
+                                                onEditingFinished: {
+                                                    var value = parseFloat(text)
+                                                    if (!isNaN(value)) PlanningController.setTargetLineWidth(PlanningController.selectedTargetId, value)
+                                                }
+                                            }
+                                            Text { text: "mm"; color: Theme.textUnit; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale }
+                                        }
+                                        Text {
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
+                                            wrapMode: Text.Wrap
+                                            text: "线宽范围 " + Number(PlanningController.lineWidthMinMm).toFixed(1) + "–"
+                                                  + Number(PlanningController.lineWidthMaxMm).toFixed(1) + " mm"
+                                                  + (PlanningController.lineWidthRequired ? "（必填，缺失只可保存草稿）" : "")
+                                            color: Theme.textDisabled
+                                            font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale
+                                        }
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: Theme.space4 * UiMetrics.uiScale
+                                            Text { text: "偏置"; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale }
+                                            TextField {
+                                                objectName: "regionTargetLineOffset"
+                                                Layout.fillWidth: true
+                                                Layout.minimumWidth: 0
+                                                implicitWidth: 72 * UiMetrics.uiScale
+                                                Layout.preferredHeight: Theme.heightControl * UiMetrics.uiScale
+                                                selectByMouse: true
+                                                inputMethodHints: Qt.ImhFormattedNumbersOnly
+                                                text: PlanningController.selectedTarget.offsetMm !== undefined
+                                                      ? Number(PlanningController.selectedTarget.offsetMm).toFixed(2) : "0.00"
+                                                onEditingFinished: {
+                                                    var value = parseFloat(text)
+                                                    if (!isNaN(value)) PlanningController.setTargetLineOffset(PlanningController.selectedTargetId, value)
+                                                }
+                                            }
+                                            Text { text: "道数"; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale }
+                                            TextField {
+                                                objectName: "regionTargetLinePasses"
+                                                Layout.preferredWidth: 56 * UiMetrics.uiScale
+                                                Layout.minimumWidth: 40 * UiMetrics.uiScale
+                                                Layout.preferredHeight: Theme.heightControl * UiMetrics.uiScale
+                                                selectByMouse: true
+                                                inputMethodHints: Qt.ImhDigitsOnly
+                                                text: PlanningController.selectedTarget.passes !== undefined
+                                                      ? PlanningController.selectedTarget.passes : "1"
+                                                onEditingFinished: {
+                                                    var value = parseInt(text)
+                                                    if (!isNaN(value)) PlanningController.setTargetLinePasses(PlanningController.selectedTargetId, value)
+                                                }
+                                            }
+                                        }
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: "所属面：" + (PlanningController.selectedTarget.belongsToFaceName !== undefined
+                                                              && PlanningController.selectedTarget.belongsToFaceName !== ""
+                                                              ? PlanningController.selectedTarget.belongsToFaceName : "未绑定")
+                                            color: Theme.textSecondary
+                                            wrapMode: Text.Wrap
+                                            font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale
+                                        }
+                                        Flow {
+                                            Layout.fillWidth: true
+                                            spacing: Theme.space4 * UiMetrics.uiScale
+                                            Repeater {
+                                                model: PlanningController.targets
+                                                delegate: ActionButton {
+                                                    visible: modelData.kind === "face"
+                                                    text: modelData.name
+                                                    primary: PlanningController.selectedTarget.belongsToFaceId === modelData.id
+                                                    onClicked: PlanningController.setTargetBelongsToFace(
+                                                                   PlanningController.selectedTargetId,
+                                                                   PlanningController.selectedTarget.belongsToFaceId === modelData.id
+                                                                   ? "" : modelData.id)
+                                                }
+                                            }
+                                        }
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: Theme.space4 * UiMetrics.uiScale
+                                            Text { text: "法向侧别"; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale }
+                                            ActionButton {
+                                                objectName: "regionTargetNormalPlusZ"
+                                                text: "+Z"
+                                                implicitWidth: 48 * UiMetrics.uiScale
+                                                primary: PlanningController.selectedTarget.normalSideZ > 0
+                                                         && Math.abs(PlanningController.selectedTarget.normalSideX) < 0.5
+                                                         && Math.abs(PlanningController.selectedTarget.normalSideY) < 0.5
+                                                onClicked: PlanningController.setTargetNormalSide(PlanningController.selectedTargetId, 0, 0, 1)
+                                            }
+                                            ActionButton {
+                                                objectName: "regionTargetNormalMinusZ"
+                                                text: "-Z"
+                                                implicitWidth: 48 * UiMetrics.uiScale
+                                                primary: PlanningController.selectedTarget.normalSideZ < 0
+                                                         && Math.abs(PlanningController.selectedTarget.normalSideX) < 0.5
+                                                         && Math.abs(PlanningController.selectedTarget.normalSideY) < 0.5
+                                                onClicked: PlanningController.setTargetNormalSide(PlanningController.selectedTargetId, 0, 0, -1)
+                                            }
+                                            ActionButton {
+                                                objectName: "regionTargetReverse"
+                                                Layout.fillWidth: true
+                                                implicitWidth: 0
+                                                text: PlanningController.selectedTarget.directionReversed === true ? "方向：已反向" : "方向：正向"
+                                                primary: PlanningController.selectedTarget.directionReversed === true
+                                                onClicked: PlanningController.setTargetDirectionReversed(
+                                                               PlanningController.selectedTargetId,
+                                                               !(PlanningController.selectedTarget.directionReversed === true))
+                                            }
+                                        }
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: Theme.space4 * UiMetrics.uiScale
+                                            ActionButton {
+                                                objectName: "regionTargetValidateBand"
+                                                Layout.fillWidth: true
+                                                implicitWidth: 0
+                                                text: PlanningController.lineBandBusy ? "带宽校验中…" : "校验带宽"
+                                                enabled: !PlanningController.lineBandBusy
+                                                         && PlanningController.selectedTarget.widthMm >= 0
+                                                         && PlanningController.selectedTarget.qualityPassed === true
+                                                onClicked: PlanningController.validateTargetLineBand(PlanningController.selectedTargetId)
+                                            }
+                                        }
+                                        Text {
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
+                                            wrapMode: Text.Wrap
+                                            visible: PlanningController.selectedTarget.bandMessage !== undefined
+                                                     && PlanningController.selectedTarget.bandMessage !== ""
+                                            text: PlanningController.selectedTarget.bandMessage !== undefined
+                                                  ? PlanningController.selectedTarget.bandMessage : ""
+                                            color: PlanningController.selectedTarget.bandPassed === true
+                                                   ? Theme.statusNormal : Theme.statusWarning
+                                            font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale
+                                        }
+                                    }
                                     Text {
                                         Layout.fillWidth: true; wrapMode: Text.Wrap
                                         text: (PlanningController.selectedTarget.kind === "line"
@@ -489,8 +657,10 @@ ScrollView {
                                             + " · " + (PlanningController.selectedTarget.qualityChecked === true
                                                 ? (PlanningController.selectedTarget.qualityPassed ? "质量通过" : "质量未通过")
                                                 : "未检查")
-                                        color: PlanningController.selectedTarget.qualityChecked === true && !PlanningController.selectedTarget.qualityPassed
-                                            ? Theme.statusWarning : Theme.textSecondary
+                                            + " · " + page.targetStateLabel(PlanningController.selectedTarget.state,
+                                                                            PlanningController.selectedTarget.issues)
+                                        color: PlanningController.selectedTarget.state === "READY"
+                                            ? Theme.statusNormal : Theme.textSecondary
                                         font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale
                                     }
                                     Text {

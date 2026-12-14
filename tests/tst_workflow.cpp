@@ -1403,6 +1403,51 @@ alarms:
         QVERIFY(planning.selectedTarget().value("qualityChecked").toBool());
         QVERIFY(planning.selectedTarget().value("qualityPassed").toBool());
 
+        // P1.8 线工艺属性：线宽范围、偏置、道数、法向侧别、方向与带宽校验。
+        const QString lineId = planning.selectedTargetId();
+        QVERIFY(!planning.setTargetLineWidth(lineId, 0.0));      // 低于配置下限。
+        QVERIFY(!planning.setTargetLineWidth(lineId, 9999.0));   // 超过配置上限。
+        QVERIFY(!planning.setTargetLinePasses(lineId, 0));
+        QVERIFY(!planning.setTargetNormalSide(lineId, 0, 0, 0));
+        // 面目标不接受线工艺属性。
+        QVERIFY(!planning.setTargetLineWidth(faceId, 4.0));
+        QVERIFY(planning.setTargetLineWidth(lineId, 4.0));
+        QVERIFY(planning.setTargetLineOffset(lineId, 0.2));
+        QVERIFY(planning.setTargetLinePasses(lineId, 2));
+        QVERIFY(planning.setTargetNormalSide(lineId, 0, 0, -1));
+        QVERIFY(planning.setTargetDirectionReversed(lineId, true));
+        QCOMPARE(planning.selectedTarget().value("widthMm").toDouble(), 4.0);
+        QCOMPARE(planning.selectedTarget().value("passes").toInt(), 2);
+        QCOMPARE(planning.selectedTarget().value("directionReversed").toBool(), true);
+        QVERIFY(planning.selectedTarget().value("normalSideZ").toDouble() < 0.0);
+        // 线宽已配置但带宽未校验，只能保持草稿。
+        QCOMPARE(planning.selectedTarget().value("state").toString(), QStringLiteral("DRAFT"));
+        QVERIFY(planning.selectedTarget().value("issues").toString().contains(QStringLiteral("带宽")));
+
+        QVERIFY(planning.validateTargetLineBand(lineId));
+        QTRY_VERIFY_WITH_TIMEOUT(!planning.lineBandBusy(), 10000);
+        QVERIFY(planning.selectedTarget().value("bandChecked").toBool());
+        QVERIFY(planning.selectedTarget().value("bandPassed").toBool());
+        QCOMPARE(planning.selectedTarget().value("state").toString(), QStringLiteral("READY"));
+        QVERIFY(planning.selectedTarget().value("bandMessage").toString().contains(QStringLiteral("通过")));
+
+        // 绑定到带中央孔洞的面后，带宽越出所属面；旧带宽结论失效。
+        QVERIFY(planning.setTargetBelongsToFace(lineId, faceId));
+        QCOMPARE(planning.selectedTarget().value("belongsToFaceId").toString(), faceId);
+        QVERIFY(!planning.selectedTarget().value("bandChecked").toBool());
+        QCOMPARE(planning.selectedTarget().value("state").toString(), QStringLiteral("DRAFT"));
+        QVERIFY(planning.validateTargetLineBand(lineId));
+        QTRY_VERIFY_WITH_TIMEOUT(!planning.lineBandBusy(), 10000);
+        QVERIFY(planning.selectedTarget().value("bandChecked").toBool());
+        QVERIFY(!planning.selectedTarget().value("bandPassed").toBool());
+        QVERIFY(planning.selectedTarget().value("bandMessage").toString().contains(QStringLiteral("所属面")));
+        QCOMPARE(planning.selectedTarget().value("state").toString(), QStringLiteral("DRAFT"));
+
+        // 删除所属面会解除绑定并撤销带宽结论，避免悬空引用。
+        QVERIFY(planning.removeTarget(faceId));
+        QCOMPARE(planning.selectedTarget().value("belongsToFaceId").toString(), QString());
+        QVERIFY(!planning.selectedTarget().value("bandChecked").toBool());
+
         // 点云/标定变化使已有目标待更新，不自动恢复确认。
         perception.invalidateCalibration();
         const QVariantList staleTargets = planning.targets();
@@ -2346,6 +2391,65 @@ curveRefreshHz: 30
                         if(clearButton&&clearButton->isEnabled())
                             QVERIFY(QMetaObject::invokeMethod(clearButton,"clicked"));
                         QCOMPARE(planning.targetCount(),0);
+                        // P1.8 线工艺属性编辑器：线目标选中后显示线宽/偏置/道数/所属面/侧别/方向与带宽校验。
+                        // 放大点径并等待新预览帧，保证可见拾取在曲面预览上可命中。
+                        const quint64 frameBefore = camera.pointCloudFrameId();
+                        const bool sizeChanged = !qFuzzyCompare(camera.pointCloudPointSize(), 6.0);
+                        camera.setPointCloudPointSize(6);
+                        QTRY_VERIFY_WITH_TIMEOUT(!camera.pointCloudPreviewBusy(), 10000);
+                        if (sizeChanged)
+                            QTRY_VERIFY_WITH_TIMEOUT(camera.pointCloudFrameId() != frameBefore, 10000);
+                        else
+                            QTRY_VERIFY_WITH_TIMEOUT(camera.pointCloudFrameId() > 0, 5000);
+                        QVERIFY(planning.beginSelectionTool("line"));
+                        auto tryPick = [&](double u, double v) -> bool {
+                            const int before = planning.selectionPointCount();
+                            if (!planning.addLinePoint(u, v, camera.pointCloudFrameId())) return false;
+                            for (int wait = 0; wait < 10 && planning.selectionPointCount() == before; ++wait)
+                                QTest::qWait(30);
+                            return planning.selectionPointCount() > before;
+                        };
+                        // 在预览内容区按网格尝试命中可见表面，避免依赖单点是否落在点间隙。
+                        double chosenU = 0.5, chosenV = 0.5;
+                        bool firstPicked = false;
+                        for (double v = 0.3; v <= 0.71 && !firstPicked; v += 0.1) {
+                            for (double u = 0.3; u <= 0.71 && !firstPicked; u += 0.1) {
+                                if (tryPick(u, v)) {
+                                    chosenU = u;
+                                    chosenV = v;
+                                    firstPicked = true;
+                                }
+                            }
+                        }
+                        QVERIFY2(firstPicked, qPrintable(planning.selectionHint()));
+                        bool secondPicked = false;
+                        const double offsets[][2] = {{0.08,0},{-0.08,0},{0,0.08},{0,-0.08},
+                                                     {0.12,0},{-0.12,0},{0,0.12},{0,-0.12}};
+                        for (const auto &offset : offsets) {
+                            if (secondPicked) break;
+                            secondPicked = tryPick(chosenU + offset[0], chosenV + offset[1]);
+                        }
+                        QVERIFY(secondPicked);
+                        QVERIFY(planning.finishSelectionTool());
+                        QTRY_VERIFY_WITH_TIMEOUT(!planning.lineFitBusy(), 10000);
+                        QTRY_VERIFY_WITH_TIMEOUT(planning.lineFitValid(), 5000);
+                        QVERIFY(planning.commitLineDraftAsTarget());
+                        QTRY_COMPARE_WITH_TIMEOUT(planning.targetCount(), 1, 5000);
+                        auto *targetLineEditor=window->findChild<QQuickItem *>("regionTargetLineEditor");
+                        QTRY_VERIFY(targetLineEditor&&targetLineEditor->isVisible());
+                        auto *targetLineWidth=window->findChild<QQuickItem *>("regionTargetLineWidth");
+                        QVERIFY(targetLineWidth&&targetLineWidth->isVisible());
+                        auto *validateBand=window->findChild<QQuickItem *>("regionTargetValidateBand");
+                        QVERIFY(validateBand&&validateBand->isVisible());
+                        QVERIFY(planning.setTargetLineWidth(planning.selectedTargetId(),4.0));
+                        QTRY_COMPARE_WITH_TIMEOUT(targetLineWidth->property("text").toString(),QStringLiteral("4.00"),5000);
+                        QVERIFY(validateBand->isEnabled());
+                        // 新字段不得比已有的全宽名称输入框更宽，避免新增横向溢出。
+                        auto *nameField = window->findChild<QQuickItem *>("regionTargetName");
+                        QVERIFY(nameField);
+                        QVERIFY(targetLineWidth->width() <= nameField->width() + 1);
+                        planning.clearTargets();
+                        camera.setPointCloudPointSize(2);
                     }
                     // 注入只返回二维图片的模拟相机，验证相机图片不会启用旋转。
                     auto photoProbe = std::make_shared<CameraProbe>();

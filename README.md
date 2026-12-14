@@ -348,6 +348,7 @@ CMake 会补充当前用户 `anaconda3/envs/qt515`、`miniconda3/envs/qt515` 的
 | 2026-11-06 | V1.14.1 | 修复扫描/区域页点云鼠标旋转：支持左键或中键拖动、双击复位，防止滚动容器抢占；补充真实鼠标事件、二维图片禁用及三档回归 |
 | 2026-11-06 | V1.14.2 | 优化点云拖动：独立单线程后台预览、最新请求合并与限频、拖动轻量/松手细节恢复、显示缓存和直接像素写入；增加大点云性能及旧帧/清空/销毁回归 |
 | 2026-12-14 | V1.15.11 | 校正标定样本真实性：采集仅接受真实法兰反馈、失败报错，新增显式“演示样本”入口；样本上限硬约束；TCP 结果标注姿态不可用；标定板位姿变更发状态信号 |
+| 2026-12-14 | V1.15.12 | 打磨线 P1.8/P1.9：线宽/偏置/道数/所属面/法向侧别/方向属性与异步带宽沿表面校验（所属面、禁磨区、容差、有界可取消）；必填线宽缺失或带宽未通过仅保持草稿；新增纯计算/控制器/三档 QML 回归 |
 
 ## V1.6 修复验证与运行
 
@@ -408,9 +409,9 @@ ctest --test-dir build/pointcloud --output-on-failure
 ./build/pointcloud/sanding_ui
 ```
 
-## 打磨面/打磨线选取基础（V1.15.9，实施中）
+## 打磨面/打磨线选取基础（V1.15.12，实施中）
 
-本版本完成 OpenSpec change `plan-grinding-surface-and-line-selection` 的 P0 与 P1.1–P1.7，**尚未实现自动合模线/毛刺线识别；面/线目标仍为草稿状态，不能用于真实交接**：
+本版本完成 OpenSpec change `plan-grinding-surface-and-line-selection` 的 P0 与 P1.1–P1.9，**尚未实现自动合模线/毛刺线识别；面/线目标仍为草稿或就绪态，不能用于真实交接**：
 
 - 新增目标数据契约：几何上下文、面/线目标、自动候选、确认批次均校验坐标系（workpiece/mm）、有限值、数量上限、版本与点云摘要；
 - 点云预览缓存保留显示点到处理点序号映射，最终帧生成逐像素可见点深度/ID 缓冲并标记多层；`CameraController::pickPointCloud` 在后台按渲染帧版本拾取，返回可见前层点序号、位置和歧义标记，旧帧或视图变化后的结果被拒绝；
@@ -422,10 +423,12 @@ ctest --test-dir build/pointcloud --output-on-failure
 - 区域规划页采用左侧正方形点云显示、右侧“步骤/算子/操作/目标”控制台：六步按钮保留顶部导航，工具、组合、显示开关与线编辑集中在“操作”标签，参数和目标在右侧滚动查看；
 - 面目标显示平面网格估计面积、方法与边界格数；平面残差超阈值时显示“面积待计算”，不套用包围盒或点数；
 - 手动线支持控制点选择、插点/移点/删除、反向、开闭合；点击“完成”异步执行整段贴面校验，检查表面支持、法向连续性、禁磨区与间隙，跨孔/跨空不会自动架桥；失败保留草稿并禁止交接；
-- 拾取与选择参数位于 `ui.yaml` 的 `pointCloudPickDepthToleranceMm`、`pointCloudPickMaxPixels`、`pointCloudSelectionMaxPoints`、`faceConnectRadiusMm`、`faceMinComponentPoints`、`faceMaxComponents`、`faceAreaCellMm`、`faceAreaMaxResidualMm`、`faceSeedMaxNormalDeg`、`faceSeedMinNeighbors`、`faceSeedBoundaryRatio`、`faceSeedMaxPoints`、`lineSampleStepMm`、`lineMaxProjectionMm`、`lineMaxGapMm`、`lineMaxNormalDeg`、`lineMinNeighbors`；
-- 回归：`tst_grinding_target`、`tst_workflow::pointCloudVisiblePick`、`planningSelectionToolState` 与三档 `uiLayouts`；设置 `SANDING_SAMPLE_PCD` 时还会用外部样件验证加载、预处理、索引与预览拾取，样件不纳入版本库。
+- 线目标工艺属性：线宽、法向偏置、打磨道数、所属面（可选）、法向侧别（+Z/-Z）与方向；设置后立即生效并进入撤销事务，线宽/侧别/所属面变化使旧带宽结论失效；
+- “校验带宽”按当前线宽在表面内偏移采样点两侧边缘，检查容差内表面支持、所属面点集与禁磨区，异步执行且结果按线宽/侧别/采样数校验迟到；线宽必填缺失或带宽未通过时目标保持草稿，通过后才显示就绪（仍需批次确认）；
+- 拾取与选择参数位于 `ui.yaml` 的 `pointCloudPickDepthToleranceMm`、`pointCloudPickMaxPixels`、`pointCloudSelectionMaxPoints`、`faceConnectRadiusMm`、`faceMinComponentPoints`、`faceMaxComponents`、`faceAreaCellMm`、`faceAreaMaxResidualMm`、`faceSeedMaxNormalDeg`、`faceSeedMinNeighbors`、`faceSeedBoundaryRatio`、`faceSeedMaxPoints`、`lineSampleStepMm`、`lineMaxProjectionMm`、`lineMaxGapMm`、`lineMaxNormalDeg`、`lineMinNeighbors`、`lineWidthMinMm`、`lineWidthMaxMm`、`lineWidthRequired`、`lineBandToleranceMm`、`lineBandMaxSamples`；
+- 回归：`tst_grinding_target`（含带宽通过/越出表面/禁磨区/所属面/取消）、`tst_workflow::pointCloudVisiblePick`、`planningSelectionToolState`（含线属性与带宽）与三档 `uiLayouts`（含线工艺编辑器）；设置 `SANDING_SAMPLE_PCD` 时还会用外部样件验证加载、预处理、索引与预览拾取，样件不纳入版本库。
 
-矩形选面的连通面分离/边界/孔洞、目标对象化与编辑、手动线贴面与整段校验、自动识别、曲面质量、目标保存与确认交接仍未实现；区域确认和轨迹生成仍使用既有质量门禁与演示路径，真实运动保持关闭。
+自动合模线/毛刺线识别、曲面质量规则、目标保存与批次交接仍未实现；线目标“就绪”只表示几何与必填工艺属性通过，不代表批次确认或真实交接。区域确认和轨迹生成仍使用既有质量门禁与演示路径，真实运动保持关闭。
 
 测试中的在线输入来自模拟相机后端；RSI/EKI 测试仅使用 loopback。真实结构光相机单位、噪声参数和现场数据处理效果需另外验收。
 
@@ -494,8 +497,8 @@ Qt Creator 当前构建入口为 `build/stage3`，本次已同步构建；重新
 “框选 ROI”改为普通按钮。点击后以高亮/十字光标提示本次框选，鼠标释放即恢复普通拖动，不等待后台回填；无效框、取消、切页或输入不可用不残留框选模式。修改与验证见 [ROI 单次框选验证记录](openspec/changes/archive/2026-11-12-make-roi-selection-one-shot/validation.md)。
 
 
-### 打磨面与打磨线选取（规划中，2026-11-12）
+### 打磨面与打磨线选取（实施中，2026-12-14）
 
-本项仅完成 OpenSpec 功能规划，尚未开发页面或算法。计划在六步点云处理后增加打磨目标编辑：可见表面选取、孔洞/禁磨区、手动选点成线，以及自动识别合模线和毛刺线并人工修正。手动与自动两种方式均为必做范围。选中几何与机器人轨迹分开，确认前须通过版本、坐标与局部质量校验。
+OpenSpec change `plan-grinding-surface-and-line-selection` 已完成 P0 与 P1.1–P1.9：可见表面/矩形/多边形/种子选面、连通面分离与增减选、禁磨区、目标对象化与撤销重做、平面面积估计、手动线控制点编辑与整段贴面校验、线宽/偏置/道数/所属面/法向侧别/方向及带宽沿表面校验。线宽必填缺失或带宽未通过时线目标只保留草稿。自动合模线/毛刺线识别、曲面质量规则、目标保存与批次交接仍待实施。
 
-详见 [功能提案](openspec/changes/plan-grinding-surface-and-line-selection/proposal.md)、[交互及技术设计](openspec/changes/plan-grinding-surface-and-line-selection/design.md)、[分阶段任务与验收](openspec/changes/plan-grinding-surface-and-line-selection/tasks.md)。本次不改变运行方式；所有实施任务待开发，主规格未合并，变更未归档。
+详见 [功能提案](openspec/changes/plan-grinding-surface-and-line-selection/proposal.md)、[交互及技术设计](openspec/changes/plan-grinding-surface-and-line-selection/design.md)、[分阶段任务与验收](openspec/changes/plan-grinding-surface-and-line-selection/tasks.md)。主规格尚未合并，变更未归档；真实运动保持关闭。

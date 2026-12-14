@@ -134,6 +134,51 @@ private slots:
         GrindingTarget closedRepeatedEnd = closedTwo;
         closedRepeatedEnd.controlPoints.push_back(closedRepeatedEnd.controlPoints.front());
         QVERIFY(!closedRepeatedEnd.validate(error));
+
+        // 线工艺属性：线宽、偏置、道数、所属面、法向侧别与带宽结论可序列化并校验。
+        GrindingTarget attributes = line;
+        attributes.belongsToFaceId = QStringLiteral("face-01");
+        attributes.offsetMm = 0.3;
+        attributes.passes = 3;
+        attributes.normalSide = {{0, 0, -1}};
+        attributes.reversed = true;
+        attributes.bandChecked = true;
+        attributes.bandPassed = true;
+        attributes.bandWidthMm = attributes.widthMm;
+        attributes.bandUnsupportedSamples = 0;
+        attributes.bandMessage = QStringLiteral("带宽校验通过");
+        QVERIFY2(attributes.validate(error), qPrintable(error));
+        QVERIFY2(GrindingTarget::fromVariant(attributes.toVariant(), parsed, error), qPrintable(error));
+        QCOMPARE(parsed.belongsToFaceId, attributes.belongsToFaceId);
+        QCOMPARE(parsed.offsetMm, 0.3);
+        QCOMPARE(parsed.passes, 3);
+        QCOMPARE(parsed.normalSide[2], -1.0);
+        QCOMPARE(parsed.reversed, true);
+        QCOMPARE(parsed.bandChecked, true);
+        QCOMPARE(parsed.bandPassed, true);
+        QCOMPARE(parsed.bandWidthMm, attributes.widthMm);
+
+        GrindingTarget badPasses = attributes;
+        badPasses.passes = 0;
+        QVERIFY(!badPasses.validate(error));
+
+        GrindingTarget badOffset = attributes;
+        badOffset.offsetMm = kMaxLineOffsetMm + 1.0;
+        QVERIFY(!badOffset.validate(error));
+
+        GrindingTarget bandWithoutWidth = attributes;
+        bandWithoutWidth.widthMm = -1.0;
+        QVERIFY(!bandWithoutWidth.validate(error));
+
+        GrindingTarget bandWidthMismatch = attributes;
+        bandWidthMismatch.bandWidthMm += 1.0;
+        QVERIFY(!bandWidthMismatch.validate(error));
+
+        GrindingTarget tooWide = attributes;
+        tooWide.widthMm = kMaxLineWidthMm + 1.0;
+        tooWide.bandChecked = false;
+        tooWide.bandWidthMm = -1.0;
+        QVERIFY(!tooWide.validate(error));
     }
 
     void bundleRequiresConfirmedTargets() {
@@ -343,6 +388,59 @@ private slots:
         QCOMPARE(curvedArea.areaMm2, -1.0);
     }
 
+    void lineBandValidationChecksWholeWidth() {
+        BackendPointCloud plane;
+        for (int y = 0; y < 40; ++y) for (int x = 0; x < 40; ++x)
+            plane.xyz.insert(plane.xyz.end(), {float(x), float(y), 0.0f});
+        plane.validCount = 1600;
+        std::vector<std::array<double, 3>> line;
+        for (int x = 8; x <= 32; ++x) line.push_back({{double(x), 20.0, 0.0}});
+
+        // 平面中央 6 mm 带宽应通过，边界点数量与检查采样一一对应。
+        const LineBandResult ok = validateLineBand(plane, line, {{0, 0, 1}}, 6.0, 1.5, 3, 2000,
+                                                   10000000);
+        QVERIFY2(ok.ok, qPrintable(ok.error));
+        QVERIFY(ok.checkedSamples > 0);
+        QCOMPARE(ok.leftEdge.size(), size_t(ok.checkedSamples));
+        QCOMPARE(ok.rightEdge.size(), size_t(ok.checkedSamples));
+        QVERIFY(ok.maxEdgeDistanceMm < 1e-6);
+
+        // 靠近边缘时外侧带宽越出表面。
+        std::vector<std::array<double, 3>> edgeLine;
+        for (int x = 8; x <= 32; ++x) edgeLine.push_back({{double(x), 1.0, 0.0}});
+        const LineBandResult edge = validateLineBand(plane, edgeLine, {{0, 0, 1}}, 8.0, 1.5, 3,
+                                                     2000, 10000000);
+        QVERIFY(!edge.ok);
+        QVERIFY(edge.unsupportedSamples > 0);
+
+        // 禁磨区覆盖带宽。
+        TargetBox box; box.min = {{0, 15, -1}}; box.max = {{40, 25, 1}};
+        const LineBandResult excluded = validateLineBand(plane, line, {{0, 0, 1}}, 6.0, 1.5, 3,
+                                                         2000, 10000000, {box});
+        QVERIFY(!excluded.ok);
+        QVERIFY(excluded.excludedSamples > 0);
+
+        // 所属面只包含中央窄条时，带宽越出所属面而不是完全无表面。
+        std::vector<int> faceIndices;
+        for (int id = 0; id < 1600; ++id) {
+            const int y = id / 40;
+            if (y >= 18 && y <= 22) faceIndices.push_back(id);
+        }
+        const LineBandResult outside = validateLineBand(plane, line, {{0, 0, 1}}, 10.0, 1.5, 3,
+                                                        2000, 10000000, {}, faceIndices);
+        QVERIFY(!outside.ok);
+        QVERIFY(outside.outsideFaceSamples > 0);
+
+        // 取消与非法参数明确失败。
+        auto cancel = std::make_shared<std::atomic_bool>(true);
+        const LineBandResult cancelled = validateLineBand(plane, line, {{0, 0, 1}}, 6.0, 1.5, 3,
+                                                          2000, 10000000, {}, {}, cancel);
+        QVERIFY(!cancelled.ok && cancelled.cancelled);
+        const LineBandResult badWidth = validateLineBand(plane, line, {{0, 0, 1}}, 0.0, 1.5, 3,
+                                                         2000, 10000000);
+        QVERIFY(!badWidth.ok);
+        QVERIFY(!badWidth.error.isEmpty());
+    }
     void lineFitRequiresWholeSegmentSupport() {
         BackendPointCloud plane;
         for (int y = 0; y < 20; ++y) for (int x = 0; x < 20; ++x)
@@ -395,6 +493,15 @@ private slots:
         const auto workpiece = grindingTransformPoint(context, source);
         const auto restored = grindingTransformPoint(context, workpiece, true);
         for (int i = 0; i < 3; ++i) QVERIFY(std::abs(restored[size_t(i)] - source[size_t(i)]) < 1e-9);
+
+        // 方向只应用旋转，不参与平移；正反变换应互相还原且保持单位长度。
+        const std::array<double, 3> direction{{0, 0, 1}};
+        const auto rotated = grindingTransformDirection(context, direction);
+        const auto rotatedBack = grindingTransformDirection(context, rotated, true);
+        for (int i = 0; i < 3; ++i) QVERIFY(std::abs(rotatedBack[size_t(i)] - direction[size_t(i)]) < 1e-9);
+        double length = 0.0;
+        for (int i = 0; i < 3; ++i) length += rotated[size_t(i)] * rotated[size_t(i)];
+        QVERIFY(std::abs(std::sqrt(length) - 1.0) < 1e-9);
     }
 
     void spatialIndexQueriesAndBudget() {

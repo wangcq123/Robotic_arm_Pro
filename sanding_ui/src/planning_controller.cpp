@@ -75,6 +75,17 @@ QVariantList PlanningController::targets() const {
     QVariantList list;
     list.reserve(int(m_targets.size()));
     for (const auto &target : m_targets) {
+        QString missing;
+        const bool line = target.kind == GrindingTargetKind::Line;
+        const bool attributesReady = !line || !lineTargetMissingAttributes(target, missing);
+        QString issues;
+        if (line) {
+            if (!attributesReady) issues = QStringLiteral("缺少必填属性：") + missing;
+            else if (!target.quality.checked) issues = QStringLiteral("整段贴面校验未完成");
+            else if (!target.quality.passed) issues = QStringLiteral("整段贴面校验未通过");
+            else if (!target.bandChecked) issues = QStringLiteral("带宽未校验");
+            else if (!target.bandPassed) issues = QStringLiteral("带宽校验未通过");
+        }
         QVariantMap item{{QStringLiteral("id"), target.id},
                          {QStringLiteral("name"), target.name},
                          {QStringLiteral("kind"), grindingTargetKindName(target.kind)},
@@ -91,6 +102,20 @@ QVariantList PlanningController::targets() const {
                          {QStringLiteral("areaMethod"), target.areaMethod},
                          {QStringLiteral("boundaryCount"), target.quality.boundaryCount},
                          {QStringLiteral("widthMm"), target.widthMm},
+                         {QStringLiteral("offsetMm"), target.offsetMm},
+                         {QStringLiteral("passes"), target.passes},
+                         {QStringLiteral("belongsToFaceId"), target.belongsToFaceId},
+                         {QStringLiteral("belongsToFaceName"), faceTargetName(target.belongsToFaceId)},
+                         {QStringLiteral("directionReversed"), target.reversed},
+                         {QStringLiteral("normalSideX"), target.normalSide[0]},
+                         {QStringLiteral("normalSideY"), target.normalSide[1]},
+                         {QStringLiteral("normalSideZ"), target.normalSide[2]},
+                         {QStringLiteral("bandChecked"), target.bandChecked},
+                         {QStringLiteral("bandPassed"), target.bandPassed},
+                         {QStringLiteral("bandMessage"), target.bandMessage},
+                         {QStringLiteral("bandUnsupportedSamples"), target.bandUnsupportedSamples},
+                         {QStringLiteral("attributesReady"), attributesReady},
+                         {QStringLiteral("issues"), issues},
                          {QStringLiteral("qualityChecked"), target.quality.checked},
                          {QStringLiteral("qualityPassed"), target.quality.passed},
                          {QStringLiteral("qualityMessage"), target.quality.message}};
@@ -146,6 +171,10 @@ void PlanningController::markTargetsStale(const QString &reason) {
     for (auto &target : m_targets) {
         if (target.state == GrindingTargetState::Stale) continue;
         target.state = GrindingTargetState::Stale;
+        if (target.kind == GrindingTargetKind::Line) {
+            // 点云/处理版本变化后带宽结论不再对应当前数据。
+            invalidateLineBand(target);
+        }
         changed = true;
     }
     if (changed) {
@@ -312,6 +341,370 @@ bool PlanningController::setTargetEnabled(const QString &id, bool enabled) {
     return true;
 }
 
+bool PlanningController::setTargetLineWidth(const QString &id, double widthMm) {
+    const int index = targetIndex(id);
+    if (index < 0) return false;
+    GrindingTarget &target = m_targets[size_t(index)];
+    if (target.kind != GrindingTargetKind::Line) {
+        emit selectionError(QStringLiteral("TARGET_NOT_LINE"), QStringLiteral("线工艺属性仅适用于打磨线目标"));
+        return false;
+    }
+    if (!std::isfinite(widthMm) || widthMm < m_lineWidthMinMm || widthMm > m_lineWidthMaxMm) {
+        emit selectionError(QStringLiteral("TARGET_LINE_WIDTH_RANGE"),
+                            QStringLiteral("线宽需在 %1–%2 mm 范围内")
+                                .arg(m_lineWidthMinMm, 0, 'f', 2).arg(m_lineWidthMaxMm, 0, 'f', 2));
+        return false;
+    }
+    if (std::abs(target.widthMm - widthMm) < 1e-9) return true;
+    pushTargetHistory();
+    target.widthMm = widthMm;
+    // 线宽决定带宽，旧校验结果不再对应当前带宽。
+    invalidateLineBand(target);
+    refreshLineTargetState(target);
+    m_hint = QStringLiteral("已设置线宽 %1 mm，请重新校验带宽").arg(widthMm, 0, 'f', 2);
+    emit targetsChanged();
+    emit selectionChanged();
+    return true;
+}
+
+bool PlanningController::setTargetLineOffset(const QString &id, double offsetMm) {
+    const int index = targetIndex(id);
+    if (index < 0) return false;
+    GrindingTarget &target = m_targets[size_t(index)];
+    if (target.kind != GrindingTargetKind::Line) {
+        emit selectionError(QStringLiteral("TARGET_NOT_LINE"), QStringLiteral("线工艺属性仅适用于打磨线目标"));
+        return false;
+    }
+    if (!std::isfinite(offsetMm) || std::abs(offsetMm) > kMaxLineOffsetMm) {
+        emit selectionError(QStringLiteral("TARGET_LINE_OFFSET_RANGE"),
+                            QStringLiteral("法向偏置需在 ±%1 mm 范围内").arg(kMaxLineOffsetMm, 0, 'f', 1));
+        return false;
+    }
+    if (std::abs(target.offsetMm - offsetMm) < 1e-9) return true;
+    pushTargetHistory();
+    target.offsetMm = offsetMm;
+    refreshLineTargetState(target);
+    m_hint = QStringLiteral("已设置线法向偏置 %1 mm").arg(offsetMm, 0, 'f', 2);
+    emit targetsChanged();
+    emit selectionChanged();
+    return true;
+}
+
+bool PlanningController::setTargetLinePasses(const QString &id, int passes) {
+    const int index = targetIndex(id);
+    if (index < 0) return false;
+    GrindingTarget &target = m_targets[size_t(index)];
+    if (target.kind != GrindingTargetKind::Line) {
+        emit selectionError(QStringLiteral("TARGET_NOT_LINE"), QStringLiteral("线工艺属性仅适用于打磨线目标"));
+        return false;
+    }
+    if (passes < 1 || passes > kMaxLinePasses) {
+        emit selectionError(QStringLiteral("TARGET_LINE_PASSES_RANGE"),
+                            QStringLiteral("打磨道数需在 1–%1 之间").arg(kMaxLinePasses));
+        return false;
+    }
+    if (target.passes == passes) return true;
+    pushTargetHistory();
+    target.passes = passes;
+    refreshLineTargetState(target);
+    m_hint = QStringLiteral("已设置打磨道数 %1").arg(passes);
+    emit targetsChanged();
+    emit selectionChanged();
+    return true;
+}
+
+bool PlanningController::setTargetBelongsToFace(const QString &id, const QString &faceId) {
+    const int index = targetIndex(id);
+    if (index < 0) return false;
+    GrindingTarget &target = m_targets[size_t(index)];
+    if (target.kind != GrindingTargetKind::Line) {
+        emit selectionError(QStringLiteral("TARGET_NOT_LINE"), QStringLiteral("所属面仅适用于打磨线目标"));
+        return false;
+    }
+    const QString trimmed = faceId.trimmed();
+    if (!trimmed.isEmpty()) {
+        const int faceIndex = targetIndex(trimmed);
+        if (faceIndex < 0 || m_targets[size_t(faceIndex)].kind != GrindingTargetKind::Face) {
+            emit selectionError(QStringLiteral("TARGET_FACE_INVALID"), QStringLiteral("所属面必须是已存在的面目标"));
+            return false;
+        }
+        if (trimmed == id) {
+            emit selectionError(QStringLiteral("TARGET_FACE_INVALID"), QStringLiteral("线目标不能以自身作为所属面"));
+            return false;
+        }
+    }
+    if (target.belongsToFaceId == trimmed) return true;
+    pushTargetHistory();
+    target.belongsToFaceId = trimmed;
+    // 所属面变化会改变带宽有效范围，旧带宽结果失效。
+    invalidateLineBand(target);
+    refreshLineTargetState(target);
+    m_hint = trimmed.isEmpty() ? QStringLiteral("已解除所属面绑定")
+                               : QStringLiteral("已绑定所属面：%1").arg(faceTargetName(trimmed));
+    emit targetsChanged();
+    emit selectionChanged();
+    return true;
+}
+
+bool PlanningController::setTargetNormalSide(const QString &id, double x, double y, double z) {
+    const int index = targetIndex(id);
+    if (index < 0) return false;
+    GrindingTarget &target = m_targets[size_t(index)];
+    if (target.kind != GrindingTargetKind::Line) {
+        emit selectionError(QStringLiteral("TARGET_NOT_LINE"), QStringLiteral("法向侧别仅适用于打磨线目标"));
+        return false;
+    }
+    const double length = std::sqrt(x * x + y * y + z * z);
+    if (!std::isfinite(length) || length < 1e-9) {
+        emit selectionError(QStringLiteral("TARGET_NORMAL_INVALID"), QStringLiteral("法向侧别不能为零向量"));
+        return false;
+    }
+    const std::array<double, 3> side{{x / length, y / length, z / length}};
+    if (std::abs(target.normalSide[0] - side[0]) < 1e-9 &&
+        std::abs(target.normalSide[1] - side[1]) < 1e-9 &&
+        std::abs(target.normalSide[2] - side[2]) < 1e-9)
+        return true;
+    pushTargetHistory();
+    target.normalSide = side;
+    invalidateLineBand(target);
+    refreshLineTargetState(target);
+    m_hint = QStringLiteral("已设置法向侧别 (%1, %2, %3)")
+                 .arg(side[0], 0, 'f', 2).arg(side[1], 0, 'f', 2).arg(side[2], 0, 'f', 2);
+    emit targetsChanged();
+    emit selectionChanged();
+    return true;
+}
+
+bool PlanningController::setTargetDirectionReversed(const QString &id, bool reversed) {
+    const int index = targetIndex(id);
+    if (index < 0) return false;
+    GrindingTarget &target = m_targets[size_t(index)];
+    if (target.kind != GrindingTargetKind::Line) {
+        emit selectionError(QStringLiteral("TARGET_NOT_LINE"), QStringLiteral("方向仅适用于打磨线目标"));
+        return false;
+    }
+    if (target.reversed == reversed) return true;
+    pushTargetHistory();
+    target.reversed = reversed;
+    refreshLineTargetState(target);
+    m_hint = reversed ? QStringLiteral("线方向已反向（相对采样顺序）") : QStringLiteral("线方向已恢复为采样顺序");
+    emit targetsChanged();
+    emit selectionChanged();
+    return true;
+}
+
+void PlanningController::invalidateLineBand(GrindingTarget &target) const {
+    target.bandChecked = false;
+    target.bandPassed = false;
+    target.bandWidthMm = -1.0;
+    target.bandUnsupportedSamples = 0;
+    target.bandMessage.clear();
+}
+
+bool PlanningController::lineTargetMissingAttributes(const GrindingTarget &target, QString &missing) const {
+    QStringList items;
+    if (target.kind == GrindingTargetKind::Line) {
+        if (m_lineWidthRequired && target.widthMm < 0.0) items << QStringLiteral("线宽");
+        if (target.passes < 1) items << QStringLiteral("打磨道数");
+        if (!std::isfinite(target.normalSide[0]) || !std::isfinite(target.normalSide[1]) ||
+            !std::isfinite(target.normalSide[2]))
+            items << QStringLiteral("法向侧别");
+    }
+    missing = items.join(QStringLiteral("、"));
+    return !items.isEmpty();
+}
+
+void PlanningController::refreshLineTargetState(GrindingTarget &target) const {
+    if (target.kind != GrindingTargetKind::Line) return;
+    if (target.state == GrindingTargetState::Stale) return;
+    if (!target.quality.checked) {
+        // 从未校验（例如复制出的目标）保持草稿，不冒充无效或就绪。
+        target.state = GrindingTargetState::Draft;
+        return;
+    }
+    if (!target.quality.passed) {
+        target.state = GrindingTargetState::Invalid;
+        return;
+    }
+    QString missing;
+    if (lineTargetMissingAttributes(target, missing)) {
+        target.state = GrindingTargetState::Draft;
+        return;
+    }
+    // 线宽配置后必须有与当前线宽一致的带宽校验结果才可进入就绪态。
+    if (!target.bandChecked || !target.bandPassed) {
+        target.state = GrindingTargetState::Draft;
+        return;
+    }
+    target.state = GrindingTargetState::Ready;
+}
+
+QString PlanningController::faceTargetName(const QString &id) const {
+    const int index = targetIndex(id);
+    if (index < 0 || m_targets[size_t(index)].kind != GrindingTargetKind::Face) return QString();
+    return m_targets[size_t(index)].name;
+}
+
+void PlanningController::sanitizeRestoredTargets() {
+    // 撤销/重做只恢复编辑内容，不得把旧点云版本上的带宽结论或就绪态带回。
+    const quint64 inputRevision = m_camera ? m_camera->pointCloudRevision() : 0;
+    quint64 geometryRevision = 0;
+    if (m_perception)
+        geometryRevision = m_perception->qualityReport().value(QStringLiteral("revision")).toULongLong();
+    for (auto &target : m_targets) {
+        const bool dataChanged =
+            (target.context.inputRevision != 0 && inputRevision != 0 &&
+             target.context.inputRevision != inputRevision) ||
+            (target.context.geometryRevision != 0 && geometryRevision != 0 &&
+             target.context.geometryRevision != geometryRevision);
+        if (!dataChanged) continue;
+        target.state = GrindingTargetState::Stale;
+        if (target.kind == GrindingTargetKind::Line) invalidateLineBand(target);
+    }
+}
+
+std::vector<int> PlanningController::facePointIndicesFor(const QString &id) const {
+    const int index = targetIndex(id);
+    if (index < 0 || m_targets[size_t(index)].kind != GrindingTargetKind::Face)
+        return {};
+    return m_targets[size_t(index)].pointIndices;
+}
+
+bool PlanningController::validateTargetLineBand(const QString &id) {
+    const int index = targetIndex(id);
+    if (index < 0) return false;
+    const GrindingTarget &target = m_targets[size_t(index)];
+    if (target.kind != GrindingTargetKind::Line) {
+        emit selectionError(QStringLiteral("TARGET_NOT_LINE"), QStringLiteral("带宽校验仅适用于打磨线目标"));
+        return false;
+    }
+    if (m_bandBusy) {
+        emit selectionError(QStringLiteral("TARGET_BAND_BUSY"), QStringLiteral("带宽校验正在进行，请稍候"));
+        return false;
+    }
+    if (target.widthMm < 0.0) {
+        emit selectionError(QStringLiteral("TARGET_LINE_WIDTH_MISSING"),
+                            QStringLiteral("请先设置线宽再校验带宽"));
+        return false;
+    }
+    if (!target.quality.checked || !target.quality.passed) {
+        emit selectionError(QStringLiteral("TARGET_LINE_UNVALIDATED"),
+                            QStringLiteral("整段贴面校验未通过，不能校验带宽"));
+        return false;
+    }
+    const auto cloud = m_camera ? m_camera->pointCloudForFrame(m_camera->pointCloudFrameId())
+                                : std::shared_ptr<const BackendPointCloud>();
+    if (!cloud) {
+        emit selectionError(QStringLiteral("TARGET_CONTEXT_INVALID"), QStringLiteral("当前没有可用处理点云"));
+        return false;
+    }
+    // 用轻量版本比较确认目标仍绑定当前处理结果，避免把旧目标套用到新点云。
+    if (m_camera && target.context.inputRevision != 0 &&
+        target.context.inputRevision != m_camera->pointCloudRevision()) {
+        emit selectionError(QStringLiteral("TARGET_STALE"),
+                            QStringLiteral("目标绑定的点云版本已变化，请重新选择并提交目标"));
+        return false;
+    }
+    if (m_perception && target.context.geometryRevision != 0) {
+        const QVariantMap report = m_perception->qualityReport();
+        if (target.context.geometryRevision != report.value(QStringLiteral("revision")).toULongLong()) {
+            emit selectionError(QStringLiteral("TARGET_STALE"),
+                                QStringLiteral("处理结果版本已变化，请重新选择并提交目标"));
+            return false;
+        }
+    }
+    std::vector<int> faceIndices;
+    if (!target.belongsToFaceId.isEmpty()) {
+        faceIndices = facePointIndicesFor(target.belongsToFaceId);
+        if (faceIndices.empty()) {
+            emit selectionError(QStringLiteral("TARGET_FACE_INVALID"),
+                                QStringLiteral("所属面目标不存在或没有支持点"));
+            return false;
+        }
+    }
+    const std::array<double, 3> normalSide =
+        grindingTransformDirection(target.context, target.normalSide, true);
+    const auto sampled = target.sampledPoints;
+    const std::vector<TargetBox> exclusions = m_exclusionBoxes;
+    const double width = target.widthMm;
+    const double tolerance = m_lineBandToleranceMm;
+    const int minNeighbors = m_lineMinNeighbors;
+    const int maxSamples = m_lineBandMaxSamples;
+    const qint64 maxChecks = m_lineBandMaxChecks;
+    const quint64 requestId = ++m_bandRequestId;
+    auto cancel = std::make_shared<std::atomic_bool>(false);
+    m_bandCancel = cancel;
+    m_bandTargetId = id;
+    m_bandWidthMm = width;
+    m_bandNormalSide = target.normalSide;
+    m_bandSampleCount = sampled.size();
+    m_bandBusy = true;
+    m_bandResult.reset();
+    m_hint = QStringLiteral("正在校验线宽带宽沿表面支持…");
+    emit targetsChanged();
+    emit selectionChanged();
+    m_bandWatcher.setFuture(QtConcurrent::run(
+        [cloud, sampled, normalSide, width, tolerance, minNeighbors, maxSamples, maxChecks,
+         exclusions, faceIndices, cancel, requestId]() {
+            auto result = std::make_shared<LineBandResult>(
+                validateLineBand(*cloud, sampled, normalSide, width, tolerance, minNeighbors,
+                                 maxSamples, maxChecks, exclusions, faceIndices, cancel));
+            result->widthMm = width;
+            Q_UNUSED(requestId)
+            return result;
+        }));
+    return true;
+}
+
+void PlanningController::handleLineBandFinished() {
+    const auto result = m_bandWatcher.result();
+    m_bandBusy = false;
+    if (!result) {
+        emit targetsChanged();
+        return;
+    }
+    m_bandResult = result;
+    const int index = targetIndex(m_bandTargetId);
+    if (index < 0 || m_targets[size_t(index)].kind != GrindingTargetKind::Line) {
+        emit targetsChanged();
+        return;
+    }
+    GrindingTarget &target = m_targets[size_t(index)];
+    // 校验期间目标可能被修改或重新校验：线宽、法向侧别或采样点变化都作废旧结果。
+    const bool stale = std::abs(target.widthMm - m_bandWidthMm) > 1e-9 ||
+                       std::abs(target.normalSide[0] - m_bandNormalSide[0]) > 1e-9 ||
+                       std::abs(target.normalSide[1] - m_bandNormalSide[1]) > 1e-9 ||
+                       std::abs(target.normalSide[2] - m_bandNormalSide[2]) > 1e-9 ||
+                       target.sampledPoints.size() != m_bandSampleCount;
+    if (stale) {
+        m_hint = QStringLiteral("目标已修改，本次带宽校验结果已作废");
+        emit targetsChanged();
+        emit selectionChanged();
+        return;
+    }
+    if (result->cancelled) {
+        m_hint = result->error.isEmpty() ? QStringLiteral("带宽校验已取消") : result->error;
+        emit targetsChanged();
+        emit selectionChanged();
+        return;
+    }
+    target.bandChecked = true;
+    target.bandPassed = result->ok && result->error.isEmpty();
+    target.bandWidthMm = m_bandWidthMm;
+    target.bandUnsupportedSamples =
+        result->unsupportedSamples + result->outsideFaceSamples + result->excludedSamples;
+    if (target.bandPassed) {
+        target.bandMessage = QStringLiteral("带宽校验通过：线宽 %1 mm，检查 %2 个采样点")
+                                 .arg(m_bandWidthMm, 0, 'f', 2).arg(result->checkedSamples);
+    } else {
+        target.bandMessage = result->error.isEmpty() ? QStringLiteral("带宽校验未通过") : result->error;
+    }
+    refreshLineTargetState(target);
+    m_hint = target.bandMessage;
+    emit targetsChanged();
+    emit selectionChanged();
+}
+
 bool PlanningController::moveTarget(const QString &id, int delta) {
     const int index = targetIndex(id);
     const int destination = index + delta;
@@ -333,6 +726,8 @@ bool PlanningController::duplicateTarget(const QString &id) {
     copy.order = int(m_targets.size());
     copy.state = GrindingTargetState::Draft;
     copy.quality = TargetQuality{};
+    // 副本必须重新校验带宽，不能沿用原目标的带宽结论。
+    invalidateLineBand(copy);
     QString error;
     if (!copy.validate(error)) {
         emit selectionError(QStringLiteral("TARGET_INVALID"), error);
@@ -353,6 +748,14 @@ bool PlanningController::removeTarget(const QString &id) {
     pushTargetHistory();
     m_targets.erase(m_targets.begin() + index);
     renumberTargets();
+    // 删除面目标后，引用它的线目标解除绑定并需重新校验带宽。
+    for (auto &target : m_targets) {
+        if (target.kind == GrindingTargetKind::Line && target.belongsToFaceId == id) {
+            target.belongsToFaceId.clear();
+            invalidateLineBand(target);
+            refreshLineTargetState(target);
+        }
+    }
     if (m_selectedTargetId == id) m_selectedTargetId = m_targets.empty() ? QString() : m_targets.front().id;
     m_hint = QStringLiteral("已删除目标");
     emit targetsChanged();
@@ -365,6 +768,7 @@ void PlanningController::undoTargets() {
     m_targets = m_undo.back();
     m_undo.pop_back();
     renumberTargets();
+    sanitizeRestoredTargets();
     if (targetIndex(m_selectedTargetId) < 0)
         m_selectedTargetId = m_targets.empty() ? QString() : m_targets.front().id;
     m_hint = QStringLiteral("已撤销目标编辑；不会自动恢复任何确认");
@@ -377,6 +781,7 @@ void PlanningController::redoTargets() {
     m_targets = m_redo.back();
     m_redo.pop_back();
     renumberTargets();
+    sanitizeRestoredTargets();
     if (targetIndex(m_selectedTargetId) < 0)
         m_selectedTargetId = m_targets.empty() ? QString() : m_targets.front().id;
     m_hint = QStringLiteral("已重做目标编辑；仍需重新检查确认");
@@ -1244,6 +1649,8 @@ PlanningController::PlanningController(QObject *parent) : QObject(parent)
             this, &PlanningController::handleSeedFinished);
     connect(&m_lineWatcher, &QFutureWatcher<std::shared_ptr<LineFitResult>>::finished,
             this, &PlanningController::handleLineFitFinished);
+    connect(&m_bandWatcher, &QFutureWatcher<std::shared_ptr<LineBandResult>>::finished,
+            this, &PlanningController::handleLineBandFinished);
     loadConfiguration();
 }
 
@@ -1338,62 +1745,96 @@ void PlanningController::loadConfiguration(const QString &path)
     m_maxForce = maxForce;
     m_targetForce = targetForce;
     m_spindleSpeed = rpm;
+    // 选择/拾取与线工艺参数属于界面交互配置，单独读取 ui.yaml；
+    // 缺失时保留内置默认，不影响设备参数。
+    ConfigDocument uiDocument;
+    {
+        QString uiError;
+        uiDocument = ConfigLoader::load(QStringLiteral("ui.yaml"), &uiError);
+        if (!uiDocument.isLoaded())
+            qWarning().noquote() << "[config] 未读取 ui.yaml 选择参数：" << uiError;
+    }
     m_faceConnectRadiusMm = ConfigLoader::resolveDouble(
         QStringLiteral("SANDING_FACE_CONNECT_RADIUS_MM"), settings,
-        QStringLiteral("selection/faceConnectRadiusMm"), document,
+        QStringLiteral("selection/faceConnectRadiusMm"), uiDocument,
         QStringLiteral("faceConnectRadiusMm"), m_faceConnectRadiusMm, 0.1, 50.0);
     m_faceMinComponentPoints = ConfigLoader::resolveInt(
         QStringLiteral("SANDING_FACE_MIN_COMPONENT_POINTS"), settings,
-        QStringLiteral("selection/faceMinComponentPoints"), document,
+        QStringLiteral("selection/faceMinComponentPoints"), uiDocument,
         QStringLiteral("faceMinComponentPoints"), m_faceMinComponentPoints, 1, 100000);
     m_faceMaxComponents = ConfigLoader::resolveInt(
         QStringLiteral("SANDING_FACE_MAX_COMPONENTS"), settings,
-        QStringLiteral("selection/faceMaxComponents"), document,
+        QStringLiteral("selection/faceMaxComponents"), uiDocument,
         QStringLiteral("faceMaxComponents"), m_faceMaxComponents, 1, 256);
     m_faceAreaCellMm = ConfigLoader::resolveDouble(
         QStringLiteral("SANDING_FACE_AREA_CELL_MM"), settings,
-        QStringLiteral("selection/faceAreaCellMm"), document,
+        QStringLiteral("selection/faceAreaCellMm"), uiDocument,
         QStringLiteral("faceAreaCellMm"), m_faceAreaCellMm, 0.05, 20.0);
     m_faceAreaMaxResidualMm = ConfigLoader::resolveDouble(
         QStringLiteral("SANDING_FACE_AREA_MAX_RESIDUAL_MM"), settings,
-        QStringLiteral("selection/faceAreaMaxResidualMm"), document,
+        QStringLiteral("selection/faceAreaMaxResidualMm"), uiDocument,
         QStringLiteral("faceAreaMaxResidualMm"), m_faceAreaMaxResidualMm, 0.01, 100.0);
     m_seedMaxNormalDeg = ConfigLoader::resolveDouble(
         QStringLiteral("SANDING_FACE_SEED_MAX_NORMAL_DEG"), settings,
-        QStringLiteral("selection/faceSeedMaxNormalDeg"), document,
+        QStringLiteral("selection/faceSeedMaxNormalDeg"), uiDocument,
         QStringLiteral("faceSeedMaxNormalDeg"), m_seedMaxNormalDeg, 1.0, 180.0);
     m_seedMinNeighbors = ConfigLoader::resolveInt(
         QStringLiteral("SANDING_FACE_SEED_MIN_NEIGHBORS"), settings,
-        QStringLiteral("selection/faceSeedMinNeighbors"), document,
+        QStringLiteral("selection/faceSeedMinNeighbors"), uiDocument,
         QStringLiteral("faceSeedMinNeighbors"), m_seedMinNeighbors, 0, 64);
     m_seedBoundaryRatio = ConfigLoader::resolveDouble(
         QStringLiteral("SANDING_FACE_SEED_BOUNDARY_RATIO"), settings,
-        QStringLiteral("selection/faceSeedBoundaryRatio"), document,
+        QStringLiteral("selection/faceSeedBoundaryRatio"), uiDocument,
         QStringLiteral("faceSeedBoundaryRatio"), m_seedBoundaryRatio, 0.05, 1.0);
     m_seedMaxPoints = ConfigLoader::resolveInt(
         QStringLiteral("SANDING_FACE_SEED_MAX_POINTS"), settings,
-        QStringLiteral("selection/faceSeedMaxPoints"), document,
+        QStringLiteral("selection/faceSeedMaxPoints"), uiDocument,
         QStringLiteral("faceSeedMaxPoints"), m_seedMaxPoints, 1000, 500000);
     m_lineSampleStepMm = ConfigLoader::resolveDouble(
         QStringLiteral("SANDING_LINE_SAMPLE_STEP_MM"), settings,
-        QStringLiteral("selection/lineSampleStepMm"), document,
+        QStringLiteral("selection/lineSampleStepMm"), uiDocument,
         QStringLiteral("lineSampleStepMm"), m_lineSampleStepMm, 0.1, 20.0);
     m_lineMaxProjectionMm = ConfigLoader::resolveDouble(
         QStringLiteral("SANDING_LINE_MAX_PROJECTION_MM"), settings,
-        QStringLiteral("selection/lineMaxProjectionMm"), document,
+        QStringLiteral("selection/lineMaxProjectionMm"), uiDocument,
         QStringLiteral("lineMaxProjectionMm"), m_lineMaxProjectionMm, 0.1, 20.0);
     m_lineMaxGapMm = ConfigLoader::resolveDouble(
         QStringLiteral("SANDING_LINE_MAX_GAP_MM"), settings,
-        QStringLiteral("selection/lineMaxGapMm"), document,
+        QStringLiteral("selection/lineMaxGapMm"), uiDocument,
         QStringLiteral("lineMaxGapMm"), m_lineMaxGapMm, 0.1, 50.0);
     m_lineMaxNormalDeg = ConfigLoader::resolveDouble(
         QStringLiteral("SANDING_LINE_MAX_NORMAL_DEG"), settings,
-        QStringLiteral("selection/lineMaxNormalDeg"), document,
+        QStringLiteral("selection/lineMaxNormalDeg"), uiDocument,
         QStringLiteral("lineMaxNormalDeg"), m_lineMaxNormalDeg, 1.0, 180.0);
     m_lineMinNeighbors = ConfigLoader::resolveInt(
         QStringLiteral("SANDING_LINE_MIN_NEIGHBORS"), settings,
-        QStringLiteral("selection/lineMinNeighbors"), document,
+        QStringLiteral("selection/lineMinNeighbors"), uiDocument,
         QStringLiteral("lineMinNeighbors"), m_lineMinNeighbors, 0, 64);
+    m_lineWidthMinMm = ConfigLoader::resolveDouble(
+        QStringLiteral("SANDING_LINE_WIDTH_MIN_MM"), settings,
+        QStringLiteral("selection/lineWidthMinMm"), uiDocument,
+        QStringLiteral("lineWidthMinMm"), m_lineWidthMinMm, 0.01, 500.0);
+    m_lineWidthMaxMm = ConfigLoader::resolveDouble(
+        QStringLiteral("SANDING_LINE_WIDTH_MAX_MM"), settings,
+        QStringLiteral("selection/lineWidthMaxMm"), uiDocument,
+        QStringLiteral("lineWidthMaxMm"), m_lineWidthMaxMm, 0.02, kMaxLineWidthMm);
+    if (m_lineWidthMinMm >= m_lineWidthMaxMm) {
+        qWarning().noquote() << "[config] 线宽范围倒置，采用内置默认 0.5–200.0 mm";
+        m_lineWidthMinMm = 0.5;
+        m_lineWidthMaxMm = 200.0;
+    }
+    m_lineWidthRequired = ConfigLoader::resolveBool(
+        QStringLiteral("SANDING_LINE_WIDTH_REQUIRED"), settings,
+        QStringLiteral("selection/lineWidthRequired"), uiDocument,
+        QStringLiteral("lineWidthRequired"), m_lineWidthRequired);
+    m_lineBandToleranceMm = ConfigLoader::resolveDouble(
+        QStringLiteral("SANDING_LINE_BAND_TOLERANCE_MM"), settings,
+        QStringLiteral("selection/lineBandToleranceMm"), uiDocument,
+        QStringLiteral("lineBandToleranceMm"), m_lineBandToleranceMm, 0.05, 20.0);
+    m_lineBandMaxSamples = ConfigLoader::resolveInt(
+        QStringLiteral("SANDING_LINE_BAND_MAX_SAMPLES"), settings,
+        QStringLiteral("selection/lineBandMaxSamples"), uiDocument,
+        QStringLiteral("lineBandMaxSamples"), m_lineBandMaxSamples, 10, 20000);
 
     emit pathTypeChanged();
     emit toolDiameterChanged();

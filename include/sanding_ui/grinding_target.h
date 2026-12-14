@@ -27,6 +27,9 @@ constexpr int kGrindingTargetSchemaVersion = 1;
 constexpr int kMaxTargetPoints = 2000000;
 constexpr int kMaxTargetCount = 4096;
 constexpr int kMaxControlPoints = 100000;
+constexpr int kMaxLinePasses = 20;
+constexpr double kMaxLineWidthMm = 1000.0;
+constexpr double kMaxLineOffsetMm = 100.0;
 
 /** @brief 目标引用的几何与版本上下文；任何字段变化都使依赖目标失效。 */
 struct GeometryContext {
@@ -107,6 +110,15 @@ struct GrindingTarget {
     std::vector<std::array<double, 3>> sampledPoints; ///< 贴面拟合后的有序采样点。
     std::array<double, 3> normalSide{{0, 0, 1}};
     double widthMm = -1.0;
+    // ── 线工艺属性（kind=Line 时有效；面目标忽略）──────────────
+    QString belongsToFaceId;          ///< 所属面目标 id；空表示未绑定，仍按当前表面逐段校验。
+    double offsetMm = 0.0;            ///< 沿法向偏置，mm。
+    int passes = 1;                   ///< 打磨道数，1..kMaxLinePasses。
+    bool bandChecked = false;         ///< 是否已完成沿表面带宽校验。
+    bool bandPassed = false;
+    double bandWidthMm = -1.0;        ///< 校验时的线宽，用于判断校验结果是否过期。
+    int bandUnsupportedSamples = 0;   ///< 带宽越出表面、所属面或禁磨区的采样数。
+    QString bandMessage;
     bool closed = false;
     bool reversed = false;
     double lengthMm = 0.0;
@@ -159,6 +171,10 @@ QString pointCloudDigest(const BackendPointCloud &cloud);
 std::array<double, 3> grindingTransformPoint(const GeometryContext &context,
                                              const std::array<double, 3> &point,
                                              bool inverse = false);
+/** @brief 只应用 T_workpiece_source 的旋转部分，用于法向/方向向量。 */
+std::array<double, 3> grindingTransformDirection(const GeometryContext &context,
+                                                 const std::array<double, 3> &direction,
+                                                 bool inverse = false);
 
 /** @brief 选面草稿中的一个连通面；只保存真实点序号，不用包围盒代替选区。 */
 struct FaceComponent {
@@ -223,6 +239,36 @@ LineFitResult fitSurfaceLine(const BackendPointCloud &cloud,
                              qint64 maxChecks,
                              const std::vector<TargetBox> &exclusions = {},
                              const std::shared_ptr<std::atomic_bool> &cancel = {});
+
+/** @brief 打磨线带宽沿表面校验结果；只描述几何支持，不含运动许可。 */
+struct LineBandResult {
+    bool ok = false, cancelled = false;
+    QString error;
+    double widthMm = 0.0;
+    int checkedSamples = 0;
+    int unsupportedSamples = 0;  ///< 带宽边缘在容差内找不到表面点。
+    int outsideFaceSamples = 0;  ///< 带宽越出所属面（仅绑定面时统计）。
+    int excludedSamples = 0;     ///< 带宽落入禁磨区。
+    double maxEdgeDistanceMm = 0.0;
+    std::vector<std::array<double, 3>> leftEdge;  ///< 显示用带宽边界，数量有界。
+    std::vector<std::array<double, 3>> rightEdge;
+};
+
+/**
+ * @brief 校验线宽形成的工艺带宽是否始终落在受支持表面上。
+ *
+ * 对采样点估计局部法向，按法向侧别确定带宽方向，向两侧偏移 width/2 取得带宽边缘；
+ * 每个边缘点必须在 `toleranceMm` 内找到表面点，且不得越出所属面点集或落入禁磨区。
+ * 不在全局 XY 平移整条线，只做逐点表面支持检查。采样数有界并可取消。
+ */
+LineBandResult validateLineBand(const BackendPointCloud &cloud,
+                                const std::vector<std::array<double, 3>> &sampledPoints,
+                                const std::array<double, 3> &normalSide, double widthMm,
+                                double toleranceMm, int minNeighbors, int maxSamples,
+                                qint64 maxChecks,
+                                const std::vector<TargetBox> &exclusions = {},
+                                const std::vector<int> &facePointIndices = {},
+                                const std::shared_ptr<std::atomic_bool> &cancel = {});
 
 struct FaceComponentSplit {
     bool ok = false, cancelled = false, truncated = false;

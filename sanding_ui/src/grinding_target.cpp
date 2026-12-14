@@ -227,7 +227,39 @@ bool GrindingTarget::validate(QString &error) const {
             return false;
         }
     } else {
-        if (widthMm < -1.0 || std::isnan(widthMm)) { error = QStringLiteral("线宽非法"); return false; }
+        if (widthMm < -1.0 || !std::isfinite(widthMm) || widthMm > kMaxLineWidthMm) {
+            error = QStringLiteral("线宽非法");
+            return false;
+        }
+        if (!std::isfinite(offsetMm) || std::abs(offsetMm) > kMaxLineOffsetMm) {
+            error = QStringLiteral("线法向偏置非法");
+            return false;
+        }
+        if (passes < 1 || passes > kMaxLinePasses) {
+            error = QStringLiteral("打磨道数非法");
+            return false;
+        }
+        if (belongsToFaceId.size() > 64) {
+            error = QStringLiteral("所属面标识过长");
+            return false;
+        }
+        if (bandUnsupportedSamples < 0 || bandMessage.size() > 512) {
+            error = QStringLiteral("带宽校验结果非法");
+            return false;
+        }
+        // 带宽校验必须记录实际使用的线宽；线宽缺失或改变后旧结果不得继续有效。
+        if (bandChecked && widthMm < 0.0) {
+            error = QStringLiteral("线宽未配置但存在带宽校验结果");
+            return false;
+        }
+        if (bandChecked && std::abs(bandWidthMm - widthMm) > 1e-9) {
+            error = QStringLiteral("带宽校验结果与当前线宽不一致");
+            return false;
+        }
+        if (!bandChecked && bandPassed) {
+            error = QStringLiteral("缺少带宽校验记录但声明通过");
+            return false;
+        }
         if (controlPoints.size() > size_t(kMaxControlPoints)) {
             error = QStringLiteral("控制点超过上限");
             return false;
@@ -298,6 +330,14 @@ QVariantMap GrindingTarget::toVariant() const {
     map.insert(QStringLiteral("sampledPoints"), sampled);
     map.insert(QStringLiteral("normalSide"), writePoint(normalSide));
     map.insert(QStringLiteral("widthMm"), widthMm);
+    map.insert(QStringLiteral("belongsToFaceId"), belongsToFaceId);
+    map.insert(QStringLiteral("offsetMm"), offsetMm);
+    map.insert(QStringLiteral("passes"), passes);
+    map.insert(QStringLiteral("bandChecked"), bandChecked);
+    map.insert(QStringLiteral("bandPassed"), bandPassed);
+    map.insert(QStringLiteral("bandWidthMm"), bandWidthMm);
+    map.insert(QStringLiteral("bandUnsupportedSamples"), bandUnsupportedSamples);
+    map.insert(QStringLiteral("bandMessage"), bandMessage);
     map.insert(QStringLiteral("closed"), closed);
     map.insert(QStringLiteral("reversed"), reversed);
     map.insert(QStringLiteral("lengthMm"), lengthMm);
@@ -371,6 +411,18 @@ bool GrindingTarget::fromVariant(const QVariantMap &value, GrindingTarget &targe
     }
     parsed.widthMm = variantDouble(value, QStringLiteral("widthMm"), -1.0, ok);
     if (!ok) { error = QStringLiteral("线宽非法"); return false; }
+    parsed.belongsToFaceId = value.value(QStringLiteral("belongsToFaceId")).toString();
+    parsed.offsetMm = variantDouble(value, QStringLiteral("offsetMm"), 0.0, ok);
+    if (!ok) { error = QStringLiteral("线法向偏置非法"); return false; }
+    parsed.passes = variantInt(value, QStringLiteral("passes"), 1, ok);
+    if (!ok) { error = QStringLiteral("打磨道数非法"); return false; }
+    parsed.bandChecked = value.value(QStringLiteral("bandChecked"), false).toBool();
+    parsed.bandPassed = value.value(QStringLiteral("bandPassed"), false).toBool();
+    parsed.bandWidthMm = variantDouble(value, QStringLiteral("bandWidthMm"), -1.0, ok);
+    if (!ok) { error = QStringLiteral("带宽校验线宽非法"); return false; }
+    parsed.bandUnsupportedSamples = variantInt(value, QStringLiteral("bandUnsupportedSamples"), 0, ok);
+    if (!ok || parsed.bandUnsupportedSamples < 0) { error = QStringLiteral("带宽校验采样数非法"); return false; }
+    parsed.bandMessage = value.value(QStringLiteral("bandMessage")).toString();
     parsed.closed = value.value(QStringLiteral("closed"), false).toBool();
     parsed.reversed = value.value(QStringLiteral("reversed"), false).toBool();
     parsed.lengthMm = variantDouble(value, QStringLiteral("lengthMm"), 0.0, ok);
@@ -1198,6 +1250,185 @@ LineFitResult fitSurfaceLine(const BackendPointCloud &cloud,
     return result;
 }
 
+LineBandResult validateLineBand(const BackendPointCloud &cloud,
+                                const std::vector<std::array<double, 3>> &sampledPoints,
+                                const std::array<double, 3> &normalSide, double widthMm,
+                                double toleranceMm, int minNeighbors, int maxSamples,
+                                qint64 maxChecks,
+                                const std::vector<TargetBox> &exclusions,
+                                const std::vector<int> &facePointIndices,
+                                const std::shared_ptr<std::atomic_bool> &cancel) {
+    LineBandResult result;
+    result.widthMm = widthMm;
+    if (sampledPoints.size() < 2) {
+        result.error = QStringLiteral("带宽校验需要至少两个贴面采样点");
+        return result;
+    }
+    if (!std::isfinite(widthMm) || widthMm <= 0.0 || widthMm > kMaxLineWidthMm ||
+        !std::isfinite(toleranceMm) || toleranceMm < 0.01 || toleranceMm > 100.0 ||
+        minNeighbors < 0 || minNeighbors > 64 || maxSamples < 1 || maxSamples > 100000 ||
+        maxChecks <= 0 || !finite3(normalSide)) {
+        result.error = QStringLiteral("带宽校验参数或预算非法");
+        return result;
+    }
+    const double sideLength = std::sqrt(normalSide[0] * normalSide[0] + normalSide[1] * normalSide[1] +
+                                        normalSide[2] * normalSide[2]);
+    if (sideLength < 1e-9) {
+        result.error = QStringLiteral("法向侧别不能为零向量");
+        return result;
+    }
+    const std::array<double, 3> side{{normalSide[0] / sideLength, normalSide[1] / sideLength,
+                                      normalSide[2] / sideLength}};
+    const int total = qBound(0, cloud.validCount, int(cloud.xyz.size() / 3));
+    TargetSpatialIndex::Options options;
+    options.cellMm = qMax(toleranceMm, 0.5);
+    options.maxPoints = qMin(total, kMaxTargetPoints);
+    options.maxChecks = maxChecks;
+    TargetSpatialIndex index;
+    QString error;
+    if (!index.build(cloud, {}, options, error, cancel)) {
+        result.cancelled = cancel && cancel->load();
+        result.error = error;
+        return result;
+    }
+
+    // 所属面以点序号掩码约束；索引越界按越出所属面处理，不放宽检查。
+    std::vector<unsigned char> faceMask;
+    if (!facePointIndices.empty()) {
+        if (facePointIndices.size() > size_t(kMaxTargetPoints)) {
+            result.error = QStringLiteral("所属面支持点超过上限");
+            return result;
+        }
+        faceMask.assign(size_t(total), 0);
+        for (int id : facePointIndices)
+            if (id >= 0 && id < total) faceMask[size_t(id)] = 1;
+    }
+
+    const size_t stride = std::max<size_t>(1, (sampledPoints.size() + size_t(maxSamples) - 1) /
+                                                  size_t(maxSamples));
+    std::vector<int> neighbors;
+    const double halfWidth = widthMm * 0.5;
+    const double normalRadius = qMax(toleranceMm, 1.0);
+    for (size_t i = 0; i < sampledPoints.size(); i += stride) {
+        if (cancel && cancel->load()) {
+            result.cancelled = true;
+            result.error = QStringLiteral("带宽校验已取消");
+            return result;
+        }
+        const auto &center = sampledPoints[i];
+        if (!index.queryRadius(center, normalRadius, neighbors, error, cancel)) {
+            result.cancelled = cancel && cancel->load();
+            result.error = error;
+            return result;
+        }
+        // 取最近表面点估计局部法向；无支撑时计入不支持并在后续原因中体现。
+        int nearest = -1;
+        double nearestDistance = 1e30;
+        for (int id : neighbors) {
+            if (id < 0 || id >= total) continue;
+            const float *p = cloud.xyz.data() + size_t(id) * 3;
+            const double dx = double(p[0]) - center[0], dy = double(p[1]) - center[1],
+                         dz = double(p[2]) - center[2];
+            const double d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < nearestDistance) { nearestDistance = d2; nearest = id; }
+        }
+        std::array<double, 3> normal{{0, 0, 1}};
+        if (nearest < 0 || !localNormal(cloud, nearest, neighbors, normal)) {
+            ++result.unsupportedSamples;
+            continue;
+        }
+        double dot = 0.0;
+        for (int k = 0; k < 3; ++k) dot += normal[size_t(k)] * side[size_t(k)];
+        if (dot < 0.0)
+            for (int k = 0; k < 3; ++k) normal[size_t(k)] = -normal[size_t(k)];
+        // 切向取邻接采样点方向并去除法向分量，得到表面内带宽方向。
+        const auto &previous = sampledPoints[i == 0 ? i : i - 1];
+        const size_t nextIndex = std::min(i + 1, sampledPoints.size() - 1);
+        const auto &next = sampledPoints[nextIndex];
+        std::array<double, 3> tangent{{next[0] - previous[0], next[1] - previous[1],
+                                       next[2] - previous[2]}};
+        double tangentDot = 0.0;
+        for (int k = 0; k < 3; ++k) tangentDot += tangent[size_t(k)] * normal[size_t(k)];
+        for (int k = 0; k < 3; ++k) tangent[size_t(k)] -= tangentDot * normal[size_t(k)];
+        double tangentLength = std::sqrt(tangent[0] * tangent[0] + tangent[1] * tangent[1] +
+                                         tangent[2] * tangent[2]);
+        if (tangentLength < 1e-9) {
+            ++result.unsupportedSamples;
+            continue;
+        }
+        for (int k = 0; k < 3; ++k) tangent[size_t(k)] /= tangentLength;
+        // binormal = normal × tangent，位于表面内且垂直于走向。
+        const std::array<double, 3> binormal{{normal[1] * tangent[2] - normal[2] * tangent[1],
+                                               normal[2] * tangent[0] - normal[0] * tangent[2],
+                                               normal[0] * tangent[1] - normal[1] * tangent[0]}};
+        ++result.checkedSamples;
+        bool sampleOk = true;
+        for (int sign = -1; sign <= 1; sign += 2) {
+            const std::array<double, 3> edge{{center[0] + sign * binormal[0] * halfWidth,
+                                              center[1] + sign * binormal[1] * halfWidth,
+                                              center[2] + sign * binormal[2] * halfWidth}};
+            bool supported = false;
+            double best = 1e30;
+            int bestId = -1;
+            if (!index.queryRadius(edge, toleranceMm, neighbors, error, cancel)) {
+                result.cancelled = cancel && cancel->load();
+                result.error = error;
+                return result;
+            }
+            for (int id : neighbors) {
+                if (id < 0 || id >= total) continue;
+                if (!faceMask.empty() && faceMask[size_t(id)] == 0) continue;
+                const float *p = cloud.xyz.data() + size_t(id) * 3;
+                const double dx = double(p[0]) - edge[0], dy = double(p[1]) - edge[1],
+                             dz = double(p[2]) - edge[2];
+                const double d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 < best) { best = d2; bestId = id; }
+            }
+            if (bestId < 0) {
+                // 有表面点但全在所属面之外时单独统计，便于说明原因。
+                bool anySurface = false;
+                for (int id : neighbors)
+                    if (id >= 0 && id < total) { anySurface = true; break; }
+                if (!faceMask.empty() && anySurface) ++result.outsideFaceSamples;
+                else ++result.unsupportedSamples;
+                sampleOk = false;
+            } else {
+                const float *p = cloud.xyz.data() + size_t(bestId) * 3;
+                const std::array<double, 3> hit{{double(p[0]), double(p[1]), double(p[2])}};
+                for (const auto &box : exclusions) {
+                    if (box.contains(hit)) {
+                        ++result.excludedSamples;
+                        sampleOk = false;
+                        break;
+                    }
+                }
+                result.maxEdgeDistanceMm = std::max(result.maxEdgeDistanceMm, std::sqrt(best));
+            }
+            if (sign < 0) result.leftEdge.push_back(edge);
+            else result.rightEdge.push_back(edge);
+        }
+        if (!sampleOk) continue;
+    }
+    if (result.checkedSamples == 0) {
+        result.error = QStringLiteral("带宽校验没有可检查的采样点");
+        return result;
+    }
+    result.ok = result.unsupportedSamples == 0 && result.outsideFaceSamples == 0 &&
+                result.excludedSamples == 0;
+    if (!result.ok) {
+        QStringList reasons;
+        if (result.unsupportedSamples > 0)
+            reasons << QStringLiteral("带宽越出表面 %1 点").arg(result.unsupportedSamples);
+        if (result.outsideFaceSamples > 0)
+            reasons << QStringLiteral("带宽越出所属面 %1 点").arg(result.outsideFaceSamples);
+        if (result.excludedSamples > 0)
+            reasons << QStringLiteral("带宽落入禁磨区 %1 点").arg(result.excludedSamples);
+        result.error = QStringLiteral("带宽未通过：%1；请减小线宽或调整所属面").arg(
+            reasons.join(QStringLiteral("，")));
+    }
+    return result;
+}
+
 std::array<double, 3> grindingTransformPoint(const GeometryContext &context,
                                              const std::array<double, 3> &point,
                                              bool inverse) {
@@ -1217,6 +1448,25 @@ std::array<double, 3> grindingTransformPoint(const GeometryContext &context,
         for (int j = 0; j < 3; ++j) out[size_t(i)] += (inverse ? r[j][i] : r[i][j]) * q[size_t(j)];
         if (!inverse) out[size_t(i)] += context.pose[size_t(i)];
     }
+    return out;
+}
+
+std::array<double, 3> grindingTransformDirection(const GeometryContext &context,
+                                                 const std::array<double, 3> &direction,
+                                                 bool inverse) {
+    const double a = context.pose[3] * M_PI / 180.0;
+    const double b = context.pose[4] * M_PI / 180.0;
+    const double c = context.pose[5] * M_PI / 180.0;
+    const double ca = std::cos(a), sa = std::sin(a);
+    const double cb = std::cos(b), sb = std::sin(b);
+    const double cc = std::cos(c), sc = std::sin(c);
+    const double r[3][3] = {{ca * cb, ca * sb * sc - sa * cc, ca * sb * cc + sa * sc},
+                            {sa * cb, sa * sb * sc + ca * cc, sa * sb * cc - ca * sc},
+                            {-sb, cb * sc, cb * cc}};
+    std::array<double, 3> out{{0, 0, 0}};
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+            out[size_t(i)] += (inverse ? r[j][i] : r[i][j]) * direction[size_t(j)];
     return out;
 }
 

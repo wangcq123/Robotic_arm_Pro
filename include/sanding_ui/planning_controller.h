@@ -72,6 +72,10 @@ class PlanningController : public QObject
     Q_PROPERTY(bool lineFitValid READ lineFitValid NOTIFY selectionChanged)
     Q_PROPERTY(bool lineFitBusy READ lineFitBusy NOTIFY selectionChanged)
     Q_PROPERTY(QString lineFitMessage READ lineFitMessage NOTIFY selectionChanged)
+    Q_PROPERTY(bool lineBandBusy READ lineBandBusy NOTIFY targetsChanged)
+    Q_PROPERTY(double lineWidthMinMm READ lineWidthMinMm NOTIFY targetsChanged)
+    Q_PROPERTY(double lineWidthMaxMm READ lineWidthMaxMm NOTIFY targetsChanged)
+    Q_PROPERTY(bool lineWidthRequired READ lineWidthRequired NOTIFY targetsChanged)
     Q_PROPERTY(bool roiSelectionAvailable READ roiSelectionAvailable NOTIFY selectionAvailabilityChanged)
     Q_PROPERTY(bool faceSelectionAvailable READ faceSelectionAvailable NOTIFY selectionAvailabilityChanged)
     Q_PROPERTY(bool lineSelectionAvailable READ lineSelectionAvailable NOTIFY selectionAvailabilityChanged)
@@ -104,6 +108,10 @@ public:
     bool lineFitValid() const { return m_lineFit && m_lineFit->ok; }
     bool lineFitBusy() const { return m_lineFitBusy; }
     QString lineFitMessage() const { return m_lineFitMessage; }
+    bool lineBandBusy() const { return m_bandBusy; }
+    double lineWidthMinMm() const { return m_lineWidthMinMm; }
+    double lineWidthMaxMm() const { return m_lineWidthMaxMm; }
+    bool lineWidthRequired() const { return m_lineWidthRequired; }
     bool roiSelectionAvailable() const;
     bool faceSelectionAvailable() const;
     bool lineSelectionAvailable() const;
@@ -127,6 +135,20 @@ public:
     Q_INVOKABLE void clearExclusions();
     Q_INVOKABLE bool commitFaceDraftAsTargets();
     Q_INVOKABLE bool commitLineDraftAsTarget();
+    /** @brief 设置线目标工艺线宽（mm）；改变后旧带宽校验失效。 */
+    Q_INVOKABLE bool setTargetLineWidth(const QString &id, double widthMm);
+    /** @brief 设置线目标法向偏置（mm）。 */
+    Q_INVOKABLE bool setTargetLineOffset(const QString &id, double offsetMm);
+    /** @brief 设置线目标打磨道数。 */
+    Q_INVOKABLE bool setTargetLinePasses(const QString &id, int passes);
+    /** @brief 绑定所属面目标；空字符串表示解除绑定。 */
+    Q_INVOKABLE bool setTargetBelongsToFace(const QString &id, const QString &faceId);
+    /** @brief 设置法向侧别；非零向量按归一化保存。 */
+    Q_INVOKABLE bool setTargetNormalSide(const QString &id, double x, double y, double z);
+    /** @brief 设置线方向是否与采样顺序相反。 */
+    Q_INVOKABLE bool setTargetDirectionReversed(const QString &id, bool reversed);
+    /** @brief 异步校验线宽沿表面的带宽支持；结果写入目标并更新状态。 */
+    Q_INVOKABLE bool validateTargetLineBand(const QString &id);
     Q_INVOKABLE void selectTarget(const QString &id);
     Q_INVOKABLE bool renameTarget(const QString &id, const QString &name);
     Q_INVOKABLE bool setTargetEnabled(const QString &id, bool enabled);
@@ -228,9 +250,16 @@ private:
     void handleSplitFinished();
     void handleSeedFinished();
     void handleLineFitFinished();
+    void handleLineBandFinished();
     void invalidateSplit();
     void invalidateSeed();
     void invalidateLineFit();
+    void invalidateLineBand(GrindingTarget &target) const;
+    void refreshLineTargetState(GrindingTarget &target) const;
+    void sanitizeRestoredTargets();
+    bool lineTargetMissingAttributes(const GrindingTarget &target, QString &missing) const;
+    QString faceTargetName(const QString &id) const;
+    std::vector<int> facePointIndicesFor(const QString &id) const;
     void applyFaceSelection(const std::vector<int> &incoming, const std::shared_ptr<const BackendPointCloud> &cloud,
                             const QString &sourceLabel, bool truncated);
     void startFaceSplit(const std::shared_ptr<const BackendPointCloud> &cloud);
@@ -262,6 +291,20 @@ private:
     double m_lineSampleStepMm = 1.0, m_lineMaxProjectionMm = 3.0, m_lineMaxGapMm = 5.0;
     double m_lineMaxNormalDeg = 45.0;
     int m_lineMinNeighbors = 3;
+    double m_lineWidthMinMm = 0.5, m_lineWidthMaxMm = 200.0;
+    bool m_lineWidthRequired = true;
+    double m_lineBandToleranceMm = 2.0;
+    int m_lineBandMaxSamples = 2000;
+    qint64 m_lineBandMaxChecks = 20000000;
+    QFutureWatcher<std::shared_ptr<LineBandResult>> m_bandWatcher;
+    std::shared_ptr<LineBandResult> m_bandResult;
+    bool m_bandBusy = false;
+    QString m_bandTargetId;
+    quint64 m_bandRequestId = 0;
+    double m_bandWidthMm = -1.0;
+    std::array<double, 3> m_bandNormalSide{{0, 0, 1}};
+    size_t m_bandSampleCount = 0;
+    std::shared_ptr<std::atomic_bool> m_bandCancel;
     std::vector<int> m_facePointIndices;
     std::vector<FaceComponent> m_faceComponents;
     QString m_faceComponentSummary;
