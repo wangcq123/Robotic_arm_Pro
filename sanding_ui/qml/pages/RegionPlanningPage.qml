@@ -22,6 +22,14 @@ Item {
     readonly property bool lineTool: PlanningController.selectionTool === "line"
     readonly property bool browseTool: PlanningController.selectionTool === "browse"
     property string selectionErrorText: ""
+    // 自动识别搜索范围（来源坐标 mm）；仅约束识别请求，不改写预处理 ROI。
+    property bool featureUseSubset: false
+    property string featureMinX: "-10"
+    property string featureMinY: "-10"
+    property string featureMinZ: "-10"
+    property string featureMaxX: "100"
+    property string featureMaxY: "100"
+    property string featureMaxZ: "100"
     property string lineEditAction: "append"
     property int lineEditIndex: -1
     readonly property bool roiSelectionAvailable: PerceptionController.inputAvailable
@@ -713,6 +721,92 @@ ScrollView {
                                         ActionButton { objectName: "regionTargetDown"; text: "↓"; implicitWidth: 40 * UiMetrics.uiScale; enabled: PlanningController.targets.length > 1; onClicked: PlanningController.moveTarget(PlanningController.selectedTargetId, 1) }
                                         ActionButton { objectName: "regionTargetDuplicate"; text: "复制"; implicitWidth: 56 * UiMetrics.uiScale; onClicked: PlanningController.duplicateTarget(PlanningController.selectedTargetId) }
                                         ActionButton { objectName: "regionTargetDelete"; text: "删除"; implicitWidth: 56 * UiMetrics.uiScale; onClicked: PlanningController.removeTarget(PlanningController.selectedTargetId) }
+                                    }
+                                }
+                                // P2 自动合模线/毛刺线识别：独立搜索范围、类型与有界候选审核。
+                                ColumnLayout {
+                                    objectName: "regionFeaturePanel"
+                                    Layout.fillWidth: true
+                                    spacing: Theme.space4 * UiMetrics.uiScale
+                                    PanelSectionHeader { title: "自动识别（候选待审核）" }
+                                    RowLayout {
+                                        Layout.fillWidth: true; spacing: Theme.space4 * UiMetrics.uiScale
+                                        ActionButton { objectName: "regionFeatureParting"; Layout.fillWidth: true; implicitWidth: 0; text: "合模线"; primary: PlanningController.featureType === "parting_line"; onClicked: PlanningController.featureType = "parting_line" }
+                                        ActionButton { objectName: "regionFeatureBurr"; Layout.fillWidth: true; implicitWidth: 0; text: "毛刺线"; primary: PlanningController.featureType === "burr_line"; onClicked: PlanningController.featureType = "burr_line" }
+                                    }
+                                    Text { Layout.fillWidth: true; wrapMode: Text.Wrap; text: "搜索范围（来源坐标 mm）仅约束识别，不改写预处理 ROI"; color: Theme.textDisabled; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale }
+                                    RowLayout {
+                                        Layout.fillWidth: true; spacing: Theme.space4 * UiMetrics.uiScale
+                                        TextField { objectName: "regionFeatureMinX"; Layout.fillWidth: true; Layout.minimumWidth: 0; implicitWidth: 48 * UiMetrics.uiScale; placeholderText: "X 下限"; text: page.featureMinX; inputMethodHints: Qt.ImhFormattedNumbersOnly; onEditingFinished: { page.featureMinX = text; page.featureUseSubset = false } }
+                                        TextField { objectName: "regionFeatureMinY"; Layout.fillWidth: true; Layout.minimumWidth: 0; implicitWidth: 48 * UiMetrics.uiScale; placeholderText: "Y 下限"; text: page.featureMinY; inputMethodHints: Qt.ImhFormattedNumbersOnly; onEditingFinished: { page.featureMinY = text; page.featureUseSubset = false } }
+                                        TextField { objectName: "regionFeatureMinZ"; Layout.fillWidth: true; Layout.minimumWidth: 0; implicitWidth: 48 * UiMetrics.uiScale; placeholderText: "Z 下限"; text: page.featureMinZ; inputMethodHints: Qt.ImhFormattedNumbersOnly; onEditingFinished: { page.featureMinZ = text; page.featureUseSubset = false } }
+                                    }
+                                    RowLayout {
+                                        Layout.fillWidth: true; spacing: Theme.space4 * UiMetrics.uiScale
+                                        TextField { objectName: "regionFeatureMaxX"; Layout.fillWidth: true; Layout.minimumWidth: 0; implicitWidth: 48 * UiMetrics.uiScale; placeholderText: "X 上限"; text: page.featureMaxX; inputMethodHints: Qt.ImhFormattedNumbersOnly; onEditingFinished: { page.featureMaxX = text; page.featureUseSubset = false } }
+                                        TextField { objectName: "regionFeatureMaxY"; Layout.fillWidth: true; Layout.minimumWidth: 0; implicitWidth: 48 * UiMetrics.uiScale; placeholderText: "Y 上限"; text: page.featureMaxY; inputMethodHints: Qt.ImhFormattedNumbersOnly; onEditingFinished: { page.featureMaxY = text; page.featureUseSubset = false } }
+                                        TextField { objectName: "regionFeatureMaxZ"; Layout.fillWidth: true; Layout.minimumWidth: 0; implicitWidth: 48 * UiMetrics.uiScale; placeholderText: "Z 上限"; text: page.featureMaxZ; inputMethodHints: Qt.ImhFormattedNumbersOnly; onEditingFinished: { page.featureMaxZ = text; page.featureUseSubset = false } }
+                                    }
+                                    RowLayout {
+                                        Layout.fillWidth: true; spacing: Theme.space4 * UiMetrics.uiScale
+                                        ActionButton {
+                                            objectName: "regionFeatureUseFace"
+                                            Layout.fillWidth: true; implicitWidth: 0; text: "复用所选面"
+                                            enabled: PlanningController.selectedTargetId !== "" && PlanningController.selectedTarget.kind === "face"
+                                            onClicked: { if (PlanningController.setFeatureSearchFromFace(PlanningController.selectedTargetId)) page.featureUseSubset = true }
+                                        }
+                                        ActionButton { objectName: "regionFeatureClearRange"; Layout.fillWidth: true; implicitWidth: 0; text: "清除范围"; onClicked: { PlanningController.clearFeatureSearchRange(); page.featureUseSubset = false } }
+                                    }
+                                    RowLayout {
+                                        Layout.fillWidth: true; spacing: Theme.space4 * UiMetrics.uiScale
+                                        BusyIndicator { objectName: "regionFeatureBusy"; visible: running; running: PlanningController.featureBusy; Layout.preferredWidth: 20 * UiMetrics.uiScale; Layout.preferredHeight: 20 * UiMetrics.uiScale }
+                                        ActionButton {
+                                            objectName: "regionFeatureStart"
+                                            Layout.fillWidth: true; implicitWidth: 0; text: PlanningController.featureBusy ? "识别中…" : "开始识别"
+                                            enabled: !PlanningController.featureBusy && page.browseTool
+                                            onClicked: {
+                                                if (!page.featureUseSubset) {
+                                                    if (!PlanningController.setFeatureSearchRange(parseFloat(page.featureMinX), parseFloat(page.featureMinY), parseFloat(page.featureMinZ), parseFloat(page.featureMaxX), parseFloat(page.featureMaxY), parseFloat(page.featureMaxZ))) return
+                                                }
+                                                PlanningController.startFeatureRecognition()
+                                            }
+                                        }
+                                        ActionButton { objectName: "regionFeatureCancel"; Layout.fillWidth: true; implicitWidth: 0; text: "取消识别"; enabled: PlanningController.featureBusy; onClicked: PlanningController.cancelFeatureRecognition() }
+                                        ActionButton { objectName: "regionFeatureClear"; Layout.fillWidth: true; implicitWidth: 0; text: "清空候选"; enabled: PlanningController.featureCandidates.length > 0 || PlanningController.featureBusy; onClicked: PlanningController.clearFeatureCandidates() }
+                                    }
+                                    Text { objectName: "regionFeatureMessage"; Layout.fillWidth: true; Layout.minimumWidth: 0; wrapMode: Text.Wrap; text: PlanningController.featureMessage; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale }
+                                    ColumnLayout {
+                                        objectName: "regionFeatureCandidateList"
+                                        Layout.fillWidth: true
+                                        spacing: Theme.space4 * UiMetrics.uiScale
+                                        Repeater {
+                                            model: PlanningController.featureCandidates
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                spacing: Theme.space4 * UiMetrics.uiScale
+                                                Text {
+                                                    Layout.fillWidth: true; Layout.minimumWidth: 0; wrapMode: Text.Wrap
+                                                    text: modelData.id + " · " + (modelData.featureType === "parting_line" ? "合模线" : "毛刺线")
+                                                          + " · 分 " + Number(modelData.score).toFixed(2)
+                                                          + " · 长 " + Number(modelData.lengthMm).toFixed(1) + " mm"
+                                                          + " · 支持 " + modelData.supportPoints + " 点"
+                                                          + " · 证据 " + Number(modelData.evidenceStrength).toFixed(2)
+                                                          + (modelData.hasBranch ? " · 分支（需选择）" : "")
+                                                          + (modelData.hasGap ? " · 缺口（不架桥）" : "")
+                                                          + (modelData.reviewState === "excluded" ? " · 已排除" : modelData.reviewState === "accepted" ? " · 已接受" : "")
+                                                    color: modelData.reviewState === "excluded" ? Theme.textDisabled : Theme.textSecondary
+                                                    font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale
+                                                }
+                                                RowLayout {
+                                                    Layout.fillWidth: true; spacing: Theme.space4 * UiMetrics.uiScale
+                                                    TextField { id: featureTrimFrom; Layout.preferredWidth: 44 * UiMetrics.uiScale; text: "0"; inputMethodHints: Qt.ImhDigitsOnly; placeholderText: "起" }
+                                                    TextField { id: featureTrimTo; Layout.preferredWidth: 44 * UiMetrics.uiScale; text: String(Math.max(0, (modelData.controlPoints ? modelData.controlPoints.length : 1) - 1)); inputMethodHints: Qt.ImhDigitsOnly; placeholderText: "止" }
+                                                    ActionButton { objectName: "regionFeatureTrim" + index; text: "截取"; implicitWidth: 0; Layout.fillWidth: true; enabled: modelData.reviewState !== "accepted" && modelData.reviewState !== "excluded"; onClicked: PlanningController.trimFeatureCandidate(modelData.id, parseInt(featureTrimFrom.text), parseInt(featureTrimTo.text)) }
+                                                    ActionButton { objectName: "regionFeatureAccept" + index; text: "接受"; implicitWidth: 0; Layout.fillWidth: true; enabled: modelData.reviewState === "pending"; onClicked: PlanningController.acceptFeatureCandidate(modelData.id) }
+                                                    ActionButton { objectName: "regionFeatureExclude" + index; text: "排除"; implicitWidth: 0; Layout.fillWidth: true; enabled: modelData.reviewState === "pending"; onClicked: PlanningController.excludeFeatureCandidate(modelData.id) }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }

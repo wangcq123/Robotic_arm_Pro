@@ -29,13 +29,13 @@
 - [x] P1.9 完成上述纯计算、控制器与真实鼠标事件回归；验收：SEL/FACE/LINE 对应场景及 1024/1280×800/1920 布局通过。新增 `lineBandValidationChecksWholeWidth` 覆盖带宽通过、越出表面、禁磨区、越出所属面、取消与非法参数；`targetValidationAndRoundTrip` 覆盖线工艺属性序列化与非法值；`digestAndTransform` 覆盖方向旋转；`planningSelectionToolState` 覆盖控制器范围校验、属性设置、带宽通过/失败、所属面绑定与删除解除；`uiLayouts` 三档分辨率下创建线目标并检查线工艺属性编辑器可见、字段可编辑与按钮状态。
 
 ## P2. 自动合模线/毛刺线（待开发，必须）
-- [ ] P2.1 实现独立搜索范围、类型及有界参数输入；验收：不改写预处理 ROI，缺少必需依据时说明原因（AUTO-01）。
-- [ ] P2.2 实现合模线局部几何特征与候选筛选；验收：输出实际几何证据、算法版本及几何排序分，不称为缺陷概率（AUTO-01）。
-- [ ] P2.3 实现毛刺线局部几何特征与候选筛选；验收：对正常边/夹具负样本记录误报，无候选不产生示例线（AUTO-01/03）。
-- [ ] P2.4 实现候选连接、分支拆分、有序追踪与整段验证；验收：不跨缺口自动架桥，分支需明确选择（AUTO-02）。
-- [ ] P2.5 实现候选列表、逐条审核/排除/截取/控制点修正和手动衔接；验收：保留自动来源，修正后使用与手动线相同的质量规则（AUTO-02）。
-- [ ] P2.6 接入异步进度、取消及范围/参数/数据变更失效；验收：取消立即撤销提交资格，无界排队与迟到覆盖测试通过（JOB-01）。
-- [ ] P2.7 在独立验收样本测量两类目标的检出/误报/距离/连续性/修正量/耗时；验收：达到 P0 登记标准并记录失败类型（AUTO-03）。
+- [x] P2.1 实现独立搜索范围、类型及有界参数输入；验收：不改写预处理 ROI，缺少必需依据时说明原因（AUTO-01）。`FeatureLineRequest` 固定目标类型（`parting_line`/`burr_line`）与独立搜索依据：来源坐标 AABB 或复用面目标点集（`searchPointIndices`，优先于 AABB）；两者皆缺、未知类型、非法范围/阈值明确失败；搜索范围仅写入识别请求，不修改 `PointCloudOptions`/ROI（控制器回归核对预处理参数不变）；`ui.yaml` 新增 `featureConnectRadiusMm/featureRidgeRatio/featureBurrHeightMm/featureBurrBaselineResidualMm/featureMinLineLengthMm/featureMinSupportPoints/featureMaxCandidates/featureMaxPoints`；搜索点数/候选数上限、检查预算与取消显式报告阶段或截断。
+- [x] P2.2 实现合模线局部几何特征与候选筛选；验收：输出实际几何证据、算法版本及几何排序分，不称为缺陷概率（AUTO-01）。`detectFeatureLines` 使用有界空间索引与局部 PCA 平面残差筛选折线/台阶脊点（`ridgeRatio` 相对邻域半径），按邻接半径追踪有序链；候选输出控制点/证据点（workpiece 坐标）、实际长度、最大步距、支持点数、平均证据强度、`algorithmVersion=feature-line-v1`、分支/缺口标记与可解释几何排序分（0..1，非概率）；`FeatureCandidate` 扩展 `evidenceStrength/supportPoints` 并通过序列化校验。
+- [x] P2.3 实现毛刺线局部几何特征与候选筛选；验收：对正常边/夹具负样本记录误报，无候选不产生示例线（AUTO-01/03）。毛刺线由邻点基线平面拟合、离群过滤重拟合与中心突出高度（`burrHeightMm`、基线残差 `burrBaselineResidualMm`）筛选凸起细线证据；纯平面合成负样本两类均返回空候选且不生成示例线；真实正常锐边/夹具负样本误报统计属 P2.7 现场数据，不虚设结果。
+- [x] P2.4 实现候选连接、分支拆分、有序追踪与整段验证；验收：不跨缺口自动架桥，分支需明确选择（AUTO-02）。特征点邻接每点边数有界（32），双端近似端点起步按转角上限（60°）追踪有序链；明显异向未被选边或连到已追踪链的分支标记 `hasBranch=true` 并拆为独立候选；邻接半径内无连接不跨缺，邻接半径外至 2 倍范围内仍有特征点时标记 `hasGap=true` 但两端保持独立候选；候选接受后进入线草稿并自动执行 `fitSurfaceLine` 整段贴面校验，仍须手动提交与线宽/带宽规则。
+- [x] P2.5 实现候选列表、逐条审核/排除/截取/控制点修正和手动衔接；验收：保留自动来源，修正后使用与手动线相同的质量规则（AUTO-02）。控制器维护候选列表与逐条审核状态（`pending/excluded/accepted`）：`acceptFeatureCandidate` 校验候选绑定上下文与当前点云一致后把控制点转回来源坐标载入手动线草稿并自动整段校验，可继续用插点/移点/删除/反向编辑；`excludeFeatureCandidate` 排除不再接受；`trimFeatureCandidate` 截取控制点区间并重算长度/最大步距/评分；提交目标保留 `source=auto`、`candidateId` 与 `selectionMode=auto`，缺线宽仍只保持草稿，不自动确认批次或触发运动；接受/排除不修改已确认批次确认逻辑。
+- [x] P2.6 接入异步进度、取消及范围/参数/数据变更失效；验收：取消立即撤销提交资格，无界排队与迟到覆盖测试通过（JOB-01）。识别经 `QtConcurrent` + `QFutureWatcher` 异步执行，忙碌标记与消息/不定进度指示（不伪造百分比）；取消/类型切换/搜索范围修改/清空候选使 `requestId` 递增并置取消令牌，旧结果迟到按 `requestId` 与点云摘要不发布；点云/处理参数/标定/任务变化经 `markTargetsStale` 调用 `invalidateFeatureRecognition` 清除候选并取消在途请求；一次仅一个在途请求（忙时拒绝重入）。
+- [ ] P2.7 在独立验收样本测量两类目标的检出/误报/距离/连续性/修正量/耗时；验收：达到 P0 登记标准并记录失败类型（AUTO-03）。（阻塞：P0.1/P0.2 独立标注正/负样本与工艺容差尚未登记；合成数据回归不替代现场验收，不填造检出/误报指标。）
 
 ## P3. 质量、保存、交接与整体验收（待开发）
 - [x] P3.1 增加显式质量规则集，保留 plane_reference 默认行为；验收：曲面不可套用平面 RMS，规则不可用/必检参考缺失不放行（QUA-01）。已实现 `PointCloudInspectionOptions.ruleType`（`plane_reference` 默认 / `surface_geometry`）与 `requireCoverage`；`surface_geometry` 不使用平面参考网格或平面 RMS，不计算覆盖率（`coverageAvailable=false`、`coverage=-1`、`coverageStatus=unavailable_no_reference`），要求参考覆盖时返回 `required_missing` 并阻止放行；未知规则被拒绝；`device.yaml` 与配方支持 `rule_type`/`requireCoverage`，缺省保持 `plane_reference`；区域规划页提供显式规则切换与要求覆盖开关。

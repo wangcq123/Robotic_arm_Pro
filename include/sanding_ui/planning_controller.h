@@ -10,6 +10,7 @@
 #include <QPointer>
 #include <QVariantMap>
 #include <QFutureWatcher>
+#include <QHash>
 #include <QPointF>
 #include <array>
 #include <memory>
@@ -80,6 +81,12 @@ class PlanningController : public QObject
     Q_PROPERTY(QVariantMap confirmedTargetBundle READ confirmedTargetBundle NOTIFY targetsChanged)
     Q_PROPERTY(bool targetsCanConfirm READ targetsCanConfirm NOTIFY targetsChanged)
     Q_PROPERTY(QString targetsIssueSummary READ targetsIssueSummary NOTIFY targetsChanged)
+    Q_PROPERTY(QVariantList featureCandidates READ featureCandidates NOTIFY featureRecognitionChanged)
+    Q_PROPERTY(bool featureBusy READ featureBusy NOTIFY featureRecognitionChanged)
+    Q_PROPERTY(QString featureMessage READ featureMessage NOTIFY featureRecognitionChanged)
+    Q_PROPERTY(QString featureType READ featureType WRITE setFeatureType NOTIFY featureRecognitionChanged)
+    Q_PROPERTY(bool featureCanRecognize READ featureCanRecognize NOTIFY featureRecognitionChanged)
+    Q_PROPERTY(QVariantMap featureSearchRange READ featureSearchRange NOTIFY featureRecognitionChanged)
     Q_PROPERTY(bool roiSelectionAvailable READ roiSelectionAvailable NOTIFY selectionAvailabilityChanged)
     Q_PROPERTY(bool faceSelectionAvailable READ faceSelectionAvailable NOTIFY selectionAvailabilityChanged)
     Q_PROPERTY(bool lineSelectionAvailable READ lineSelectionAvailable NOTIFY selectionAvailabilityChanged)
@@ -121,6 +128,13 @@ public:
     bool targetsCanConfirm() const;
     QString targetsIssueSummary() const;
     std::shared_ptr<const ConfirmedTargetBundle> confirmedBundle() const { return m_confirmedBundle; }
+    QVariantList featureCandidates() const;
+    bool featureBusy() const { return m_featureBusy; }
+    QString featureMessage() const { return m_featureMessage; }
+    QString featureType() const { return m_featureRequest.featureType; }
+    void setFeatureType(const QString &type);
+    bool featureCanRecognize() const;
+    QVariantMap featureSearchRange() const;
     /** @brief 规划接收端复核：当前已确认批次是否仍对应当前数据与规则。 */
     bool acceptedBundleValid(QString &reason) const;
     bool roiSelectionAvailable() const;
@@ -170,6 +184,21 @@ public:
     Q_INVOKABLE bool saveTargetFile(const QString &fileUrl);
     /** @brief 从目标文件恢复目标（校验后才替换；不恢复确认，不匹配数据只读保留）。 */
     Q_INVOKABLE bool loadTargetFile(const QString &fileUrl);
+    // ── P2 自动合模线/毛刺线候选：独立搜索范围、审核与手动衔接 ──
+    /** @brief 设置来源坐标搜索范围（mm）；仅约束识别，不改写预处理 ROI。 */
+    Q_INVOKABLE bool setFeatureSearchRange(double minX, double minY, double minZ,
+                                           double maxX, double maxY, double maxZ);
+    /** @brief 复用选面目标的支持点集合作搜索范围（非空时优先于 AABB）。 */
+    Q_INVOKABLE bool setFeatureSearchFromFace(const QString &faceId);
+    Q_INVOKABLE void clearFeatureSearchRange();
+    Q_INVOKABLE bool startFeatureRecognition();
+    Q_INVOKABLE void cancelFeatureRecognition();
+    Q_INVOKABLE void clearFeatureCandidates();
+    /** @brief 接受候选取代为线草稿并自动开始整段贴面校验；可继续手动编辑。 */
+    Q_INVOKABLE bool acceptFeatureCandidate(const QString &candidateId);
+    Q_INVOKABLE bool excludeFeatureCandidate(const QString &candidateId);
+    /** @brief 截取候选控制点区间 [fromIndex, toIndex] 并重算几何统计。 */
+    Q_INVOKABLE bool trimFeatureCandidate(const QString &candidateId, int fromIndex, int toIndex);
     Q_INVOKABLE void selectTarget(const QString &id);
     Q_INVOKABLE bool renameTarget(const QString &id, const QString &name);
     Q_INVOKABLE bool setTargetEnabled(const QString &id, bool enabled);
@@ -243,6 +272,7 @@ signals:
     void selectionAvailabilityChanged();
     void selectionError(const QString &code, const QString &message);
     void targetsChanged();
+    void featureRecognitionChanged();
     void pathTypeChanged();
     void toolDiameterChanged();
     void overlapRatioChanged();
@@ -272,6 +302,8 @@ private:
     void handleSeedFinished();
     void handleLineFitFinished();
     void handleLineBandFinished();
+    void handleFeatureRecognitionFinished();
+    void invalidateFeatureRecognition(const QString &reason);
     void invalidateSplit();
     void invalidateSeed();
     void invalidateLineFit();
@@ -335,6 +367,24 @@ private:
     std::array<double, 3> m_bandNormalSide{{0, 0, 1}};
     size_t m_bandSampleCount = 0;
     std::shared_ptr<std::atomic_bool> m_bandCancel;
+    // 自动识别请求/候选（搜索范围仅在请求内，不改写预处理选项）。
+    FeatureLineRequest m_featureRequest;
+    std::vector<FeatureCandidate> m_featureCandidates;
+    QHash<QString, QString> m_featureReview; // candidateId -> pending/excluded/accepted
+    QFutureWatcher<std::shared_ptr<FeatureLineResult>> m_featureWatcher;
+    std::shared_ptr<FeatureLineResult> m_featureResult;
+    std::shared_ptr<std::atomic_bool> m_featureCancel;
+    bool m_featureBusy = false;
+    QString m_featureMessage;
+    quint64 m_featureRequestId = 0;
+    QString m_featureCloudDigest;
+    GeometryContext m_featureContext;
+    double m_featureConnectRadiusMm = 2.0, m_featureRidgeRatio = 0.08;
+    double m_featureBurrHeightMm = 1.0, m_featureBurrBaselineResidualMm = 0.5;
+    double m_featureMinLineLengthMm = 5.0;
+    int m_featureMinSupportPoints = 8, m_featureMaxCandidates = 32, m_featureMaxPoints = 100000;
+    bool m_lineDraftAuto = false;
+    QString m_lineDraftCandidateId;
     std::shared_ptr<const ConfirmedTargetBundle> m_confirmedBundle;
     QString m_confirmInvalidReason;
     quint64 m_selectionRevision = 1;

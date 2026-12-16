@@ -51,6 +51,15 @@ lineBandToleranceMm: 2.0
 lineBandMaxSamples: 2000
 # 目标文件保存/恢复上限（字节）：有界读取，失败不报告成功。
 targetFileMaxBytes: 8388608
+# 自动合模线/毛刺线识别：独立搜索范围/类型与有界参数（不改写预处理 ROI）。
+featureConnectRadiusMm: 2.0
+featureRidgeRatio: 0.08
+featureBurrHeightMm: 1.0
+featureBurrBaselineResidualMm: 0.5
+featureMinLineLengthMm: 5.0
+featureMinSupportPoints: 8
+featureMaxCandidates: 32
+featureMaxPoints: 100000
 trajectoryLineWidth: 2.0
 curveRefreshHz: 20
 renderQuality: "medium"

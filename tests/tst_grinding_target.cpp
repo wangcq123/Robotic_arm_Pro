@@ -250,6 +250,232 @@ private slots:
         QVERIFY(!singlePoint.validate(error));
     }
 
+    void featureLineDetectionEvidenceAndBounds() {
+        // 合成点云：平面 + 沿 X 的纵向折线脊（z 在 y>=15 斜坡上升），验证合模线证据与追踪。
+        BackendPointCloud ridge;
+        for (int y = 0; y < 30; ++y) for (int x = 0; x < 50; ++x) {
+            const double z = y <= 15 ? 0.0 : 1.5 * (y - 15);
+            ridge.xyz.insert(ridge.xyz.end(), {float(x), float(y), float(z)});
+        }
+        ridge.width = ridge.validCount = 1500; ridge.height = 1;
+        const GeometryContext ctx = validContext();
+        FeatureLineRequest req;
+        req.featureType = QStringLiteral("parting_line");
+        req.rangeDefined = true;
+        req.rangeMin = {{-10, -10, -10}}; req.rangeMax = {{100, 100, 100}};
+        req.connectRadiusMm = 2.0; req.ridgeRatio = 0.08;
+        req.minLineLengthMm = 10.0; req.minSupportPoints = 8;
+        QString error;
+        QVERIFY2(req.validate(error), qPrintable(error));
+        const FeatureLineResult detected = detectFeatureLines(ridge, ctx, req, 7);
+        QVERIFY2(detected.ok, qPrintable(detected.error));
+        QCOMPARE(detected.requestId, quint64(7));
+        QCOMPARE(detected.algorithmVersion, QStringLiteral("feature-line-v1"));
+        QVERIFY(!detected.candidates.empty());
+        const FeatureCandidate &top = detected.candidates.front();
+        QCOMPARE(top.featureType, QStringLiteral("parting_line"));
+        QVERIFY(top.kind == GrindingTargetKind::Line);
+        QVERIFY(top.lengthMm >= 10.0);
+        QVERIFY(top.maxGapMm <= req.connectRadiusMm + 1e-9);
+        QVERIFY(top.controlPoints.size() >= 2);
+        QVERIFY(top.supportPoints >= req.minSupportPoints);
+        QVERIFY(top.evidenceStrength > 0.0 && top.evidenceStrength <= 1.0);
+        QVERIFY(top.score >= 0.0 && top.score <= 1.0);
+        QVERIFY(top.algorithmVersion == QStringLiteral("feature-line-v1"));
+        // 候选沿 X 方向延伸，y 位于脊线附近；输出转到 workpiece 坐标（此处为恒等）。
+        double minX = 1e9, maxX = -1e9, sumY = 0.0;
+        for (const auto &p : top.controlPoints) {
+            minX = std::min(minX, p[0]); maxX = std::max(maxX, p[0]); sumY += p[1];
+        }
+        QVERIFY(maxX - minX > 20.0);
+        QVERIFY(std::abs(sumY / double(top.controlPoints.size()) - 15.0) < 3.0);
+        QVERIFY(top.validate(error));
+        QVERIFY(top.toVariant().contains(QStringLiteral("evidenceStrength")));
+        FeatureCandidate roundTrip;
+        QVERIFY2(FeatureCandidate::fromVariant(top.toVariant(), roundTrip, error), qPrintable(error));
+        QCOMPARE(roundTrip.score, top.score);
+        QCOMPARE(roundTrip.supportPoints, top.supportPoints);
+        QCOMPARE(roundTrip.evidenceStrength, top.evidenceStrength);
+
+        // 非恒等变换：输出候选点在 workpiece 坐标，长度保持。
+        GeometryContext rotated = ctx;
+        rotated.pose = {{10, 20, 30, 0, 0, 90}};
+        const FeatureLineResult transformed = detectFeatureLines(ridge, rotated, req, 8);
+        QVERIFY2(transformed.ok, qPrintable(transformed.error));
+        QVERIFY(!transformed.candidates.empty());
+        QVERIFY(std::abs(transformed.candidates.front().lengthMm - top.lengthMm) < 1e-6);
+        const auto &tp = transformed.candidates.front().controlPoints.front();
+        const auto expect = grindingTransformPoint(rotated, top.controlPoints.front());
+        for (int axis = 0; axis < 3; ++axis) QVERIFY(std::abs(tp[size_t(axis)] - expect[size_t(axis)]) < 1e-6);
+
+        // 毛刺线：平面上方孤立细线上的点应产生毛刺候选；纯平面不得产生任何候选。
+        BackendPointCloud burr;
+        for (int y = 0; y < 30; ++y) for (int x = 0; x < 50; ++x) {
+            if (y == 15) continue; // 细槽上方孤立凸起线。
+            burr.xyz.insert(burr.xyz.end(), {float(x), float(y), 0.0f});
+        }
+        for (int x = 10; x <= 40; ++x)
+            burr.xyz.insert(burr.xyz.end(), {float(x), 15.0f, 1.2f});
+        burr.width = burr.validCount = int(burr.xyz.size() / 3); burr.height = 1;
+        FeatureLineRequest burrReq;
+        burrReq.featureType = QStringLiteral("burr_line");
+        burrReq.rangeDefined = true;
+        burrReq.rangeMin = {{-10, -10, -10}}; burrReq.rangeMax = {{100, 100, 100}};
+        burrReq.connectRadiusMm = 2.0; burrReq.burrHeightMm = 1.0;
+        burrReq.burrBaselineResidualMm = 0.5; burrReq.minLineLengthMm = 10.0;
+        QVERIFY2(burrReq.validate(error), qPrintable(error));
+        const FeatureLineResult burrResult = detectFeatureLines(burr, ctx, burrReq);
+        QVERIFY2(burrResult.ok, qPrintable(burrResult.error));
+        QVERIFY(!burrResult.candidates.empty());
+        const FeatureCandidate &burrTop = burrResult.candidates.front();
+        QCOMPARE(burrTop.featureType, QStringLiteral("burr_line"));
+        QVERIFY(burrTop.lengthMm >= 10.0);
+        double burrMaxX = -1e9, burrMinX = 1e9;
+        for (const auto &p : burrTop.controlPoints) {
+            burrMaxX = std::max(burrMaxX, p[0]); burrMinX = std::min(burrMinX, p[0]);
+            QVERIFY(std::abs(p[1] - 15.0) < 3.0);
+        }
+        QVERIFY(burrMaxX - burrMinX > 10.0);
+
+        BackendPointCloud flat;
+        for (int y = 0; y < 30; ++y) for (int x = 0; x < 50; ++x)
+            flat.xyz.insert(flat.xyz.end(), {float(x), float(y), 0.0f});
+        flat.width = flat.validCount = 1500; flat.height = 1;
+        FeatureLineRequest flatReq = req;
+        const FeatureLineResult noParting = detectFeatureLines(flat, ctx, flatReq);
+        QVERIFY2(noParting.ok, qPrintable(noParting.error));
+        QVERIFY(noParting.candidates.empty());
+        flatReq = burrReq;
+        const FeatureLineResult noBurr = detectFeatureLines(flat, ctx, flatReq);
+        QVERIFY2(noBurr.ok, qPrintable(noBurr.error));
+        QVERIFY(noBurr.candidates.empty());
+    }
+
+    void featureLineBranchGapAndScopeBounds() {
+        BackendPointCloud ridge;
+        for (int y = 0; y < 30; ++y) for (int x = 0; x < 50; ++x) {
+            if (x >= 23 && x <= 27) continue; // 5 mm 缺口，追踪不得跨缺架桥。
+            const double z = y <= 15 ? 0.0 : 1.5 * (y - 15);
+            ridge.xyz.insert(ridge.xyz.end(), {float(x), float(y), float(z)});
+        }
+        ridge.width = ridge.validCount = int(ridge.xyz.size() / 3); ridge.height = 1;
+        FeatureLineRequest req;
+        req.featureType = QStringLiteral("parting_line");
+        req.rangeDefined = true; req.rangeMin = {{-10, -10, -10}}; req.rangeMax = {{100, 100, 100}};
+        req.connectRadiusMm = 2.0; req.ridgeRatio = 0.08; req.minLineLengthMm = 5.0;
+        req.minSupportPoints = 6;
+        QString error;
+        const auto gapResult = detectFeatureLines(ridge, validContext(), req);
+        QVERIFY2(gapResult.ok, qPrintable(gapResult.error));
+        QVERIFY(gapResult.candidates.size() >= 2);
+        for (const auto &candidate : gapResult.candidates) {
+            QVERIFY(candidate.maxGapMm <= req.connectRadiusMm + 1e-9);
+            bool left = false, right = false;
+            for (const auto &p : candidate.controlPoints) {
+                if (p[0] < 22.0) left = true;
+                if (p[0] > 28.0) right = true;
+            }
+            QVERIFY(!(left && right)); // 不得跨缺口自动连接两端。
+        }
+        const bool gapEvidence = std::any_of(gapResult.candidates.begin(), gapResult.candidates.end(),
+                                             [](const FeatureCandidate &c) { return c.hasGap; });
+        QVERIFY(gapEvidence);
+
+        // 搜索范围与选面点集：不修改预处理 ROI；范围外/子集外点不参与。
+        FeatureLineRequest restricted = req;
+        restricted.rangeMin = {{-10, -10, -10}}; restricted.rangeMax = {{15, 100, 100}};
+        const auto leftOnly = detectFeatureLines(ridge, validContext(), restricted);
+        QVERIFY2(leftOnly.ok, qPrintable(leftOnly.error));
+        QVERIFY(!leftOnly.candidates.empty());
+        for (const auto &candidate : leftOnly.candidates)
+            for (const auto &p : candidate.controlPoints) QVERIFY(p[0] <= 15.0 + 1e-9);
+        FeatureLineRequest subsetReq = req;
+        subsetReq.rangeDefined = false;
+        for (int id = 0; id < ridge.validCount; ++id) {
+            const float px = ridge.xyz[size_t(id) * 3], py = ridge.xyz[size_t(id) * 3 + 1];
+            if (px >= 30.0f && px <= 49.0f && py >= 12.0f && py <= 18.0f)
+                subsetReq.searchPointIndices.push_back(id);
+        }
+        const auto subsetResult = detectFeatureLines(ridge, validContext(), subsetReq);
+        QVERIFY2(subsetResult.ok, qPrintable(subsetResult.error));
+        QVERIFY(!subsetResult.candidates.empty());
+        for (const auto &candidate : subsetResult.candidates)
+            for (const auto &p : candidate.controlPoints) QVERIFY(p[0] >= 30.0 - 1e-9);
+
+        // 缺少搜索依据、未知类型与越界序号必须明确失败。
+        FeatureLineRequest missing = req; missing.rangeDefined = false;
+        QVERIFY(!missing.validate(error));
+        QVERIFY(error.contains(QStringLiteral("搜索范围")));
+        FeatureLineRequest unknown = req; unknown.featureType = QStringLiteral("other");
+        QVERIFY(!unknown.validate(error));
+        FeatureLineRequest badSubset = subsetReq; badSubset.searchPointIndices.push_back(999999);
+        const auto rejected = detectFeatureLines(ridge, validContext(), badSubset);
+        QVERIFY(!rejected.ok);
+        QVERIFY(rejected.error.contains(QStringLiteral("范围")));
+        // 点数上限/预算：报告失败阶段，不发布部分候选。
+        FeatureLineRequest tiny = req; tiny.maxPoints = 50;
+        const auto pointsLimit = detectFeatureLines(ridge, validContext(), tiny);
+        QVERIFY(!pointsLimit.ok);
+        QVERIFY(pointsLimit.error.contains(QStringLiteral("超过上限")));
+        FeatureLineRequest budget = req; budget.maxChecks = 5;
+        const auto budgetFail = detectFeatureLines(ridge, validContext(), budget);
+        QVERIFY(!budgetFail.ok);
+        QVERIFY(!budgetFail.error.isEmpty());
+        // 取消不返回候选。
+        auto cancel = std::make_shared<std::atomic_bool>(true);
+        const auto cancelled = detectFeatureLines(ridge, validContext(), req, 0, cancel);
+        QVERIFY(!cancelled.ok);
+        QVERIFY(cancelled.cancelled);
+        QVERIFY(cancelled.candidates.empty());
+        // 候选数量上限：截断标记且不超限。
+        FeatureLineRequest one = req; one.maxCandidates = 1; one.minSupportPoints = 3; one.minLineLengthMm = 0.5;
+        const auto capped = detectFeatureLines(ridge, validContext(), one);
+        QVERIFY2(capped.ok, qPrintable(capped.error));
+        QVERIFY(capped.candidates.size() <= 1);
+        // 最小线长过滤后无候选时不生成示例线。
+        FeatureLineRequest tooLong = req; tooLong.minLineLengthMm = 500.0;
+        const auto none = detectFeatureLines(ridge, validContext(), tooLong);
+        QVERIFY2(none.ok, qPrintable(none.error));
+        QVERIFY(none.candidates.empty());
+    }
+
+    void featureLineBranchSplitsAndMarks() {
+        // 十字折线脊：四个象限各自近似平面，交叉处为分支；追踪应拆分并标记分支。
+        BackendPointCloud cross;
+        for (int y = 0; y < 30; ++y) for (int x = 0; x < 50; ++x) {
+            const double z = 0.8 * (std::abs(x - 25) + std::abs(y - 15));
+            cross.xyz.insert(cross.xyz.end(), {float(x), float(y), float(z)});
+        }
+        cross.width = cross.validCount = 1500; cross.height = 1;
+        FeatureLineRequest req;
+        req.featureType = QStringLiteral("parting_line");
+        req.rangeDefined = true; req.rangeMin = {{-10, -10, -10}}; req.rangeMax = {{100, 100, 100}};
+        req.connectRadiusMm = 2.5; req.ridgeRatio = 0.08;
+        req.minSupportPoints = 6; req.minLineLengthMm = 5.0;
+        QString error;
+        QVERIFY2(req.validate(error), qPrintable(error));
+        const FeatureLineResult result = detectFeatureLines(cross, validContext(), req);
+        QVERIFY2(result.ok, qPrintable(result.error));
+        QVERIFY(result.candidates.size() >= 2);
+        bool branchFlagged = false;
+        for (const auto &candidate : result.candidates) {
+            QVERIFY(candidate.validate(error));
+            if (candidate.hasBranch) branchFlagged = true;
+        }
+        QVERIFY(branchFlagged);
+        // 每个候选仍是简单有序链（不形成自交的单一交叉对象）：按顺序长度与端点跨度一致。
+        for (const auto &candidate : result.candidates) {
+            double pathLength = 0.0;
+            for (size_t i = 1; i < candidate.controlPoints.size(); ++i) {
+                const auto &a = candidate.controlPoints[i - 1];
+                const auto &b = candidate.controlPoints[i];
+                const double dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+                pathLength += std::sqrt(dx * dx + dy * dy + dz * dz);
+            }
+            QVERIFY(std::abs(pathLength - candidate.lengthMm) / qMax(1.0, candidate.lengthMm) < 0.25);
+        }
+    }
+
     void faceComponentSplitSeparatesSurfaces() {
         BackendPointCloud cloud;
         std::vector<int> selected;

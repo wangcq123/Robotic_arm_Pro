@@ -9,6 +9,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
+#include <QElapsedTimer>
 #include <QSaveFile>
 #include <QtGlobal>
 
@@ -487,6 +488,14 @@ bool FeatureCandidate::validate(QString &error) const {
         error = QStringLiteral("候选长度或缺口非法");
         return false;
     }
+    if (!std::isfinite(evidenceStrength) || evidenceStrength < 0.0 || evidenceStrength > 1.0) {
+        error = QStringLiteral("候选证据强度非法");
+        return false;
+    }
+    if (supportPoints < 0 || supportPoints > kMaxFeaturePoints) {
+        error = QStringLiteral("候选支持点数非法");
+        return false;
+    }
     return true;
 }
 
@@ -506,6 +515,8 @@ QVariantMap FeatureCandidate::toVariant() const {
     map.insert(QStringLiteral("hasGap"), hasGap);
     map.insert(QStringLiteral("lengthMm"), lengthMm);
     map.insert(QStringLiteral("maxGapMm"), maxGapMm);
+    map.insert(QStringLiteral("evidenceStrength"), evidenceStrength);
+    map.insert(QStringLiteral("supportPoints"), supportPoints);
     return map;
 }
 
@@ -523,6 +534,10 @@ bool FeatureCandidate::fromVariant(const QVariantMap &value, FeatureCandidate &c
     if (!ok) { error = QStringLiteral("候选长度非法"); return false; }
     parsed.maxGapMm = variantDouble(value, QStringLiteral("maxGapMm"), 0.0, ok);
     if (!ok) { error = QStringLiteral("候选缺口非法"); return false; }
+    parsed.evidenceStrength = variantDouble(value, QStringLiteral("evidenceStrength"), 0.0, ok);
+    if (!ok) { error = QStringLiteral("候选证据强度非法"); return false; }
+    parsed.supportPoints = variantInt(value, QStringLiteral("supportPoints"), 0, ok);
+    if (!ok) { error = QStringLiteral("候选支持点数非法"); return false; }
     const QVariantList points = value.value(QStringLiteral("controlPoints")).toList();
     if (points.size() > kMaxControlPoints) { error = QStringLiteral("候选控制点超过上限"); return false; }
     for (const QVariant &item : points) {
@@ -1610,6 +1625,461 @@ std::array<double, 3> grindingTransformDirection(const GeometryContext &context,
         for (int j = 0; j < 3; ++j)
             out[size_t(i)] += (inverse ? r[j][i] : r[i][j]) * direction[size_t(j)];
     return out;
+}
+
+bool FeatureLineRequest::validate(QString &error) const {
+    if (featureType != QStringLiteral("parting_line") && featureType != QStringLiteral("burr_line")) {
+        error = QStringLiteral("未知自动识别类型：仅支持 parting_line 或 burr_line");
+        return false;
+    }
+    if (!rangeDefined && searchPointIndices.empty()) {
+        error = QStringLiteral("缺少搜索范围：请定义来源坐标搜索框或复用已选面点集");
+        return false;
+    }
+    if (rangeDefined) {
+        for (int axis = 0; axis < 3; ++axis) {
+            const double lo = rangeMin[size_t(axis)], hi = rangeMax[size_t(axis)];
+            if (!std::isfinite(lo) || !std::isfinite(hi) || lo >= hi ||
+                std::abs(lo) > 1e6 || std::abs(hi) > 1e6) {
+                error = QStringLiteral("搜索范围非法：各轴下限必须小于上限且位于 ±1e6 mm 内");
+                return false;
+            }
+        }
+    }
+    if (searchPointIndices.size() > size_t(kMaxFeaturePoints)) {
+        error = QStringLiteral("搜索点集超过上限");
+        return false;
+    }
+    for (int id : searchPointIndices)
+        if (id < 0) { error = QStringLiteral("搜索点集包含负序号"); return false; }
+    if (!std::isfinite(connectRadiusMm) || connectRadiusMm < 0.05 || connectRadiusMm > 50.0 ||
+        !std::isfinite(ridgeRatio) || ridgeRatio < 1e-4 || ridgeRatio > 1.0 ||
+        !std::isfinite(burrHeightMm) || burrHeightMm < 0.001 || burrHeightMm > 1e4 ||
+        !std::isfinite(burrBaselineResidualMm) || burrBaselineResidualMm < 0.001 ||
+        burrBaselineResidualMm > 1e4 ||
+        !std::isfinite(minLineLengthMm) || minLineLengthMm < 0.1 || minLineLengthMm > 1e5 ||
+        minSupportPoints < 3 || minSupportPoints > 100000 ||
+        maxCandidates < 1 || maxCandidates > kMaxFeatureCandidates ||
+        maxPoints < minSupportPoints || maxPoints > kMaxFeaturePoints ||
+        maxChecks <= 0) {
+        error = QStringLiteral("自动识别参数或预算非法");
+        return false;
+    }
+    return true;
+}
+
+FeatureLineResult detectFeatureLines(const BackendPointCloud &cloud,
+                                     const GeometryContext &context,
+                                     const FeatureLineRequest &request,
+                                     quint64 requestId,
+                                     const std::shared_ptr<std::atomic_bool> &cancel) {
+    FeatureLineResult result;
+    result.requestId = requestId;
+    result.featureType = request.featureType;
+    result.algorithmVersion = QStringLiteral("feature-line-v1");
+    QElapsedTimer timer;
+    timer.start();
+    QString error;
+    if (!request.validate(error)) { result.error = error; return result; }
+    if (!context.validate(error)) { result.error = QStringLiteral("目标上下文非法：") + error; return result; }
+    const int total = qBound(0, cloud.validCount, int(cloud.xyz.size() / 3));
+    result.inputPoints = total;
+    if (total < request.minSupportPoints) {
+        result.error = QStringLiteral("输入点云点数不足，无法自动识别");
+        return result;
+    }
+    auto cloudPoint = [&cloud](int id) -> std::array<double, 3> {
+        const float *p = cloud.xyz.data() + size_t(id) * 3;
+        return {{double(p[0]), double(p[1]), double(p[2])}};
+    };
+    auto pointDistance = [](const std::array<double, 3> &a, const std::array<double, 3> &b) {
+        const double dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+        return std::sqrt(dx * dx + dy * dy + dz * dz);
+    };
+
+    // 1) 独立搜索点集：选面点集优先；否则按来源坐标 AABB 过滤，不改写预处理 ROI。
+    std::vector<int> search;
+    if (!request.searchPointIndices.empty()) {
+        std::vector<unsigned char> seen(size_t(total), 0);
+        for (int id : request.searchPointIndices) {
+            if (id < 0 || id >= total) {
+                result.error = QStringLiteral("搜索点集序号超出当前点云范围");
+                return result;
+            }
+            if (seen[size_t(id)]) continue;
+            seen[size_t(id)] = 1;
+            if (int(search.size()) >= request.maxPoints) {
+                result.error = QStringLiteral("搜索点数超过上限 %1：请缩小选面或搜索范围").arg(request.maxPoints);
+                return result;
+            }
+            search.push_back(id);
+        }
+    } else {
+        for (int id = 0; id < total; ++id) {
+            const std::array<double, 3> p = cloudPoint(id);
+            bool inside = true;
+            for (int axis = 0; axis < 3; ++axis)
+                if (p[size_t(axis)] < request.rangeMin[size_t(axis)] ||
+                    p[size_t(axis)] > request.rangeMax[size_t(axis)]) { inside = false; break; }
+            if (!inside) continue;
+            if (int(search.size()) >= request.maxPoints) {
+                result.error = QStringLiteral("搜索点数超过上限 %1：请缩小搜索范围").arg(request.maxPoints);
+                return result;
+            }
+            search.push_back(id);
+        }
+    }
+    result.consideredPoints = int(search.size());
+    if (int(search.size()) < request.minSupportPoints) {
+        result.error = QStringLiteral("搜索范围内有效点不足（%1 < %2）")
+                           .arg(search.size()).arg(request.minSupportPoints);
+        return result;
+    }
+
+    // 2) 有界空间索引仅建立在搜索点集上。
+    TargetSpatialIndex::Options options;
+    options.cellMm = request.connectRadiusMm;
+    options.maxPoints = qMin(total, kMaxTargetPoints);
+    options.maxChecks = request.maxChecks;
+    TargetSpatialIndex index;
+    if (!index.build(cloud, search, options, error, cancel)) {
+        result.cancelled = cancel && cancel->load();
+        result.error = result.cancelled ? QStringLiteral("自动识别已取消")
+                                        : QStringLiteral("自动识别（索引阶段）：") + error;
+        result.checks = index.checks();
+        result.elapsedMs = timer.nsecsElapsed() / 1e6;
+        return result;
+    }
+
+    // 3) 局部几何证据筛选：两类目标使用独立的几何判据，不把突变直接称为缺陷。
+    struct FeaturePoint { int cloudId; double strength; };
+    std::vector<FeaturePoint> featurePoints;
+    featurePoints.reserve(qMin(search.size(), size_t(100000)));
+    std::vector<int> neighbors;
+    std::vector<std::array<double, 3>> planePoints;
+    constexpr double kCosTurn = 0.5; // 追踪最大转角 60°
+    for (int id : search) {
+        if (cancel && cancel->load()) {
+            result.cancelled = true;
+            result.error = QStringLiteral("自动识别已取消");
+            result.checks = index.checks();
+            result.elapsedMs = timer.nsecsElapsed() / 1e6;
+            return result;
+        }
+        const std::array<double, 3> center = cloudPoint(id);
+        if (!index.queryRadius(center, request.connectRadiusMm, neighbors, error, cancel)) {
+            result.cancelled = cancel && cancel->load();
+            result.error = result.cancelled ? QStringLiteral("自动识别已取消")
+                                            : QStringLiteral("自动识别（特征筛选阶段）：") + error;
+            result.checks = index.checks();
+            result.elapsedMs = timer.nsecsElapsed() / 1e6;
+            return result;
+        }
+        // 取最近 16 个邻点，构造稳定的局部平面估计。
+        std::vector<std::pair<double, int>> near;
+        near.reserve(neighbors.size());
+        for (int nb : neighbors) {
+            if (nb == id || nb < 0 || nb >= total) continue;
+            near.emplace_back(pointDistance(center, cloudPoint(nb)), nb);
+        }
+        if (near.size() < 3) continue;
+        std::sort(near.begin(), near.end());
+        if (near.size() > 16) near.resize(16);
+        if (request.featureType == QStringLiteral("parting_line")) {
+            // 合模线：局部邻域非平面（折线/台阶/棱边）形成高残差脊线证据。
+            planePoints.clear();
+            planePoints.push_back(center);
+            for (const auto &item : near) planePoints.push_back(cloudPoint(item.second));
+            std::array<double, 3> normal{{0, 0, 1}}, centroid{{0, 0, 0}};
+            double residual = 0.0;
+            if (!jacobiPlane(planePoints, normal, centroid, residual)) continue;
+            const double ridge = residual / request.connectRadiusMm;
+            if (ridge >= request.ridgeRatio) {
+                const double strength = qBound(0.0, ridge / (2.0 * request.ridgeRatio), 1.0);
+                featurePoints.push_back({id, strength});
+            }
+        } else {
+            // 毛刺线：先由邻点拟合基线平面，过滤离群点后重拟合，再检查中心点相对基线的突出高度。
+            // 这样近旁的凸起线点不会把基线抬走，平面上细线凸起可保留为几何证据。
+            planePoints.clear();
+            for (const auto &item : near) planePoints.push_back(cloudPoint(item.second));
+            std::array<double, 3> normal{{0, 0, 1}}, centroid{{0, 0, 0}};
+            double residual = 0.0;
+            if (!jacobiPlane(planePoints, normal, centroid, residual)) continue;
+            planePoints.clear();
+            for (const auto &item : near) {
+                const auto p = cloudPoint(item.second);
+                double offset = 0.0;
+                for (int axis = 0; axis < 3; ++axis)
+                    offset += (p[size_t(axis)] - centroid[size_t(axis)]) * normal[size_t(axis)];
+                if (std::abs(offset) <= request.burrBaselineResidualMm) planePoints.push_back(p);
+            }
+            if (planePoints.size() < 3) continue;
+            if (!jacobiPlane(planePoints, normal, centroid, residual)) continue;
+            if (residual > request.burrBaselineResidualMm) continue;
+            double height = 0.0;
+            for (int axis = 0; axis < 3; ++axis)
+                height += (center[size_t(axis)] - centroid[size_t(axis)]) * normal[size_t(axis)];
+            height = std::abs(height);
+            if (height >= request.burrHeightMm) {
+                const double strength = qBound(0.0, height / (2.0 * request.burrHeightMm), 1.0);
+                featurePoints.push_back({id, strength});
+            }
+        }
+    }
+    result.featurePoints = int(featurePoints.size());
+    if (featurePoints.empty()) {
+        result.ok = true;
+        result.checks = index.checks();
+        result.elapsedMs = timer.nsecsElapsed() / 1e6;
+        return result;
+    }
+
+    // 4) 特征点邻接（限制每点边数），随后按邻接半径追踪有序链；不跨缺口。
+    const size_t featureCount = featurePoints.size();
+    std::unordered_map<int, int> featureLookup;
+    featureLookup.reserve(featureCount * 2);
+    for (size_t i = 0; i < featureCount; ++i) featureLookup[size_t(featurePoints[i].cloudId)] = int(i);
+    std::vector<std::vector<int>> adjacency(featureCount);
+    for (size_t i = 0; i < featureCount; ++i) {
+        if (cancel && cancel->load()) {
+            result.cancelled = true;
+            result.error = QStringLiteral("自动识别已取消");
+            result.checks = index.checks();
+            result.elapsedMs = timer.nsecsElapsed() / 1e6;
+            return result;
+        }
+        const std::array<double, 3> center = cloudPoint(featurePoints[i].cloudId);
+        if (!index.queryRadius(center, request.connectRadiusMm, neighbors, error, cancel)) {
+            result.cancelled = cancel && cancel->load();
+            result.error = result.cancelled ? QStringLiteral("自动识别已取消")
+                                            : QStringLiteral("自动识别（邻接追踪阶段）：") + error;
+            result.checks = index.checks();
+            result.elapsedMs = timer.nsecsElapsed() / 1e6;
+            return result;
+        }
+        std::vector<std::pair<double, int>> hits;
+        for (int nb : neighbors) {
+            if (nb == featurePoints[i].cloudId) continue;
+            const auto it = featureLookup.find(nb);
+            if (it == featureLookup.end() || it->second == int(i)) continue;
+            const double d = pointDistance(center, cloudPoint(nb));
+            if (d > 1e-9 && d <= request.connectRadiusMm) hits.emplace_back(d, it->second);
+        }
+        std::sort(hits.begin(), hits.end());
+        if (hits.size() > size_t(kMaxFeatureEdgesPerPoint)) hits.resize(size_t(kMaxFeatureEdgesPerPoint));
+        adjacency[i].reserve(hits.size());
+        for (const auto &item : hits) adjacency[i].push_back(item.second);
+    }
+
+    std::vector<unsigned char> used(featureCount, 0);
+    std::vector<unsigned char> inComponent(featureCount, 0);
+    std::vector<FeatureCandidate> candidates;
+    int candidateIndex = 0;
+    for (size_t seed = 0; seed < featureCount; ++seed) {
+        if (used[seed]) continue;
+        // 收集未使用的连通块，避免跨分支重复追踪。
+        std::vector<int> component;
+        std::vector<int> queue{int(seed)};
+        inComponent[seed] = 1;
+        bool attachedToUsed = false;
+        for (size_t head = 0; head < queue.size(); ++head) {
+            const int node = queue[head];
+            component.push_back(node);
+            for (int nb : adjacency[size_t(node)]) {
+                if (used[size_t(nb)]) { attachedToUsed = true; continue; }
+                if (!inComponent[size_t(nb)]) { inComponent[size_t(nb)] = 1; queue.push_back(nb); }
+            }
+        }
+        for (int node : component) inComponent[size_t(node)] = 0;
+
+        // 双扫近似直径端点作为追踪起点与初始方向。
+        const int first = component.front();
+        int endpointA = first;
+        double bestDistance = -1.0;
+        for (int node : component) {
+            const double d = pointDistance(cloudPoint(featurePoints[size_t(first)].cloudId),
+                                           cloudPoint(featurePoints[size_t(node)].cloudId));
+            if (d > bestDistance) { bestDistance = d; endpointA = node; }
+        }
+        int endpointB = endpointA;
+        bestDistance = -1.0;
+        for (int node : component) {
+            const double d = pointDistance(cloudPoint(featurePoints[size_t(endpointA)].cloudId),
+                                           cloudPoint(featurePoints[size_t(node)].cloudId));
+            if (d > bestDistance) { bestDistance = d; endpointB = node; }
+        }
+        const auto startPoint = cloudPoint(featurePoints[size_t(endpointB)].cloudId);
+        const auto otherPoint = cloudPoint(featurePoints[size_t(endpointA)].cloudId);
+        std::array<double, 3> direction{{otherPoint[0] - startPoint[0], otherPoint[1] - startPoint[1],
+                                         otherPoint[2] - startPoint[2]}};
+        double directionLength = std::sqrt(direction[0] * direction[0] + direction[1] * direction[1] +
+                                           direction[2] * direction[2]);
+        if (directionLength < 1e-9) { direction = {{1, 0, 0}}; directionLength = 1.0; }
+        for (int axis = 0; axis < 3; ++axis) direction[size_t(axis)] /= directionLength;
+
+        bool branchSeen = attachedToUsed;
+        bool gapSeen = false;
+        std::vector<int> chain;
+        int current = endpointB;
+        chain.push_back(current);
+        used[size_t(current)] = 1;
+        for (size_t step = 1; step < component.size(); ++step) {
+            if (cancel && cancel->load()) {
+                result.cancelled = true;
+                result.error = QStringLiteral("自动识别已取消");
+                result.checks = index.checks();
+                result.elapsedMs = timer.nsecsElapsed() / 1e6;
+                return result;
+            }
+            const auto currentPoint = cloudPoint(featurePoints[size_t(current)].cloudId);
+            struct StepCandidate { int node; double dist; double dot; std::array<double, 3> unit; };
+            std::vector<StepCandidate> viable;
+            bool offAxisUnused = false;
+            for (int nb : adjacency[size_t(current)]) {
+                if (used[size_t(nb)]) continue;
+                const auto nbPoint = cloudPoint(featurePoints[size_t(nb)].cloudId);
+                const double d = pointDistance(currentPoint, nbPoint);
+                if (d < 1e-9) continue;
+                std::array<double, 3> unit{{(nbPoint[0] - currentPoint[0]) / d,
+                                            (nbPoint[1] - currentPoint[1]) / d,
+                                            (nbPoint[2] - currentPoint[2]) / d}};
+                const double dot = unit[0] * direction[0] + unit[1] * direction[1] + unit[2] * direction[2];
+                if (dot >= kCosTurn) viable.push_back({nb, d, dot, unit});
+                else offAxisUnused = true;
+            }
+            if (offAxisUnused) branchSeen = true;
+            if (viable.empty()) break;
+            size_t bestIndex = 0;
+            double bestScore = -1e9;
+            for (size_t i = 0; i < viable.size(); ++i) {
+                const double score = viable[i].dot - 0.02 * viable[i].dist / request.connectRadiusMm;
+                if (score > bestScore) { bestScore = score; bestIndex = i; }
+            }
+            const auto best = viable[bestIndex];
+            for (size_t i = 0; i < viable.size(); ++i) {
+                if (i == bestIndex) continue;
+                const double between = viable[i].unit[0] * best.unit[0] +
+                                       viable[i].unit[1] * best.unit[1] +
+                                       viable[i].unit[2] * best.unit[2];
+                if (between < 0.707) branchSeen = true; // 支路方向差异明显，需明确选择。
+            }
+            current = best.node;
+            used[size_t(current)] = 1;
+            chain.push_back(current);
+            for (int axis = 0; axis < 3; ++axis)
+                direction[size_t(axis)] = 0.65 * direction[size_t(axis)] + 0.35 * best.unit[size_t(axis)];
+            directionLength = std::sqrt(direction[0] * direction[0] + direction[1] * direction[1] +
+                                        direction[2] * direction[2]);
+            if (directionLength > 1e-9)
+                for (int axis = 0; axis < 3; ++axis) direction[size_t(axis)] /= directionLength;
+        }
+        // 缺口证据：端点邻接半径外仍存在特征点，记录但不自动连接。
+        {
+            const auto endPoint = cloudPoint(featurePoints[size_t(current)].cloudId);
+            if (index.queryRadius(endPoint, request.connectRadiusMm * 2.0, neighbors, error, cancel)) {
+                for (int nb : neighbors) {
+                    const auto it = featureLookup.find(nb);
+                    if (it == featureLookup.end() || it->second == current) continue;
+                    const double d = pointDistance(endPoint, cloudPoint(nb));
+                    if (d > request.connectRadiusMm + 1e-9) { gapSeen = true; break; }
+                }
+            } else if (cancel && cancel->load()) {
+                result.cancelled = true;
+                result.error = QStringLiteral("自动识别已取消");
+                result.checks = index.checks();
+                result.elapsedMs = timer.nsecsElapsed() / 1e6;
+                return result;
+            }
+        }
+        if (int(chain.size()) < request.minSupportPoints) continue;
+        std::vector<std::array<double, 3>> chainPoints;
+        chainPoints.reserve(chain.size());
+        double lengthMm = 0.0, maxGapMm = 0.0, strengthSum = 0.0;
+        for (size_t i = 0; i < chain.size(); ++i) {
+            chainPoints.push_back(cloudPoint(featurePoints[size_t(chain[i])].cloudId));
+            strengthSum += featurePoints[size_t(chain[i])].strength;
+            if (i > 0) {
+                const double d = pointDistance(chainPoints[i], chainPoints[i - 1]);
+                lengthMm += d;
+                maxGapMm = std::max(maxGapMm, d);
+            }
+        }
+        if (lengthMm < request.minLineLengthMm || chainPoints.size() < 2) continue;
+        // 重采样控制点（保留首末）与有界证据点（各不超过 2000）。
+        const double keepStep = qMax(0.25, request.connectRadiusMm * 0.5);
+        std::vector<std::array<double, 3>> controlSource{chainPoints.front()};
+        double accumulated = 0.0;
+        for (size_t i = 1; i < chainPoints.size(); ++i) {
+            accumulated += pointDistance(chainPoints[i], chainPoints[i - 1]);
+            if (i + 1 == chainPoints.size() || accumulated >= keepStep) {
+                controlSource.push_back(chainPoints[i]);
+                accumulated = 0.0;
+            }
+        }
+        constexpr size_t kMaxCandidatePoints = 2000;
+        auto strideReduce = [](const std::vector<std::array<double, 3>> &points, size_t limit) {
+            if (points.size() <= limit) return points;
+            std::vector<std::array<double, 3>> reduced;
+            reduced.reserve(limit);
+            for (size_t i = 0; i < limit; ++i) {
+                const size_t index = (limit == 1) ? 0 : (i * (points.size() - 1)) / (limit - 1);
+                reduced.push_back(points[index]);
+            }
+            return reduced;
+        };
+        controlSource = strideReduce(controlSource, kMaxCandidatePoints);
+        const auto evidenceSource = strideReduce(chainPoints, kMaxCandidatePoints);
+        if (controlSource.size() < 2) continue;
+
+        FeatureCandidate candidate;
+        candidate.id = request.featureType + QLatin1Char('-') + QString::number(candidateIndex++);
+        candidate.kind = GrindingTargetKind::Line;
+        candidate.featureType = request.featureType;
+        candidate.algorithmVersion = result.algorithmVersion;
+        candidate.hasBranch = branchSeen;
+        candidate.hasGap = gapSeen;
+        candidate.lengthMm = lengthMm;
+        candidate.maxGapMm = maxGapMm;
+        candidate.supportPoints = int(chain.size());
+        candidate.evidenceStrength = qBound(0.0, strengthSum / double(chain.size()), 1.0);
+        const double straightness = lengthMm > 1e-9
+            ? qBound(0.0, pointDistance(chainPoints.front(), chainPoints.back()) / lengthMm, 1.0)
+            : 0.0;
+        // 可解释的几何排序分：证据强度 + 平直度 + 连续性；不是缺陷概率。
+        candidate.score = qBound(0.0, 0.55 * candidate.evidenceStrength + 0.25 * straightness +
+                                          0.20 * (1.0 - qBound(0.0, maxGapMm / request.connectRadiusMm, 1.0)),
+                                 1.0);
+        candidate.controlPoints.reserve(controlSource.size());
+        for (const auto &point : controlSource)
+            candidate.controlPoints.push_back(grindingTransformPoint(context, point));
+        candidate.evidencePoints.reserve(evidenceSource.size());
+        for (const auto &point : evidenceSource)
+            candidate.evidencePoints.push_back(grindingTransformPoint(context, point));
+        if (!candidate.validate(error)) {
+            result.error = QStringLiteral("自动识别候选生成非法：") + error;
+            result.checks = index.checks();
+            result.elapsedMs = timer.nsecsElapsed() / 1e6;
+            return result;
+        }
+        candidates.push_back(std::move(candidate));
+    }
+
+    std::sort(candidates.begin(), candidates.end(),
+              [](const FeatureCandidate &a, const FeatureCandidate &b) {
+                  if (std::abs(a.score - b.score) > 1e-9) return a.score > b.score;
+                  if (std::abs(a.lengthMm - b.lengthMm) > 1e-9) return a.lengthMm > b.lengthMm;
+                  return a.id < b.id;
+              });
+    if (candidates.size() > size_t(request.maxCandidates)) {
+        candidates.resize(size_t(request.maxCandidates));
+        result.truncated = true;
+    }
+    result.candidates = std::move(candidates);
+    result.ok = true;
+    result.checks = index.checks();
+    result.elapsedMs = timer.nsecsElapsed() / 1e6;
+    return result;
 }
 
 size_t TargetSpatialIndex::CellHash::operator()(const CellKey &key) const {

@@ -1601,6 +1601,141 @@ alarms:
         QVERIFY(!planning.setTargetLineWidth(faceId, 2.0));
         Q_UNUSED(faceId)
     }
+    void featureLineRecognitionReviewAndInvalidation() {
+        BackendPointCloud surface;
+        // 50×30 mm 合成表面：y>15 为 0.8 坡度斜坡，沿 X 形成折线脊（≤45° 法向变化）。
+        for (int y = 0; y < 30; ++y) for (int x = 0; x < 50; ++x) {
+            const double z = y <= 15 ? 0.0 : 0.8 * (y - 15);
+            surface.xyz.insert(surface.xyz.end(), {float(x), float(y), float(z)});
+        }
+        surface.width = surface.validCount = 1500; surface.height = 1;
+        QString error; const QString path = temp.filePath("feature_surface.ply");
+        QVERIFY(PointCloudIO::save(path, surface, error));
+        CameraController camera([](const QString &) { return std::unique_ptr<ICameraBackend>(); }, {"rvc"});
+        PerceptionController perception; perception.setCameraController(&camera);
+        PlanningController planning; planning.setPerceptionController(&perception); planning.setCameraController(&camera);
+        camera.loadPointCloud(path); QTRY_VERIFY(!camera.busy());
+        QVERIFY(perception.setParameters({{"voxelMm", 0.05}, {"radiusMm", 0.3}, {"minNeighbors", 0},
+                                          {"largestCluster", true}}));
+        perception.startProcessing(); QTRY_VERIFY(!perception.busy());
+        QVERIFY(perception.processedSnapshot());
+        camera.setPointCloudPointSize(6);
+        camera.setPointCloudViewport(640, 480);
+        camera.setInspectionPreview("processed", camera.pointCloudSnapshot(), perception.processedSnapshot());
+        QTRY_VERIFY_WITH_TIMEOUT(!camera.pointCloudPreviewBusy(), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(camera.pointCloudFrameId() > 0, 5000);
+
+        // 类型切换与非法类型；缺少搜索范围时明确拒绝且不用示例线。
+        QCOMPARE(planning.featureType(), QStringLiteral("parting_line"));
+        QSignalSpy selectionErrors(&planning, &PlanningController::selectionError);
+        planning.setFeatureType(QStringLiteral("unknown"));
+        QCOMPARE(planning.featureType(), QStringLiteral("parting_line"));
+        QVERIFY(selectionErrors.count() >= 1);
+        QVERIFY(!planning.featureCanRecognize());
+        QVERIFY(!planning.startFeatureRecognition());
+        QVERIFY(planning.featureCandidates().isEmpty());
+        QVERIFY(!planning.setFeatureSearchRange(10, 0, 0, 0, 10, 10)); // 下限不小于上限。
+        QVERIFY(planning.setFeatureSearchRange(-10, -10, -10, 100, 100, 100));
+        QVERIFY(planning.featureCanRecognize());
+        QVERIFY(planning.featureSearchRange().value("defined").toBool());
+
+        // 复用所选面作为搜索范围（不改写预处理 ROI；预处理参数保持）。
+        const auto preprocessingBefore = perception.parameters();
+        QVERIFY(planning.beginSelectionTool("faceRect"));
+        QVERIFY(planning.submitRectangleSelection(0.2, 0.2, 0.8, 0.8, camera.pointCloudFrameId()));
+        QTRY_VERIFY_WITH_TIMEOUT(planning.faceComponentCount() > 0, 10000);
+        QVERIFY(planning.commitFaceDraftAsTargets());
+        const QString faceId = planning.selectedTargetId();
+        QVERIFY(planning.setFeatureSearchFromFace(faceId));
+        QCOMPARE(planning.featureSearchRange().value("subsetCount").toInt(), planning.selectedTarget().value("pointCount").toInt());
+        QVERIFY(!planning.setFeatureSearchFromFace(QStringLiteral("missing-face")));
+        QVERIFY(perception.parameters() == preprocessingBefore);
+        planning.clearFeatureSearchRange();
+        QCOMPARE(planning.featureSearchRange().value("subsetCount").toInt(), 0);
+        // 恢复 AABB 范围开始识别。
+        QVERIFY(planning.setFeatureSearchRange(-10, -10, -10, 100, 100, 100));
+        QVERIFY(planning.startFeatureRecognition());
+        QVERIFY(planning.featureBusy());
+        QTRY_VERIFY_WITH_TIMEOUT(!planning.featureBusy(), 10000);
+        QVERIFY2(!planning.featureCandidates().isEmpty(), qPrintable(planning.featureMessage()));
+        QVERIFY(planning.featureMessage().contains(QStringLiteral("审核")));
+        const QVariantList candidates = planning.featureCandidates();
+        const QVariantMap first = candidates.first().toMap();
+        QCOMPARE(first.value("featureType").toString(), QStringLiteral("parting_line"));
+        QCOMPARE(first.value("reviewState").toString(), QStringLiteral("pending"));
+        QVERIFY(first.value("score").toDouble() > 0.0);
+        QVERIFY(first.value("evidenceStrength").toDouble() > 0.0);
+        QVERIFY(first.value("controlPoints").toList().size() >= 2);
+        const QString candidateId = first.value("id").toString();
+
+        // 搜索范围变化清除旧候选；类型切换亦清除。
+        QVERIFY(planning.setFeatureSearchRange(-10, -10, -10, 100, 100, 100));
+        QVERIFY(planning.featureCandidates().isEmpty());
+        QVERIFY(planning.startFeatureRecognition());
+        QTRY_VERIFY_WITH_TIMEOUT(!planning.featureBusy(), 10000);
+        QVERIFY(!planning.featureCandidates().isEmpty());
+        planning.setFeatureType(QStringLiteral("burr_line"));
+        QCOMPARE(planning.featureType(), QStringLiteral("burr_line"));
+        QVERIFY(planning.featureCandidates().isEmpty());
+        planning.setFeatureType(QStringLiteral("parting_line"));
+        QVERIFY(planning.startFeatureRecognition());
+        QTRY_VERIFY_WITH_TIMEOUT(!planning.featureBusy(), 10000);
+        QVERIFY(!planning.featureCandidates().isEmpty());
+        QString firstId = planning.featureCandidates().first().toMap().value("id").toString();
+
+        // 逐条审核：截取、排除、接受；分支/缺口标记保留；不接受已排除候选。
+        const int controlCount = planning.featureCandidates().first().toMap().value("controlPoints").toList().size();
+        QVERIFY(controlCount >= 4);
+        const double lengthBefore = planning.featureCandidates().first().toMap().value("lengthMm").toDouble();
+        QVERIFY(!planning.trimFeatureCandidate(firstId, 0, 0));
+        QVERIFY(!planning.trimFeatureCandidate(firstId, -1, 2));
+        QVERIFY(planning.trimFeatureCandidate(firstId, 0, controlCount - 2));
+        const double lengthTrimmed = planning.featureCandidates().first().toMap().value("lengthMm").toDouble();
+        QVERIFY(lengthTrimmed < lengthBefore);
+        // 排除另一候选（若存在），否则重复排除/接受状态规则。
+        if (planning.featureCandidates().size() > 1) {
+            const QString secondId = planning.featureCandidates().at(1).toMap().value("id").toString();
+            QVERIFY(planning.excludeFeatureCandidate(secondId));
+            QVERIFY(!planning.acceptFeatureCandidate(secondId));
+        }
+        // 接受候选：保留自动来源，进入线草稿并异步整段校验；不自动确认批次。
+        QVERIFY(planning.acceptFeatureCandidate(firstId));
+        QTRY_VERIFY_WITH_TIMEOUT(!planning.lineFitBusy(), 10000);
+        // 校验完成自动回到浏览；可再次进入手动选线继续编辑草稿（此处直接提交验证来源保留）。
+        QCOMPARE(planning.selectionTool(), QStringLiteral("browse"));
+        QVERIFY2(planning.lineFitValid(), qPrintable(planning.lineFitMessage()));
+        QCOMPARE(planning.featureCandidates().first().toMap().value("reviewState").toString(), QStringLiteral("accepted"));
+        QVERIFY(!planning.acceptFeatureCandidate(firstId));
+        QVERIFY(planning.commitLineDraftAsTarget());
+        QCOMPARE(planning.selectedTarget().value("source").toString(), QStringLiteral("auto"));
+        QCOMPARE(planning.selectedTarget().value("candidateId").toString(), firstId);
+        QCOMPARE(planning.selectedTarget().value("selectionMode").toString(), QStringLiteral("auto"));
+        QVERIFY(!planning.targetsConfirmed());
+        // 修正后的候选仍遵守手动线相同质量规则：缺线宽保持草稿。
+        QCOMPARE(planning.selectedTarget().value("state").toString(), QStringLiteral("DRAFT"));
+        QVERIFY(!planning.targetsCanConfirm());
+        QVERIFY(planning.setTargetLineWidth(planning.selectedTargetId(), 3.0));
+        QVERIFY(planning.selectedTarget().value("state").toString() != QStringLiteral("READY"));
+
+        // 取消在途识别不发布候选；范围变化后旧结果晚到也不得覆盖。
+        QVERIFY(planning.startFeatureRecognition());
+        planning.cancelFeatureRecognition();
+        QTRY_VERIFY_WITH_TIMEOUT(!planning.featureBusy(), 10000);
+        QVERIFY(planning.featureCandidates().isEmpty());
+        QVERIFY(planning.startFeatureRecognition());
+        QVERIFY(planning.setFeatureSearchRange(-10, -10, -10, 100, 100, 100));
+        QTRY_VERIFY_WITH_TIMEOUT(!planning.featureBusy(), 10000);
+        QVERIFY(planning.featureCandidates().isEmpty());
+        QVERIFY(planning.featureMessage().contains(QStringLiteral("搜索范围")));
+        // 数据/标定变化清除已有候选。
+        QVERIFY(planning.startFeatureRecognition());
+        QTRY_VERIFY_WITH_TIMEOUT(!planning.featureBusy(), 10000);
+        QVERIFY(!planning.featureCandidates().isEmpty());
+        perception.invalidateCalibration();
+        QVERIFY(planning.featureCandidates().isEmpty());
+        Q_UNUSED(error)
+    }
+
     void pointCloudInputLimitConfiguration() {
         QSettings settings;
         settings.setValue("perception/max_input_points", 3);
@@ -2578,7 +2713,10 @@ curveRefreshHz: 30
                         auto *validateBand=window->findChild<QQuickItem *>("regionTargetValidateBand");
                         QVERIFY(validateBand&&validateBand->isVisible());
                         for (const char *name : {"regionTargetValidate", "regionTargetConfirm",
-                                                 "regionTargetSave", "regionTargetLoad"}) {
+                                                 "regionTargetSave", "regionTargetLoad",
+                                                 "regionFeaturePanel", "regionFeatureStart",
+                                                 "regionFeatureParting", "regionFeatureBurr",
+                                                 "regionFeatureMinX"}) {
                             auto *button = window->findChild<QQuickItem *>(QString::fromLatin1(name));
                             QVERIFY2(button && button->isVisible(), name);
                         }

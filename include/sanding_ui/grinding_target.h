@@ -27,6 +27,9 @@ constexpr int kGrindingTargetSchemaVersion = 1;
 constexpr int kMaxTargetPoints = 2000000;
 constexpr int kMaxTargetCount = 4096;
 constexpr int kMaxControlPoints = 100000;
+constexpr int kMaxFeatureCandidates = 256;
+constexpr int kMaxFeaturePoints = 500000;
+constexpr int kMaxFeatureEdgesPerPoint = 32;
 constexpr int kMaxLinePasses = 20;
 constexpr double kMaxLineWidthMm = 1000.0;
 constexpr double kMaxLineOffsetMm = 100.0;
@@ -145,11 +148,59 @@ struct FeatureCandidate {
     bool hasGap = false;
     double lengthMm = 0.0;
     double maxGapMm = 0.0;
+    double evidenceStrength = 0.0; ///< 平均局部几何证据强度（0..1，排序依据，非缺陷概率）。
+    int supportPoints = 0;         ///< 追踪链上的支持点数。
 
     bool validate(QString &error) const;
     QVariantMap toVariant() const;
     static bool fromVariant(const QVariantMap &value, FeatureCandidate &candidate, QString &error);
 };
+
+/** @brief 自动合模线/毛刺线识别请求；搜索范围仅约束识别，不改写预处理 ROI。 */
+struct FeatureLineRequest {
+    QString featureType = QStringLiteral("parting_line"); // parting_line / burr_line
+    bool rangeDefined = false;
+    /// 搜索范围 AABB，单位为来源坐标 mm（与当前处理点云一致；输出候选转换到 workpiece）。
+    std::array<double, 3> rangeMin{{-1000, -1000, -1000}};
+    std::array<double, 3> rangeMax{{1000, 1000, 1000}};
+    /// 可选：复用当前选面点序号作为搜索点集；非空时优先于 AABB。
+    std::vector<int> searchPointIndices;
+    double connectRadiusMm = 2.0;
+    double ridgeRatio = 0.08;            ///< 合模线：局部平面残差 / 邻域半径 阈值。
+    double burrHeightMm = 1.0;           ///< 毛刺线：点相对邻域平面的突出高度阈值。
+    double burrBaselineResidualMm = 0.5; ///< 毛刺线：邻域平面基线残差上限。
+    double minLineLengthMm = 5.0;
+    int minSupportPoints = 8;
+    int maxCandidates = 32;
+    int maxPoints = 100000;
+    qint64 maxChecks = 20000000;
+
+    bool validate(QString &error) const;
+};
+
+/** @brief 自动识别结果：候选为待审核几何证据，不构成目标确认或缺陷真实性结论。 */
+struct FeatureLineResult {
+    bool ok = false, cancelled = false, truncated = false;
+    QString error, featureType, algorithmVersion;
+    quint64 requestId = 0;
+    int inputPoints = 0, consideredPoints = 0, featurePoints = 0;
+    qint64 checks = 0;
+    double elapsedMs = 0.0;
+    std::vector<FeatureCandidate> candidates;
+};
+
+/**
+ * @brief 从当前处理点云提取合模线/毛刺线候选。
+ *
+ * 使用有界空间索引对搜索范围内点做局部 PCA 几何证据筛选，再按邻接半径追踪有序链；
+ * 不跨缺口自动架桥，分支处拆分为独立候选并标记；无有效候选时返回空列表而非示例线。
+ * 候选控制点/证据点输出到 workpiece 坐标；分数仅用于几何排序。
+ */
+FeatureLineResult detectFeatureLines(const BackendPointCloud &cloud,
+                                     const GeometryContext &context,
+                                     const FeatureLineRequest &request,
+                                     quint64 requestId = 0,
+                                     const std::shared_ptr<std::atomic_bool> &cancel = {});
 
 /** @brief 已确认的启用目标批次；仅用于离线交接，不含执行许可。 */
 struct ConfirmedTargetBundle {
