@@ -21,11 +21,20 @@ void PerceptionController::setRecipeManager(RecipeManager *recipes) {
 bool PerceptionController::loadQualityRecipe(const QString &name) {
     if(!m_recipes)return false;
     const auto rules=m_recipes->getRecipe(name).value("inspection").toObject().toVariantMap();
-    const QStringList required{"ruleId","minCoverage","minNormalRatio","maxResidualMm","toleranceMm"};
-    bool valid=true;for(const auto &key:required)if(!rules.contains(key))valid=false;
+    // 显式规则集：缺省 ruleType 时仍按 plane_reference 处理（保留既有配方语义）。
+    const QString ruleType=rules.value("ruleType").toString().trimmed();
+    const QString effectiveType=ruleType.isEmpty()?QStringLiteral("plane_reference"):ruleType;
+    const bool knownType=effectiveType==QStringLiteral("plane_reference")||effectiveType==QStringLiteral("surface_geometry");
+    const QStringList required=effectiveType==QStringLiteral("surface_geometry")
+        ?QStringList{"ruleId","minNormalRatio"}
+        :QStringList{"ruleId","minCoverage","minNormalRatio","maxResidualMm","toleranceMm"};
+    bool valid=knownType;for(const auto &key:required)if(!rules.contains(key))valid=false;
     m_recipeName=name;m_qualityRulesReady=false;invalidateInspection(5);
-    if(!valid||!setStageParameters(5,rules)){
-        m_message="配方缺少有效 inspection 质检规则，请补齐版本、覆盖率、法向、平面残差与容差";
+    QVariantMap merged=rules;
+    merged["ruleType"]=effectiveType;
+    merged["requireCoverage"]=rules.contains("requireCoverage")?rules.value("requireCoverage"):(effectiveType==QStringLiteral("plane_reference"));
+    if(!valid||!setStageParameters(5,merged)){
+        m_message=knownType?"配方缺少有效 inspection 质检规则，请补齐版本、覆盖率、法向、平面残差与容差":"配方包含未知质量规则集，仅支持 plane_reference 或 surface_geometry";
         emit processingStateChanged();emit inspectionChanged();return false;
     }
     m_qualityRulesReady=true;m_message="质检规则已从配方加载，请重新执行质量检查";emit processingStateChanged();emit inspectionChanged();return true;
@@ -43,7 +52,8 @@ QVariantMap PerceptionController::inspectionParameters() const {
         {"referenceDefined",o.referenceDefined},{"referenceMinX",o.referenceMinX},{"referenceMaxX",o.referenceMaxX},
         {"referenceMinY",o.referenceMinY},{"referenceMaxY",o.referenceMaxY},{"referenceZ",o.referenceZ},
         {"referenceCellMm",o.referenceCellMm},{"toleranceMm",o.toleranceMm},{"minCoverage",o.minCoverage},
-        {"minNormalRatio",o.minNormalRatio},{"maxResidualMm",o.maxResidualMm},{"ruleId",o.ruleId}};
+        {"minNormalRatio",o.minNormalRatio},{"maxResidualMm",o.maxResidualMm},{"ruleId",o.ruleId},
+        {"ruleType",o.ruleType},{"requireCoverage",o.requireCoverage}};
     const QStringList keys{"poseX","poseY","poseZ","poseA","poseB","poseC"};for(int i=0;i<6;++i)p[keys[i]]=o.pose[size_t(i)];return p;
 }
 void PerceptionController::loadInspectionConfiguration(const QString &path) {
@@ -57,7 +67,11 @@ void PerceptionController::loadInspectionConfiguration(const QString &path) {
     m_inspection.minCoverage=ConfigLoader::resolveDouble({},settings,"inspection/min_coverage",doc,"inspection.min_coverage",0.95,0,1);
     m_inspection.minNormalRatio=ConfigLoader::resolveDouble({},settings,"inspection/min_normal_ratio",doc,"inspection.min_normal_ratio",0.9,0,1);
     m_inspection.maxResidualMm=ConfigLoader::resolveDouble({},settings,"inspection/max_residual_mm",doc,"inspection.max_residual_mm",1,0.001,10000);
-    m_defaultQualityRules={{"ruleId","offline-plane-v1"},{"minCoverage",m_inspection.minCoverage},{"minNormalRatio",m_inspection.minNormalRatio},{"maxResidualMm",m_inspection.maxResidualMm},{"toleranceMm",m_inspection.toleranceMm}};
+    m_inspection.ruleType=ConfigLoader::resolveString({},settings,"inspection/rule_type",doc,"inspection.rule_type",QStringLiteral("plane_reference"));
+    if(m_inspection.ruleType!=QStringLiteral("plane_reference")&&m_inspection.ruleType!=QStringLiteral("surface_geometry")){
+        qWarning().noquote()<<"[config] inspection.rule_type 非法，回退 plane_reference";m_inspection.ruleType=QStringLiteral("plane_reference");}
+    m_inspection.requireCoverage=ConfigLoader::resolveBool({},settings,"inspection/require_coverage",doc,"inspection.require_coverage",m_inspection.ruleType==QStringLiteral("plane_reference"));
+    m_defaultQualityRules={{"ruleId","offline-plane-v1"},{"ruleType",m_inspection.ruleType},{"requireCoverage",m_inspection.requireCoverage},{"minCoverage",m_inspection.minCoverage},{"minNormalRatio",m_inspection.minNormalRatio},{"maxResidualMm",m_inspection.maxResidualMm},{"toleranceMm",m_inspection.toleranceMm}};
 }
 QVariantList PerceptionController::stages() const {
     const QStringList names{"降采样","区域裁剪","滤波去噪","工件定位","表面法向","质量检查"};QVariantList list;
@@ -84,7 +98,7 @@ bool PerceptionController::setStageParameters(int stage,const QVariantMap &value
     auto candidate=m_inspection;auto current=inspectionParameters();bool valid=true,changed=false;
     const QStringList sourceKeys{"sourceConfirmed","sourceFrame"},filterKeys{"statisticalEnabled","statisticalK","stddevMultiplier"},
         fixtureKeys{"fixtureConfirmed","poseX","poseY","poseZ","poseA","poseB","poseC"},normalKeys{"normalK","normalRadiusMm","normalPositiveZ"},
-        qualityKeys{"referenceDefined","referenceMinX","referenceMaxX","referenceMinY","referenceMaxY","referenceZ","referenceCellMm","toleranceMm","minCoverage","minNormalRatio","maxResidualMm","ruleId"};
+        qualityKeys{"referenceDefined","referenceMinX","referenceMaxX","referenceMinY","referenceMaxY","referenceZ","referenceCellMm","toleranceMm","minCoverage","minNormalRatio","maxResidualMm","ruleId","ruleType","requireCoverage"};
     const auto allowed=stage==0?sourceKeys:stage==2?filterKeys:stage==3?fixtureKeys:stage==4?normalKeys:qualityKeys;
     for(auto it=values.begin();it!=values.end();++it){
         if(!allowed.contains(it.key())){valid=false;break;}
@@ -101,11 +115,13 @@ bool PerceptionController::setStageParameters(int stage,const QVariantMap &value
     o.referenceDefined=current["referenceDefined"].toBool();o.referenceMinX=current["referenceMinX"].toDouble();o.referenceMaxX=current["referenceMaxX"].toDouble();
     o.referenceMinY=current["referenceMinY"].toDouble();o.referenceMaxY=current["referenceMaxY"].toDouble();o.referenceZ=current["referenceZ"].toDouble();
     o.referenceCellMm=current["referenceCellMm"].toDouble();o.toleranceMm=current["toleranceMm"].toDouble();o.minCoverage=current["minCoverage"].toDouble();
-    o.minNormalRatio=current["minNormalRatio"].toDouble();o.maxResidualMm=current["maxResidualMm"].toDouble();o.ruleId=current["ruleId"].toString();
+    o.minNormalRatio=current["minNormalRatio"].toDouble();o.maxResidualMm=current["maxResidualMm"].toDouble();o.ruleId=current["ruleId"].toString();o.ruleType=current["ruleType"].toString();o.requireCoverage=current["requireCoverage"].toBool();
     const QStringList keys{"poseX","poseY","poseZ","poseA","poseB","poseC"};for(int i=0;i<6;++i)o.pose[size_t(i)]=current[keys[i]].toDouble();
     QString error;if(!valid||!o.validate(error)){invalidateInspection(stage);m_message=error.isEmpty()?"字段无效，请输入有限数值或有效坐标名称":error;emit processingError("INVALID_INSPECTION_PARAMETER",m_message);emit processingStateChanged();return false;}
     if(!changed)return true;
-    ++m_parametersRevision;
+    // 质量规则/阈值（第5步）变化撤销质检结果与规划输入，但不改变处理几何参数版本，
+    // 使已有目标可在同一几何上按新规则重新评估，而不是被误判为点云版本变化。
+    if (stage != 5) ++m_parametersRevision;
     m_inspection=candidate;invalidateInspection(stage);m_message="参数已修改，请从待更新步骤重新执行";emit processingStateChanged();return true;
 }
 void PerceptionController::startStage(int stage,bool following) {
@@ -167,7 +183,8 @@ bool PerceptionController::confirmPlanningInput() {
 void PerceptionController::invalidateCalibration(){++m_calibrationRevision;m_inspection.fixtureConfirmed=false;invalidateInspection(3);m_message="标定/设备坐标已变化，请复核夹具位姿并重新处理";emit processingStateChanged();}
 QVariantMap PerceptionController::qualityReport() const {
     auto q=m_stages[5];double elapsed=0;for(const auto &r:m_stages)if(r)elapsed+=r->elapsedMs;
-    return {{"rawCount",m_input?int(m_input->xyz.size()/3):0},{"state",q?q->qualityState:"PENDING"},{"coverage",q?q->coverage:0},{"residualMm",q?q->residualMm:0},
+    return {{"rawCount",m_input?int(m_input->xyz.size()/3):0},{"state",q?q->qualityState:"PENDING"},{"coverage",q?q->coverage:-1.0},{"residualMm",q?q->residualMm:-1.0},
+        {"ruleType",q?q->ruleType:m_inspection.ruleType},{"coverageAvailable",q?q->coverageAvailable:false},{"coverageStatus",q?q->coverageStatus:QStringLiteral("pending")},
         {"normalRatio",m_stages[4]?m_stages[4]->normalRatio:0},{"residualSamples",q?q->residualSamples:0},{"referenceCells",q?q->referenceCells:0},{"missingCells",q?q->missingCells:0},
         {"elapsedMs",elapsed},{"revision",QVariant::fromValue(m_inspectionRevision)},{"requestId",QVariant::fromValue(m_requestId)},
         {"parametersRevision",QVariant::fromValue(m_parametersRevision)},

@@ -5,6 +5,8 @@
 #include "sanding_ui/grinding_target.h"
 
 #include <QElapsedTimer>
+#include <QFile>
+#include <QTemporaryDir>
 #include <QTest>
 #include <atomic>
 #include <cmath>
@@ -388,6 +390,81 @@ private slots:
         QCOMPARE(curvedArea.areaMm2, -1.0);
     }
 
+    void targetDocumentFileIOAndBounds() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        auto writeFile = [](const QString &path, const QByteArray &data) {
+            QFile file(path);
+            return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
+        };
+        GrindingTargetDocument document;
+        document.savedAt = QStringLiteral("2026-12-14T00:00:00Z");
+        document.context = validContext();
+        document.selectionRevision = 7;
+        GrindingTarget face = faceTarget();
+        face.state = GrindingTargetState::Ready;
+        GrindingTarget line = lineTarget();
+        line.state = GrindingTargetState::Draft;
+        line.belongsToFaceId = face.id;
+        document.targets = {face, line};
+        QString error;
+        QVERIFY2(document.validate(error), qPrintable(error));
+        const QString path = dir.filePath(QStringLiteral("targets.json"));
+        QVERIFY2(saveTargetDocumentFile(path, document, error), qPrintable(error));
+        GrindingTargetDocument loaded;
+        QVERIFY2(loadTargetDocumentFile(path, loaded, error), qPrintable(error));
+        QCOMPARE(loaded.targets.size(), size_t(2));
+        QCOMPARE(loaded.targets[1].belongsToFaceId, face.id);
+        QCOMPARE(loaded.targets[1].widthMm, line.widthMm);
+        QCOMPARE(loaded.selectionRevision, quint64(7));
+        QVERIFY(!loaded.hardwareValidated);
+        QCOMPARE(loaded.mode, QStringLiteral("offline"));
+
+        // 目标文件不得包含已确认对象或重复编号。
+        GrindingTargetDocument confirmed = document;
+        confirmed.targets[0].state = GrindingTargetState::Confirmed;
+        QVERIFY(!confirmed.validate(error));
+        QVERIFY(!saveTargetDocumentFile(dir.filePath(QStringLiteral("confirmed.json")), confirmed, error));
+        GrindingTargetDocument duplicate = document;
+        duplicate.targets.push_back(duplicate.targets.front());
+        QVERIFY(!duplicate.validate(error));
+
+        // 损坏、截断、非对象与缺失文件均失败，且不修改输出文档。
+        const QString corrupt = dir.filePath(QStringLiteral("corrupt.json"));
+        QVERIFY(writeFile(corrupt, QByteArray("{not-json")));
+        GrindingTargetDocument untouched = loaded;
+        QVERIFY(!loadTargetDocumentFile(corrupt, loaded, error));
+        QCOMPARE(loaded.targets.size(), untouched.targets.size());
+        const QString arrayPath = dir.filePath(QStringLiteral("array.json"));
+        QVERIFY(writeFile(arrayPath, QByteArray("[]")));
+        QVERIFY(!loadTargetDocumentFile(arrayPath, loaded, error));
+        const QString missing = dir.filePath(QStringLiteral("missing.json"));
+        QVERIFY(!loadTargetDocumentFile(missing, loaded, error));
+        const QString empty = dir.filePath(QStringLiteral("empty.json"));
+        QVERIFY(writeFile(empty, QByteArray()));
+        QVERIFY(!loadTargetDocumentFile(empty, loaded, error));
+
+        // 大小上限：读取与序列化都受限。
+        QVERIFY(!loadTargetDocumentFile(path, loaded, error, 16));
+        QVERIFY(!saveTargetDocumentFile(dir.filePath(QStringLiteral("small.json")), document, error, 16));
+        const QString huge = dir.filePath(QStringLiteral("huge.json"));
+        QVERIFY(writeFile(huge, QByteArray(70000, ' ')));
+        QVERIFY(!loadTargetDocumentFile(huge, loaded, error, 65536));
+        QVERIFY(!loadTargetDocumentFile(huge, loaded, error, 1));
+
+        // 写入失败不得报告成功。
+        QVERIFY(!saveTargetDocumentFile(dir.filePath(QStringLiteral("no_dir/targets.json")), document, error));
+        QVERIFY(!error.isEmpty());
+
+        // 截断合法文件后读取失败。
+        QFile good(path);
+        QVERIFY(good.open(QIODevice::ReadOnly));
+        const QByteArray valid = good.readAll();
+        good.close();
+        const QString truncated = dir.filePath(QStringLiteral("truncated.json"));
+        QVERIFY(writeFile(truncated, valid.left(valid.size() / 2)));
+        QVERIFY(!loadTargetDocumentFile(truncated, loaded, error));
+    }
     void lineBandValidationChecksWholeWidth() {
         BackendPointCloud plane;
         for (int y = 0; y < 40; ++y) for (int x = 0; x < 40; ++x)

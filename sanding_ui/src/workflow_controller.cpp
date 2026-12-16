@@ -88,6 +88,14 @@ namespace sanding_ui
                 {
         invalidateFrom(3);
         setMessage("轨迹生成失败，请重试。"); });
+        // 目标编辑、质量规则变化或批次确认/失效都会撤销区域交接及后续演示确认。
+        connect(planning, &PlanningController::targetsChanged, this, [this]
+                {
+            if (m_updating) return;
+            if (m_done[2] || m_done[3] || m_done[4] || m_done[5] || m_done[6]) {
+                invalidateFrom(2);
+                setMessage("打磨目标或确认批次已变化，请重新确认目标与区域后再生成轨迹。");
+            } });
         connect(planning, &PlanningController::trajectoryPointsChanged, this, [this]
                 {
         if (!m_updating && m_done[3] && m_planning->trajectoryPoints() == 0) {

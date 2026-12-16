@@ -5,6 +5,11 @@
 #include "sanding_ui/grinding_target.h"
 
 #include <QCryptographicHash>
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonParseError>
+#include <QSaveFile>
 #include <QtGlobal>
 
 #include <algorithm>
@@ -201,6 +206,15 @@ bool GrindingTarget::validate(QString &error) const {
         error = QStringLiteral("质量说明过长");
         return false;
     }
+    if (quality.ruleId.size() > 64 || quality.ruleType.size() > 32) {
+        error = QStringLiteral("目标质量规则标识过长");
+        return false;
+    }
+    if (!quality.ruleType.isEmpty() && quality.ruleType != QStringLiteral("plane_reference") &&
+        quality.ruleType != QStringLiteral("surface_geometry")) {
+        error = QStringLiteral("目标质量规则集非法");
+        return false;
+    }
     if (quality.areaMm2 >= 0.0 && !std::isfinite(quality.areaMm2)) {
         error = QStringLiteral("面积包含非有限值");
         return false;
@@ -347,6 +361,7 @@ QVariantMap GrindingTarget::toVariant() const {
     qualityMap.insert(QStringLiteral("checked"), quality.checked);
     qualityMap.insert(QStringLiteral("passed"), quality.passed);
     qualityMap.insert(QStringLiteral("ruleId"), quality.ruleId);
+    qualityMap.insert(QStringLiteral("ruleType"), quality.ruleType);
     qualityMap.insert(QStringLiteral("message"), quality.message);
     qualityMap.insert(QStringLiteral("lengthMm"), quality.lengthMm);
     qualityMap.insert(QStringLiteral("areaMm2"), quality.areaMm2);
@@ -435,6 +450,7 @@ bool GrindingTarget::fromVariant(const QVariantMap &value, GrindingTarget &targe
     parsed.quality.checked = quality.value(QStringLiteral("checked"), false).toBool();
     parsed.quality.passed = quality.value(QStringLiteral("passed"), false).toBool();
     parsed.quality.ruleId = quality.value(QStringLiteral("ruleId")).toString();
+    parsed.quality.ruleType = quality.value(QStringLiteral("ruleType")).toString();
     parsed.quality.message = quality.value(QStringLiteral("message")).toString();
     parsed.quality.lengthMm = quality.value(QStringLiteral("lengthMm"), 0.0).toDouble();
     parsed.quality.areaMm2 = quality.value(QStringLiteral("areaMm2"), -1.0).toDouble();
@@ -596,6 +612,132 @@ bool ConfirmedTargetBundle::fromVariant(const QVariantMap &value, ConfirmedTarge
     }
     if (!parsed.validate(error)) return false;
     bundle = parsed;
+    return true;
+}
+
+bool GrindingTargetDocument::validate(QString &error) const {
+    if (schemaVersion != 1) { error = QStringLiteral("目标文档 schema 版本不支持"); return false; }
+    if (savedAt.isEmpty() || savedAt.size() > 64) { error = QStringLiteral("目标文档保存时间非法"); return false; }
+    if (mode != QStringLiteral("offline")) { error = QStringLiteral("目标文档必须标记为离线"); return false; }
+    if (hardwareValidated) { error = QStringLiteral("目标文档不得声明硬件验收"); return false; }
+    if (!context.validate(error)) return false;
+    if (targets.size() > size_t(kMaxTargetCount)) { error = QStringLiteral("目标数量超过上限"); return false; }
+    std::unordered_set<QString> ids;
+    for (const auto &target : targets) {
+        if (!target.validate(error)) return false;
+        if (!ids.insert(target.id).second) { error = QStringLiteral("目标编号重复"); return false; }
+        if (target.state == GrindingTargetState::Confirmed) {
+            error = QStringLiteral("目标文件不得包含已确认对象");
+            return false;
+        }
+    }
+    return true;
+}
+
+QVariantMap GrindingTargetDocument::toVariant() const {
+    QVariantMap map;
+    map.insert(QStringLiteral("schemaVersion"), schemaVersion);
+    map.insert(QStringLiteral("savedAt"), savedAt);
+    map.insert(QStringLiteral("mode"), mode);
+    map.insert(QStringLiteral("hardwareValidated"), hardwareValidated);
+    map.insert(QStringLiteral("context"), context.toVariant());
+    map.insert(QStringLiteral("selectionRevision"), QVariant::fromValue<qulonglong>(selectionRevision));
+    QVariantList list;
+    list.reserve(int(targets.size()));
+    for (const auto &target : targets) list.push_back(target.toVariant());
+    map.insert(QStringLiteral("targets"), list);
+    return map;
+}
+
+bool GrindingTargetDocument::fromVariant(const QVariantMap &value, GrindingTargetDocument &document,
+                                         QString &error) {
+    GrindingTargetDocument parsed;
+    bool ok = false;
+    parsed.schemaVersion = variantInt(value, QStringLiteral("schemaVersion"), 0, ok);
+    if (!ok || parsed.schemaVersion != 1) { error = QStringLiteral("目标文档 schema 版本不支持"); return false; }
+    parsed.savedAt = value.value(QStringLiteral("savedAt")).toString();
+    parsed.mode = value.value(QStringLiteral("mode"), QStringLiteral("offline")).toString();
+    parsed.hardwareValidated = value.value(QStringLiteral("hardwareValidated"), false).toBool();
+    if (!GeometryContext::fromVariant(value.value(QStringLiteral("context")).toMap(), parsed.context, error))
+        return false;
+    const qulonglong revision = value.value(QStringLiteral("selectionRevision")).toULongLong(&ok);
+    if (!ok) { error = QStringLiteral("目标文档选择版本非法"); return false; }
+    parsed.selectionRevision = quint64(revision);
+    const QVariantList list = value.value(QStringLiteral("targets")).toList();
+    if (list.size() > kMaxTargetCount) { error = QStringLiteral("目标数量超过上限"); return false; }
+    parsed.targets.reserve(size_t(list.size()));
+    for (const QVariant &item : list) {
+        GrindingTarget target;
+        if (!GrindingTarget::fromVariant(item.toMap(), target, error)) return false;
+        parsed.targets.push_back(std::move(target));
+    }
+    if (!parsed.validate(error)) return false;
+    document = std::move(parsed);
+    return true;
+}
+
+bool saveTargetDocumentFile(const QString &path, const GrindingTargetDocument &document,
+                            QString &error, qint64 maxBytes) {
+    if (path.trimmed().isEmpty()) { error = QStringLiteral("目标文件路径为空"); return false; }
+    if (maxBytes <= 0 || maxBytes > kMaxTargetFileBytes) {
+        error = QStringLiteral("目标文件大小上限非法");
+        return false;
+    }
+    if (!document.validate(error)) return false;
+    const QByteArray data = QJsonDocument(QJsonObject::fromVariantMap(document.toVariant()))
+                                .toJson(QJsonDocument::Compact);
+    if (data.isEmpty()) { error = QStringLiteral("目标文档序列化为空"); return false; }
+    if (qint64(data.size()) > maxBytes) {
+        error = QStringLiteral("目标文档序列化后超过 %1 字节上限").arg(maxBytes);
+        return false;
+    }
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        error = QStringLiteral("无法写入目标文件：") + file.errorString();
+        return false;
+    }
+    if (file.write(data) != data.size()) {
+        error = QStringLiteral("写入目标文件不完整");
+        file.cancelWriting();
+        return false;
+    }
+    if (!file.commit()) {
+        error = QStringLiteral("目标文件提交失败：") + file.errorString();
+        return false;
+    }
+    return true;
+}
+
+bool loadTargetDocumentFile(const QString &path, GrindingTargetDocument &document,
+                            QString &error, qint64 maxBytes) {
+    if (maxBytes <= 0 || maxBytes > kMaxTargetFileBytes) {
+        error = QStringLiteral("目标文件大小上限非法");
+        return false;
+    }
+    QFile file(path);
+    if (!file.exists()) { error = QStringLiteral("目标文件不存在"); return false; }
+    if (!file.open(QIODevice::ReadOnly)) {
+        error = QStringLiteral("无法读取目标文件：") + file.errorString();
+        return false;
+    }
+    if (file.size() <= 0 || file.size() > maxBytes) {
+        error = QStringLiteral("目标文件为空或超过 %1 字节上限").arg(maxBytes);
+        return false;
+    }
+    const QByteArray data = file.read(maxBytes + 1);
+    if (qint64(data.size()) > maxBytes) {
+        error = QStringLiteral("目标文件超过 %1 字节上限").arg(maxBytes);
+        return false;
+    }
+    QJsonParseError parseError{};
+    const QJsonDocument json = QJsonDocument::fromJson(data, &parseError);
+    if (parseError.error != QJsonParseError::NoError || !json.isObject()) {
+        error = QStringLiteral("目标文件损坏或不是有效 JSON 对象：") + parseError.errorString();
+        return false;
+    }
+    GrindingTargetDocument parsed;
+    if (!GrindingTargetDocument::fromVariant(json.object().toVariantMap(), parsed, error)) return false;
+    document = std::move(parsed);
     return true;
 }
 

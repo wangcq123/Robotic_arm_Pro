@@ -49,6 +49,8 @@ lineWidthRequired: true
 # 带宽沿表面校验：边缘点到最近表面点的容差与最多检查的采样点数。
 lineBandToleranceMm: 2.0
 lineBandMaxSamples: 2000
+# 目标文件保存/恢复上限（字节）：有界读取，失败不报告成功。
+targetFileMaxBytes: 8388608
 trajectoryLineWidth: 2.0
 curveRefreshHz: 20
 renderQuality: "medium"

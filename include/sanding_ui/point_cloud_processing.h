@@ -77,6 +77,9 @@ struct PointCloudInspectionOptions {
     bool sourceConfirmed = false, fixtureConfirmed = false, referenceDefined = false;
     bool statisticalEnabled = true;
     QString sourceFrame = "source", ruleId = "offline-plane-v1";
+    /// 显式质量规则集：plane_reference（既有平面参考）/ surface_geometry（无参考曲面局部几何）。
+    QString ruleType = "plane_reference";
+    bool requireCoverage = true; ///< 规则要求参考覆盖；无参考面或非平面规则时不得放行。
     int statisticalK = 16, normalK = 16;
     double stddevMultiplier = 1.5, normalRadiusMm = 5.0;
     bool normalPositiveZ = true;
@@ -89,6 +92,9 @@ struct PointCloudInspectionOptions {
 struct PointCloudInspectionResult {
     bool ok = false, cancelled = false, pending = false, qualityPassed = false;
     QString error, qualityState = "PENDING";
+    QString ruleType = "plane_reference";
+    bool coverageAvailable = true; ///< surface_geometry 无参考面时覆盖率不可用，不伪造 0%。
+    QString coverageStatus = "available"; ///< available / unavailable_no_reference / required_missing
     int stage = -1, residualSamples = 0, validNormals = 0, missingCells = 0, referenceCells = 0;
     double coverage = 0, residualMm = 0, elapsedMs = 0, normalRatio = 0;
     qint64 neighborChecks = 0;

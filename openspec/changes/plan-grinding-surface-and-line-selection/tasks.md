@@ -38,11 +38,11 @@
 - [ ] P2.7 在独立验收样本测量两类目标的检出/误报/距离/连续性/修正量/耗时；验收：达到 P0 登记标准并记录失败类型（AUTO-03）。
 
 ## P3. 质量、保存、交接与整体验收（待开发）
-- [ ] P3.1 增加显式质量规则集，保留 plane_reference 默认行为；验收：曲面不可套用平面 RMS，规则不可用/必检参考缺失不放行（QUA-01）。
-- [ ] P3.2 实现 surface_geometry 与目标局部质量，登记配置/配方字段、范围与优先级；验收：无参考面显示未计算覆盖率，不自动切换规则或放宽阈值（QUA-01）。
-- [ ] P3.3 贯通输入/标定/规则/任务/目标版本失效与编辑门禁；验收：显示变化不撤销几何，Undo/取消不自动恢复确认（VER-01）。
-- [ ] P3.4 实现有界目标文件读写、原子保存及重启恢复校验；验收：失败不报成功，损坏/过大/错数据不恢复确认（IO-01）。
-- [ ] P3.5 实现非空有效目标批次确认、不可变交接及规划接收端复核；验收：任一启用对象无效阻断整批，候选/历史数据不放行，真实运动仍关闭（FLOW-01）。
-- [ ] P3.6 同步后续工艺规划入口与演示说明；验收：面/线几何不冒充 TCP 路径，固定演示指标不冒充真实目标规划结果（FLOW-01）。
-- [ ] P3.7 完成面/手动线/两类自动线的组合回归、取消压力和全验收矩阵，执行适当构建/CTest/QML 与三档布局检查；验收：记录软件范围及未覆盖的现场项目。
-- [ ] P3.8 同步 README/design/tasks/代码说明/AGENTS 变更记录；全部任务验收后才合入主规格并归档，现场验收单独维护。
+- [x] P3.1 增加显式质量规则集，保留 plane_reference 默认行为；验收：曲面不可套用平面 RMS，规则不可用/必检参考缺失不放行（QUA-01）。已实现 `PointCloudInspectionOptions.ruleType`（`plane_reference` 默认 / `surface_geometry`）与 `requireCoverage`；`surface_geometry` 不使用平面参考网格或平面 RMS，不计算覆盖率（`coverageAvailable=false`、`coverage=-1`、`coverageStatus=unavailable_no_reference`），要求参考覆盖时返回 `required_missing` 并阻止放行；未知规则被拒绝；`device.yaml` 与配方支持 `rule_type`/`requireCoverage`，缺省保持 `plane_reference`；区域规划页提供显式规则切换与要求覆盖开关。
+- [x] P3.2 实现 surface_geometry 与目标局部质量，登记配置/配方字段、范围与优先级；验收：无参考面显示未计算覆盖率，不自动切换规则或放宽阈值（QUA-01）。`surface_geometry` 按有效点与非零法向比例做局部几何检查；`PlanningController::evaluateTargetLocalQuality` 按当前显式规则评估目标（面目标平面规则要求有效平面面积，曲面规则允许面积不可用并提示“无参考面，未计算覆盖率”；线目标保持整段贴面与带宽结论，不覆写 fit）；规则变化撤销旧结论并由 `validateTargets` 显式重评，不自动切换或放宽阈值；QML 质量栏显示规则集与无参考面覆盖率状态。
+- [x] P3.3 贯通输入/标定/规则/任务/目标版本失效与编辑门禁；验收：显示变化不撤销几何，Undo/取消不自动恢复确认（VER-01）。任何目标编辑经 `pushTargetHistory` 递增选择版本并撤销确认批次；撤销/重做只恢复编辑内容并再次撤销确认，同时按当前数据版本清理旧点云上的带宽结论与就绪态；点云/处理参数/标定/任务变化使目标待更新；仅更换质量规则（几何摘要与处理/标定版本一致）的目标可在显式校验后按新规则就绪，数据不匹配保持待更新；`WorkflowController` 在目标/批次变化时撤销区域确认与后续演示确认；仅浏览/显示变化不触发失效。
+- [x] P3.4 实现有界目标文件读写、原子保存及重启恢复校验；验收：失败不报成功，损坏/过大/错数据不恢复确认（IO-01）。新增版本化 `GrindingTargetDocument` 与 `saveTargetDocumentFile`/`loadTargetDocumentFile`（`QSaveFile` 原子提交、字节上限、数量/重复编号/有限值/schema/模式/禁止声明硬件验收与禁止包含已确认对象校验）；`PlanningController::saveTargetFile/loadTargetFile` 先完整校验再替换；恢复时上下文匹配的目标回落草稿（不自动就绪/确认），不匹配标记待更新保留只读几何；损坏/截断/非对象/超限/不存在/不可写均失败且不破坏当前目标；上限 `targetFileMaxBytes`（`ui.yaml`，默认 8 MiB）可配置。
+- [x] P3.5 实现非空有效目标批次确认、不可变交接及规划接收端复核；验收：任一启用对象无效阻断整批，候选/历史数据不放行，真实运动仍关闭（FLOW-01）。`confirmTargets` 先在当前规则下校验目标，任一启用目标未就绪即阻断整批；仅启用且有效目标进入不可变 `ConfirmedTargetBundle`（`mode=offline`、`hardwareValidated=false`、选择版本与几何上下文绑定）；`invalidateTargetConfirmation` 在编辑/数据/规则变化时撤销；`acceptPlanningInput` 与 `generateTrajectory` 在存在启用目标时复核批次与当前点云/处理/标定/任务/规则一致，撤销/重做与文件恢复不恢复批次。兼容说明：当前无启用目标时保留既有演示区域确认路径；`workflow` 规格增量的“非空已确认目标集合”严格门禁留待 P3.8 全量验收时随 P2 一并收口。
+- [x] P3.6 同步后续工艺规划入口与演示说明；验收：面/线几何不冒充 TCP 路径，固定演示指标不冒充真实目标规划结果（FLOW-01）。`generateTrajectory` 在存在启用目标时要求有效确认批次，失败发出 `TARGET_BATCH_REQUIRED`；轨迹仍为演示固定统计；仿真页与 README 明确面/线几何与确认批次不转换为 TCP 路径。
+- [x] P3.7 完成面/手动线/两类自动线的组合回归、取消压力和全验收矩阵，执行适当构建/CTest/QML 与三档布局检查；验收：记录软件范围及未覆盖的现场项目。已新增 `inspectionRuleSurfaceGeometry`（纯计算规则/覆盖/阻断）、`targetDocumentFileIOAndBounds`（保存恢复/损坏/超限/不可写/已确认拒绝）、`grindingTargetConfirmRuleAndHandoff`（规则评估、批次确认、编辑/撤销/重做失效、文件恢复、规则切换与接收端复核）与既有 `uiLayouts` 三档回归；`ctest` 5/5（115 通过、2 跳过）与 `qmllint` 通过。两类自动线（P2）与 P0 现场样件验收仍未执行，不虚设结论。
+- [ ] P3.8 同步 README/design/tasks/代码说明/AGENTS 变更记录；全部任务验收后才合入主规格并归档，现场验收单独维护。（文档与变更记录已同步；主规格合入与 change 归档待 P0.1/P0.2/P0.7 与 P2 完成及 workflow 严格非空门禁收口后执行。）

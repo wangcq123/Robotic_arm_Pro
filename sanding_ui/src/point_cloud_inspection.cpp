@@ -88,6 +88,9 @@ bool normalFor(const BackendPointCloud &cloud,int index,const std::vector<std::p
 }
 bool PointCloudInspectionOptions::validate(QString &error) const {
     const auto finite=[](double v){return std::isfinite(v)&&std::abs(v)<=1e7;};
+    if (ruleType != QStringLiteral("plane_reference") && ruleType != QStringLiteral("surface_geometry")) {
+        error="未知质量规则集：仅支持 plane_reference 或 surface_geometry";return false;
+    }
     if(sourceFrame.isEmpty()||sourceFrame.size()>64||ruleId.isEmpty()||ruleId.size()>64
         ||!std::all_of(pose.begin(),pose.end(),finite)||statisticalK<3||statisticalK>128||normalK<3||normalK>128
         ||!finite(stddevMultiplier)||stddevMultiplier<=0||stddevMultiplier>10||!finite(normalRadiusMm)||normalRadiusMm<0.001||normalRadiusMm>10000
@@ -167,21 +170,40 @@ PointCloudInspectionResult inspectPointCloudStage(int stage,const BackendPointCl
                 result.normalRatio=double(result.validNormals)/source.validCount;
             }else{
                 result.normals=upstream->normals;result.validNormals=upstream->validNormals;result.normalRatio=upstream->normalRatio;
-                if(!o.referenceDefined){result.pending=true;result.error="待定义参考面：工件坐标系 XY 平面矩形";return result;}
-                const int nx=int(std::ceil((o.referenceMaxX-o.referenceMinX)/o.referenceCellMm)),ny=int(std::ceil((o.referenceMaxY-o.referenceMinY)/o.referenceCellMm));
-                std::vector<unsigned char> observed(size_t(nx)*ny,0);result.referenceCells=nx*ny;
-                double sum=0;int inside=0;
-                for(int i=0;i<source.validCount;++i){guard.poll();auto p=pointAt(source,i);if(p[0]<o.referenceMinX||p[0]>o.referenceMaxX||p[1]<o.referenceMinY||p[1]>o.referenceMaxY)continue;
-                    const double dz=p[2]-o.referenceZ;sum+=dz*dz;++inside;if(std::abs(dz)>o.toleranceMm)continue;
-                    const int x=std::min(nx-1,int((p[0]-o.referenceMinX)/(o.referenceMaxX-o.referenceMinX)*nx)),y=std::min(ny-1,int((p[1]-o.referenceMinY)/(o.referenceMaxY-o.referenceMinY)*ny));observed[size_t(y)*nx+x]=1;}
-                result.residualSamples=inside;
-                result.residualMm=inside?std::sqrt(sum/inside):0;
-                for(int y=0;y<ny;++y)for(int x=0;x<nx;++x){guard.poll();if(observed[size_t(y)*nx+x])continue;++result.missingCells;
-                    if(result.missing.size()<30000){result.missing.push_back(float(o.referenceMinX+(x+0.5)*(o.referenceMaxX-o.referenceMinX)/nx));result.missing.push_back(float(o.referenceMinY+(y+0.5)*(o.referenceMaxY-o.referenceMinY)/ny));result.missing.push_back(float(o.referenceZ));}}
-                result.coverage=1-double(result.missingCells)/result.referenceCells;
-                result.qualityPassed=inside>0&&result.validNormals>0&&result.coverage>=o.minCoverage&&result.normalRatio>=o.minNormalRatio&&result.residualMm<=o.maxResidualMm;
-                result.qualityState=result.qualityPassed?"PASSED":"FAILED";
-                if(!result.qualityPassed)result.error=QString("质量未通过：覆盖 %1%，法向有效 %2%，平面残差 %3 mm；请检查定位/法向或重扫").arg(result.coverage*100,0,'f',1).arg(result.normalRatio*100,0,'f',1).arg(result.residualMm,0,'f',3);
+                result.ruleType=o.ruleType;
+                if(o.ruleType==QStringLiteral("surface_geometry")){
+                    // 无参考面规则：不得套用平面网格或伪造覆盖率，仅按数据与法向局部检查。
+                    result.coverageAvailable=false;result.coverage=-1.0;result.residualMm=-1.0;
+                    result.coverageStatus=o.requireCoverage?QStringLiteral("required_missing"):QStringLiteral("unavailable_no_reference");
+                    if(o.requireCoverage){
+                        result.qualityPassed=false;
+                        result.error="规则要求参考覆盖，但 surface_geometry 无参考面；不能放行";
+                    }else{
+                        const bool enoughPoints=source.validCount>=3;
+                        const bool normalsOk=result.validNormals>0&&result.normalRatio>=o.minNormalRatio;
+                        result.qualityPassed=enoughPoints&&normalsOk;
+                        if(!result.qualityPassed)
+                            result.error=QString("质量未通过：有效点 %1，法向有效 %2%；无参考面，未计算覆盖率").arg(source.validCount).arg(result.normalRatio*100,0,'f',1);
+                    }
+                    result.qualityState=result.qualityPassed?"PASSED":"FAILED";
+                }else{
+                    result.coverageAvailable=true;result.coverageStatus=QStringLiteral("available");
+                    if(!o.referenceDefined){result.pending=true;result.error="待定义参考面：工件坐标系 XY 平面矩形";return result;}
+                    const int nx=int(std::ceil((o.referenceMaxX-o.referenceMinX)/o.referenceCellMm)),ny=int(std::ceil((o.referenceMaxY-o.referenceMinY)/o.referenceCellMm));
+                    std::vector<unsigned char> observed(size_t(nx)*ny,0);result.referenceCells=nx*ny;
+                    double sum=0;int inside=0;
+                    for(int i=0;i<source.validCount;++i){guard.poll();auto p=pointAt(source,i);if(p[0]<o.referenceMinX||p[0]>o.referenceMaxX||p[1]<o.referenceMinY||p[1]>o.referenceMaxY)continue;
+                        const double dz=p[2]-o.referenceZ;sum+=dz*dz;++inside;if(std::abs(dz)>o.toleranceMm)continue;
+                        const int x=std::min(nx-1,int((p[0]-o.referenceMinX)/(o.referenceMaxX-o.referenceMinX)*nx)),y=std::min(ny-1,int((p[1]-o.referenceMinY)/(o.referenceMaxY-o.referenceMinY)*ny));observed[size_t(y)*nx+x]=1;}
+                    result.residualSamples=inside;
+                    result.residualMm=inside?std::sqrt(sum/inside):0;
+                    for(int y=0;y<ny;++y)for(int x=0;x<nx;++x){guard.poll();if(observed[size_t(y)*nx+x])continue;++result.missingCells;
+                        if(result.missing.size()<30000){result.missing.push_back(float(o.referenceMinX+(x+0.5)*(o.referenceMaxX-o.referenceMinX)/nx));result.missing.push_back(float(o.referenceMinY+(y+0.5)*(o.referenceMaxY-o.referenceMinY)/ny));result.missing.push_back(float(o.referenceZ));}}
+                    result.coverage=1-double(result.missingCells)/result.referenceCells;
+                    result.qualityPassed=inside>0&&result.validNormals>0&&result.coverage>=o.minCoverage&&result.normalRatio>=o.minNormalRatio&&result.residualMm<=o.maxResidualMm;
+                    result.qualityState=result.qualityPassed?"PASSED":"FAILED";
+                    if(!result.qualityPassed)result.error=QString("质量未通过：覆盖 %1%，法向有效 %2%，平面残差 %3 mm；请检查定位/法向或重扫").arg(result.coverage*100,0,'f',1).arg(result.normalRatio*100,0,'f',1).arg(result.residualMm,0,'f',3);
+                }
             }
         }
         if(stage==2){

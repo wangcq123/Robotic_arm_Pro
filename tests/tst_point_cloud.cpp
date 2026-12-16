@@ -62,6 +62,33 @@ private slots:
         const auto vector=inspectionTransform({{0,0,1}},o,false,true);const auto restoredVector=inspectionTransform(vector,o,true,true);
         QVERIFY(std::abs(restoredVector[2]-1)<1e-10);
     }
+    void surfaceGeometryRuleDoesNotReusePlaneMetrics() {
+        auto cloud=grid(10,10);PointCloudOptions options;options.pipeline.clear();
+        PointCloudInspectionOptions o;o.sourceConfirmed=true;o.fixtureConfirmed=true;o.statisticalEnabled=false;
+        o.pose[2]=-100; // 平面参考坐标不匹配，确保未被使用。
+        std::shared_ptr<const PointCloudInspectionResult> last;
+        for(int stage=0;stage<5;++stage){auto r=inspectPointCloudStage(stage,cloud,options,o,last);QVERIFY2(r.ok,qPrintable(r.error));last=std::make_shared<const PointCloudInspectionResult>(r);}
+        // 未知规则集被拒绝。
+        PointCloudInspectionOptions bad=o;bad.ruleType="plane_metric_v2";QString error;QVERIFY(!bad.validate(error));
+        // 曲面几何规则：不需要参考面，不计算覆盖率；未要求覆盖时可按数据与法向通过。
+        o.ruleType="surface_geometry";o.requireCoverage=false;o.referenceDefined=false;
+        auto surface=inspectPointCloudStage(5,cloud,options,o,last);
+        QVERIFY(surface.ok);QVERIFY(surface.qualityPassed);QCOMPARE(surface.ruleType,QString("surface_geometry"));
+        QVERIFY(!surface.coverageAvailable);QCOMPARE(surface.coverageStatus,QString("unavailable_no_reference"));
+        QVERIFY(surface.coverage<0.0);QVERIFY(surface.residualMm<0.0);QCOMPARE(surface.missingCells,0);
+        // 规则要求参考覆盖时：必须阻止放行，不能伪造覆盖率或自动改用平面参考。
+        o.requireCoverage=true;
+        auto blocked=inspectPointCloudStage(5,cloud,options,o,last);
+        QVERIFY(blocked.ok);QVERIFY(!blocked.qualityPassed);QCOMPARE(blocked.qualityState,QString("FAILED"));
+        QVERIFY(!blocked.coverageAvailable);QCOMPARE(blocked.coverageStatus,QString("required_missing"));
+        QVERIFY(blocked.error.contains("参考覆盖"));
+        // 切回平面参考规则且未定义参考面时仍为待检查；定义后按平面网格计算。
+        o.ruleType="plane_reference";o.requireCoverage=true;o.referenceDefined=false;
+        QVERIFY(inspectPointCloudStage(5,cloud,options,o,last).pending);
+        o.referenceDefined=true;o.referenceMinX=0;o.referenceMaxX=10;o.referenceMinY=0;o.referenceMaxY=10;o.referenceCellMm=1;
+        auto plane=inspectPointCloudStage(5,cloud,options,o,last);
+        QVERIFY(plane.ok);QVERIFY(plane.qualityPassed);QVERIFY(plane.coverageAvailable);QCOMPARE(plane.coverage,1.0);
+    }
     void inspectionPendingFailureAndNormals() {
         auto cloud=grid(10,10);PointCloudOptions options;options.pipeline.clear();PointCloudInspectionOptions o;
         QVERIFY(inspectPointCloudStage(0,cloud,options,o).pending);

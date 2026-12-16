@@ -1465,6 +1465,142 @@ alarms:
         QCOMPARE(planning.selectionTool(), QStringLiteral("browse"));
         QCOMPARE(planning.selectionPointCount(), 0);
     }
+    void grindingTargetConfirmRuleAndHandoff() {
+        BackendPointCloud surface;
+        for (int y = 0; y < 100; ++y) for (int x = 0; x < 100; ++x)
+            surface.xyz.insert(surface.xyz.end(), {float(x) * 0.5f, float(y) * 0.5f, 0.0f});
+        surface.width = surface.validCount = 10000; surface.height = 1;
+        QString error; const QString path = temp.filePath("confirm_surface.ply");
+        QVERIFY(PointCloudIO::save(path, surface, error));
+        CameraController camera([](const QString &) { return std::unique_ptr<ICameraBackend>(); }, {"rvc"});
+        PerceptionController perception; perception.setCameraController(&camera);
+        PlanningController planning; planning.setPerceptionController(&perception); planning.setCameraController(&camera);
+        camera.loadPointCloud(path); QTRY_VERIFY(!camera.busy());
+        QVERIFY(perception.setParameters({{"voxelMm", 0.05}, {"radiusMm", 0.3}, {"minNeighbors", 0},
+                                          {"largestCluster", true}}));
+        QVERIFY(perception.setStageParameters(0, {{"sourceConfirmed", true}, {"sourceFrame", "offline_confirm"}}));
+        QVERIFY(perception.setStageParameters(2, {{"statisticalEnabled", false}}));
+        QVERIFY(perception.setStageParameters(3, {{"fixtureConfirmed", true}}));
+        QVERIFY(perception.setStageParameters(4, {{"normalK", 16}, {"normalRadiusMm", 5.0}}));
+        QVERIFY(perception.setStageParameters(5, {{"referenceDefined", true}, {"referenceMinX", 0}, {"referenceMaxX", 50},
+            {"referenceMinY", 0}, {"referenceMaxY", 50}, {"referenceZ", 0}, {"referenceCellMm", 5},
+            {"toleranceMm", 0.5}, {"minCoverage", 0.5}, {"minNormalRatio", 0.0}, {"maxResidualMm", 1.0}}));
+        perception.startStage(0, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!perception.busy(), 20000);
+        QVERIFY2(perception.canConfirmPlanning(), qPrintable(perception.statusMessage()));
+        perception.showInspectionPreview("processed", false, false, false, false, 1);
+        camera.setPointCloudPointSize(6);
+        camera.setPointCloudViewport(640, 480);
+        QTRY_VERIFY_WITH_TIMEOUT(!camera.pointCloudPreviewBusy(), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(camera.pointCloudFrameId() > 0, 5000);
+
+        // 默认平面参考规则：平面选面目标局部质量通过并进入就绪。
+        QVERIFY(planning.beginSelectionTool("faceRect"));
+        QVERIFY(planning.submitRectangleSelection(0.3, 0.3, 0.7, 0.7, camera.pointCloudFrameId()));
+        QTRY_VERIFY_WITH_TIMEOUT(planning.faceComponentCount() > 0, 10000);
+        QVERIFY(planning.commitFaceDraftAsTargets());
+        const QString faceId = planning.selectedTargetId();
+        QCOMPARE(planning.selectedTarget().value("state").toString(), QStringLiteral("READY"));
+        QCOMPARE(planning.selectedTarget().value("ruleType").toString(), QStringLiteral("plane_reference"));
+        QVERIFY(planning.selectedTarget().value("qualityPassed").toBool());
+
+        // 线目标：整段贴面通过但缺线宽保持草稿；校验带宽后就绪。
+        QVERIFY(planning.beginSelectionTool("line"));
+        QVERIFY(planning.addLinePoint(0.45, 0.5, camera.pointCloudFrameId()));
+        QTRY_COMPARE_WITH_TIMEOUT(planning.selectionPointCount(), 1, 5000);
+        QVERIFY(planning.addLinePoint(0.55, 0.5, camera.pointCloudFrameId()));
+        QTRY_COMPARE_WITH_TIMEOUT(planning.selectionPointCount(), 2, 5000);
+        QVERIFY(planning.finishSelectionTool());
+        QTRY_VERIFY_WITH_TIMEOUT(!planning.lineFitBusy(), 10000);
+        QVERIFY(planning.lineFitValid());
+        QVERIFY(planning.commitLineDraftAsTarget());
+        const QString lineId = planning.selectedTargetId();
+        QCOMPARE(planning.selectedTarget().value("state").toString(), QStringLiteral("DRAFT"));
+        QVERIFY(!planning.targetsCanConfirm());
+        QVERIFY(planning.targetsIssueSummary().contains(QStringLiteral("线宽")));
+        QVERIFY(planning.setTargetLineWidth(lineId, 4.0));
+        QVERIFY(planning.validateTargetLineBand(lineId));
+        QTRY_VERIFY_WITH_TIMEOUT(!planning.lineBandBusy(), 10000);
+        QCOMPARE(planning.selectedTarget().value("state").toString(), QStringLiteral("READY"));
+        QVERIFY(planning.targetsCanConfirm());
+
+        // 区域确认/规划接收端复核：存在启用目标时必须先确认有效批次。
+        QVERIFY(perception.confirmPlanningInput());
+        QVERIFY(!planning.acceptPlanningInput());
+        QVERIFY(planning.confirmTargets());
+        QVERIFY(planning.targetsConfirmed());
+        QCOMPARE(planning.confirmedTargetBundle().value("targetCount").toInt(), 2);
+        QCOMPARE(planning.confirmedTargetBundle().value("mode").toString(), QStringLiteral("offline"));
+        QVERIFY(!planning.confirmedTargetBundle().value("hardwareValidated").toBool());
+        QVERIFY(planning.acceptPlanningInput());
+        QVERIFY(planning.planningInputValid());
+
+        // 任一目标编辑撤销确认；撤销/重做不恢复确认，需重新显式确认。
+        QVERIFY(planning.setTargetDirectionReversed(lineId, true));
+        QVERIFY(!planning.targetsConfirmed());
+        QVERIFY(!planning.acceptPlanningInput());
+        QVERIFY(planning.targetsCanConfirm());
+        QVERIFY(planning.confirmTargets());
+        QVERIFY(planning.acceptPlanningInput());
+        planning.undoTargets();
+        QVERIFY(!planning.targetsConfirmed());
+        QVERIFY(!planning.acceptPlanningInput());
+        planning.redoTargets();
+        QVERIFY(!planning.targetsConfirmed());
+        QVERIFY(planning.confirmTargets());
+        QVERIFY(planning.acceptPlanningInput());
+
+        // 目标文件：不保存确认状态；恢复后必须显式重新校验与确认；损坏文件不改变当前目标。
+        const QString targetPath = temp.filePath("grinding_targets.json");
+        QVERIFY(planning.saveTargetFile(QUrl::fromLocalFile(targetPath).toString()));
+        QFile saved(targetPath); QVERIFY(saved.open(QIODevice::ReadOnly));
+        const QByteArray data = saved.readAll(); saved.close();
+        QVERIFY(!data.contains("CONFIRMED"));
+        QVERIFY(!data.contains("confirmedTargetBundle"));
+        QVERIFY(planning.loadTargetFile(QUrl::fromLocalFile(targetPath).toString()));
+        QVERIFY(!planning.targetsConfirmed());
+        QCOMPARE(planning.targetCount(), 2);
+        QCOMPARE(planning.selectedTarget().value("state").toString(), QStringLiteral("DRAFT"));
+        QVERIFY(planning.validateTargets());
+        QVERIFY(planning.targetsCanConfirm());
+        QVERIFY(planning.confirmTargets());
+        QVERIFY(planning.targetsConfirmed());
+        const QString corruptPath = temp.filePath("corrupt_targets.json");
+        QFile bad(corruptPath); QVERIFY(bad.open(QIODevice::WriteOnly)); bad.write("{bad"); bad.close();
+        QVERIFY(!planning.loadTargetFile(QUrl::fromLocalFile(corruptPath).toString()));
+        QVERIFY(planning.targetsConfirmed());
+        QCOMPARE(planning.targetCount(), 2);
+        QCOMPARE(planning.confirmedTargetBundle().value("targetCount").toInt(), 2);
+
+        // 切换曲面几何规则：撤销确认与旧结论；与当前几何一致的目标可在显式校验后按新规则就绪。
+        QVERIFY(perception.setStageParameters(5, {{"ruleType", "surface_geometry"}, {"requireCoverage", false}}));
+        QVERIFY(!planning.targetsConfirmed());
+        QCOMPARE(planning.targets().at(0).toMap().value("state").toString(), QStringLiteral("STALE"));
+        QVERIFY(!planning.targetsCanConfirm());
+        QVERIFY(!planning.validateTargets()); // 线目标带宽结论已撤销，需重新校验。
+        QCOMPARE(planning.targets().at(0).toMap().value("ruleType").toString(), QStringLiteral("surface_geometry"));
+        // 按新规则重新执行质量检查，再显式校验带宽与目标批次。
+        perception.startStage(5, false);
+        QTRY_VERIFY_WITH_TIMEOUT(!perception.busy(), 10000);
+        QVERIFY2(perception.canConfirmPlanning(), qPrintable(perception.statusMessage()));
+        QVERIFY(planning.validateTargetLineBand(lineId));
+        QTRY_VERIFY_WITH_TIMEOUT(!planning.lineBandBusy(), 10000);
+        QVERIFY(planning.validateTargets());
+        QCOMPARE(planning.targets().at(0).toMap().value("qualityMessage").toString().contains(QStringLiteral("无参考面")), true);
+        QVERIFY(planning.targetsCanConfirm());
+        QVERIFY(planning.confirmTargets());
+        QVERIFY(perception.confirmPlanningInput());
+        QVERIFY(planning.acceptPlanningInput());
+
+        // 规则要求参考覆盖时缺少参考面：阻断整批确认，不自动放宽或切换规则。
+        QVERIFY(perception.setStageParameters(5, {{"requireCoverage", true}}));
+        QVERIFY(!planning.targetsConfirmed());
+        QVERIFY(!planning.confirmTargets());
+        QVERIFY(planning.targetsIssueSummary().contains(QStringLiteral("参考覆盖")));
+        QVERIFY(!planning.acceptPlanningInput());
+        QVERIFY(!planning.setTargetLineWidth(faceId, 2.0));
+        Q_UNUSED(faceId)
+    }
     void pointCloudInputLimitConfiguration() {
         QSettings settings;
         settings.setValue("perception/max_input_points", 3);
@@ -2441,6 +2577,11 @@ curveRefreshHz: 30
                         QVERIFY(targetLineWidth&&targetLineWidth->isVisible());
                         auto *validateBand=window->findChild<QQuickItem *>("regionTargetValidateBand");
                         QVERIFY(validateBand&&validateBand->isVisible());
+                        for (const char *name : {"regionTargetValidate", "regionTargetConfirm",
+                                                 "regionTargetSave", "regionTargetLoad"}) {
+                            auto *button = window->findChild<QQuickItem *>(QString::fromLatin1(name));
+                            QVERIFY2(button && button->isVisible(), name);
+                        }
                         QVERIFY(planning.setTargetLineWidth(planning.selectedTargetId(),4.0));
                         QTRY_COMPARE_WITH_TIMEOUT(targetLineWidth->property("text").toString(),QStringLiteral("4.00"),5000);
                         QVERIFY(validateBand->isEnabled());

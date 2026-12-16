@@ -349,6 +349,7 @@ CMake 会补充当前用户 `anaconda3/envs/qt515`、`miniconda3/envs/qt515` 的
 | 2026-11-06 | V1.14.2 | 优化点云拖动：独立单线程后台预览、最新请求合并与限频、拖动轻量/松手细节恢复、显示缓存和直接像素写入；增加大点云性能及旧帧/清空/销毁回归 |
 | 2026-12-14 | V1.15.11 | 校正标定样本真实性：采集仅接受真实法兰反馈、失败报错，新增显式“演示样本”入口；样本上限硬约束；TCP 结果标注姿态不可用；标定板位姿变更发状态信号 |
 | 2026-12-14 | V1.15.12 | 打磨线 P1.8/P1.9：线宽/偏置/道数/所属面/法向侧别/方向属性与异步带宽沿表面校验（所属面、禁磨区、容差、有界可取消）；必填线宽缺失或带宽未通过仅保持草稿；新增纯计算/控制器/三档 QML 回归 |
+| 2026-12-16 | V1.15.13 | 打磨目标 P3.1–P3.7：显式质量规则集 plane_reference/surface_geometry（无参考面不计算覆盖率、要求覆盖阻断、不自动切换规则）；目标局部质量与批次确认/规划接收端复核；有界原子目标文件保存/恢复（不保存或恢复确认）；编辑/规则变化撤销确认，撤销/重做不恢复；新增纯计算/文件 IO/控制器/接收端回归 |
 
 ## V1.6 修复验证与运行
 
@@ -426,9 +427,12 @@ ctest --test-dir build/pointcloud --output-on-failure
 - 线目标工艺属性：线宽、法向偏置、打磨道数、所属面（可选）、法向侧别（+Z/-Z）与方向；设置后立即生效并进入撤销事务，线宽/侧别/所属面变化使旧带宽结论失效；
 - “校验带宽”按当前线宽在表面内偏移采样点两侧边缘，检查容差内表面支持、所属面点集与禁磨区，异步执行且结果按线宽/侧别/采样数校验迟到；线宽必填缺失或带宽未通过时目标保持草稿，通过后才显示就绪（仍需批次确认）；
 - 拾取与选择参数位于 `ui.yaml` 的 `pointCloudPickDepthToleranceMm`、`pointCloudPickMaxPixels`、`pointCloudSelectionMaxPoints`、`faceConnectRadiusMm`、`faceMinComponentPoints`、`faceMaxComponents`、`faceAreaCellMm`、`faceAreaMaxResidualMm`、`faceSeedMaxNormalDeg`、`faceSeedMinNeighbors`、`faceSeedBoundaryRatio`、`faceSeedMaxPoints`、`lineSampleStepMm`、`lineMaxProjectionMm`、`lineMaxGapMm`、`lineMaxNormalDeg`、`lineMinNeighbors`、`lineWidthMinMm`、`lineWidthMaxMm`、`lineWidthRequired`、`lineBandToleranceMm`、`lineBandMaxSamples`；
-- 回归：`tst_grinding_target`（含带宽通过/越出表面/禁磨区/所属面/取消）、`tst_workflow::pointCloudVisiblePick`、`planningSelectionToolState`（含线属性与带宽）与三档 `uiLayouts`（含线工艺编辑器）；设置 `SANDING_SAMPLE_PCD` 时还会用外部样件验证加载、预处理、索引与预览拾取，样件不纳入版本库。
+- 显式质量规则集：`plane_reference`（默认，工件 XY 平面参考网格与平面 RMS）与 `surface_geometry`（无参考面曲面局部几何；无参考面时不计算覆盖率，显示“无参考面，未计算”；规则要求参考覆盖但缺少参考面时阻止放行，不自动切换规则或放宽阈值）。`device.yaml` 的 `inspection.rule_type/require_coverage`、配方 `ruleType/requireCoverage` 与区域页规则按钮同步；目标局部质量按当前规则评估；
+- 目标批次：任意目标编辑、规则变化或数据/标定/任务变化均撤销已确认批次；撤销/重做不恢复确认。“确认目标批次”要求非空、全部启用目标就绪，任一启用目标无效阻断整批；区域确认/轨迹生成入口复核已确认批次仍对应当前点云、处理、标定、任务与规则；
+- 目标文件：“保存目标/恢复目标”使用版本化有界 JSON（`QSaveFile` 原子写入、默认 8 MiB 上限由 `targetFileMaxBytes` 配置）；文件不保存已确认对象或运动许可；恢复后不自动确认/就绪，与当前数据不匹配的目标标记待更新且不能确认，损坏或超限文件失败且不破坏当前目标；
+- 回归：`tst_grinding_target`（含带宽与目标文件 IO）、`tst_point_cloud`（含曲面规则不套用平面指标）、`tst_workflow::pointCloudVisiblePick`、`planningSelectionToolState`、`grindingTargetConfirmRuleAndHandoff` 与三档 `uiLayouts`；设置 `SANDING_SAMPLE_PCD` 时还会用外部样件验证加载、预处理、索引与预览拾取，样件不纳入版本库。
 
-自动合模线/毛刺线识别、曲面质量规则、目标保存与批次交接仍未实现；线目标“就绪”只表示几何与必填工艺属性通过，不代表批次确认或真实交接。区域确认和轨迹生成仍使用既有质量门禁与演示路径，真实运动保持关闭。
+自动合模线/毛刺线识别（P2）与 P0 标注验收数据仍未实现；目标“就绪”只表示几何、工艺必填属性与局部质量通过，不代表真实交接；无启用目标时保留既有演示区域确认路径（严格非空目标集合门禁待全量验收收口）。区域确认和轨迹生成仍使用既有质量门禁与演示路径，面/线几何与确认批次不转换为 TCP 路径，真实运动保持关闭。
 
 测试中的在线输入来自模拟相机后端；RSI/EKI 测试仅使用 loopback。真实结构光相机单位、噪声参数和现场数据处理效果需另外验收。
 
@@ -497,8 +501,8 @@ Qt Creator 当前构建入口为 `build/stage3`，本次已同步构建；重新
 “框选 ROI”改为普通按钮。点击后以高亮/十字光标提示本次框选，鼠标释放即恢复普通拖动，不等待后台回填；无效框、取消、切页或输入不可用不残留框选模式。修改与验证见 [ROI 单次框选验证记录](openspec/changes/archive/2026-11-12-make-roi-selection-one-shot/validation.md)。
 
 
-### 打磨面与打磨线选取（实施中，2026-12-14）
+### 打磨面与打磨线选取（实施中，2026-12-16）
 
-OpenSpec change `plan-grinding-surface-and-line-selection` 已完成 P0 与 P1.1–P1.9：可见表面/矩形/多边形/种子选面、连通面分离与增减选、禁磨区、目标对象化与撤销重做、平面面积估计、手动线控制点编辑与整段贴面校验、线宽/偏置/道数/所属面/法向侧别/方向及带宽沿表面校验。线宽必填缺失或带宽未通过时线目标只保留草稿。自动合模线/毛刺线识别、曲面质量规则、目标保存与批次交接仍待实施。
+OpenSpec change `plan-grinding-surface-and-line-selection` 已完成 P0 与 P1.1–P1.9、P3.1–P3.7：可见表面/矩形/多边形/种子选面、连通面分离与增减选、禁磨区、目标对象化与撤销重做、平面面积估计、手动线控制点编辑与整段贴面校验、线宽/偏置/道数/所属面/法向侧别/方向及带宽沿表面校验；显式质量规则集（平面参考/曲面几何，无参考面不计算覆盖率）、目标局部质量、有界原子目标文件保存/恢复、非空有效目标批次确认与规划接收端复核。线宽必填缺失或带宽未通过时线目标只保留草稿。自动合模线/毛刺线识别与 P0 标注验收数据仍待实施。
 
 详见 [功能提案](openspec/changes/plan-grinding-surface-and-line-selection/proposal.md)、[交互及技术设计](openspec/changes/plan-grinding-surface-and-line-selection/design.md)、[分阶段任务与验收](openspec/changes/plan-grinding-surface-and-line-selection/tasks.md)。主规格尚未合并，变更未归档；真实运动保持关闭。

@@ -7,8 +7,10 @@
 #include "sanding_ui/camera_controller.h"
 #include "sanding_ui/config_loader.h"
 
+#include <QDateTime>
 #include <QDebug>
 #include <QRegularExpression>
+#include <QUrl>
 #include <QSettings>
 #include <QUuid>
 #include <QVariantList>
@@ -78,18 +80,23 @@ QVariantList PlanningController::targets() const {
         QString missing;
         const bool line = target.kind == GrindingTargetKind::Line;
         const bool attributesReady = !line || !lineTargetMissingAttributes(target, missing);
-        QString issues;
-        if (line) {
-            if (!attributesReady) issues = QStringLiteral("缺少必填属性：") + missing;
-            else if (!target.quality.checked) issues = QStringLiteral("整段贴面校验未完成");
-            else if (!target.quality.passed) issues = QStringLiteral("整段贴面校验未通过");
-            else if (!target.bandChecked) issues = QStringLiteral("带宽未校验");
-            else if (!target.bandPassed) issues = QStringLiteral("带宽校验未通过");
+        const QString issues = targetIssue(target);
+        QString state = grindingTargetStateName(target.state);
+        bool confirmed = false;
+        if (m_confirmedBundle) {
+            for (const auto &item : m_confirmedBundle->targets) {
+                if (item.id == target.id && item.state == GrindingTargetState::Confirmed) {
+                    confirmed = true;
+                    break;
+                }
+            }
         }
+        if (confirmed) state = grindingTargetStateName(GrindingTargetState::Confirmed);
         QVariantMap item{{QStringLiteral("id"), target.id},
                          {QStringLiteral("name"), target.name},
                          {QStringLiteral("kind"), grindingTargetKindName(target.kind)},
-                         {QStringLiteral("state"), grindingTargetStateName(target.state)},
+                         {QStringLiteral("state"), state},
+                         {QStringLiteral("confirmed"), confirmed},
                          {QStringLiteral("enabled"), target.enabled},
                          {QStringLiteral("order"), target.order},
                          {QStringLiteral("source"), target.source},
@@ -118,7 +125,9 @@ QVariantList PlanningController::targets() const {
                          {QStringLiteral("issues"), issues},
                          {QStringLiteral("qualityChecked"), target.quality.checked},
                          {QStringLiteral("qualityPassed"), target.quality.passed},
-                         {QStringLiteral("qualityMessage"), target.quality.message}};
+                         {QStringLiteral("qualityMessage"), target.quality.message},
+                         {QStringLiteral("ruleId"), target.quality.ruleId},
+                         {QStringLiteral("ruleType"), target.quality.ruleType}};
         list.push_back(item);
     }
     return list;
@@ -138,6 +147,9 @@ void PlanningController::pushTargetHistory() {
     if (m_undo.size() >= 50) m_undo.erase(m_undo.begin());
     m_undo.push_back(m_targets);
     m_redo.clear();
+    // 任何目标编辑（几何/工艺/规则/启停/顺序）撤销已确认批次并更新选择版本。
+    invalidateTargetConfirmation(QStringLiteral("目标已编辑"));
+    ++m_selectionRevision;
 }
 
 GeometryContext PlanningController::buildGeometryContext(const BackendPointCloud &cloud) const {
@@ -167,6 +179,8 @@ GeometryContext PlanningController::buildGeometryContext(const BackendPointCloud
 
 void PlanningController::markTargetsStale(const QString &reason) {
     if (m_targets.empty()) return;
+    invalidateTargetConfirmation(reason.isEmpty() ? QStringLiteral("点云或处理版本已变化")
+                                                  : reason);
     bool changed = false;
     for (auto &target : m_targets) {
         if (target.state == GrindingTargetState::Stale) continue;
@@ -221,6 +235,9 @@ bool PlanningController::commitFaceDraftAsTargets() {
             : QStringLiteral("面积待计算：%1").arg(component.areaResidualMm > 0.0
                 ? QStringLiteral("平面残差 %1 mm").arg(component.areaResidualMm, 0, 'f', 2)
                 : QStringLiteral("无平面参考"));
+        // 在当前显式质量规则下评估局部质量；不切换规则或放宽阈值。
+        evaluateTargetLocalQuality(target);
+        refreshTargetState(target);
         if (!target.validate(error)) {
             emit selectionError(QStringLiteral("TARGET_INVALID"), error);
             return false;
@@ -289,6 +306,8 @@ bool PlanningController::commitLineDraftAsTarget() {
     target.quality.passed = m_lineFit->ok;
     target.quality.lengthMm = m_lineFit->lengthMm;
     target.quality.message = m_lineFit->ok ? QStringLiteral("整段贴面校验通过") : m_lineFit->error;
+    evaluateTargetLocalQuality(target);
+    refreshLineTargetState(target);
     if (!target.validate(error)) {
         emit selectionError(QStringLiteral("TARGET_INVALID"), error);
         return false;
@@ -605,11 +624,12 @@ bool PlanningController::validateTargetLineBand(const QString &id) {
                             QStringLiteral("目标绑定的点云版本已变化，请重新选择并提交目标"));
         return false;
     }
-    if (m_perception && target.context.geometryRevision != 0) {
-        const QVariantMap report = m_perception->qualityReport();
-        if (target.context.geometryRevision != report.value(QStringLiteral("revision")).toULongLong()) {
+    {
+        // 以当前处理点云内容摘要确认几何一致；质量规则变化不改变几何，不应误判为旧目标。
+        const QString currentDigest = pointCloudDigest(*cloud);
+        if (!target.context.geometryDigest.isEmpty() && target.context.geometryDigest != currentDigest) {
             emit selectionError(QStringLiteral("TARGET_STALE"),
-                                QStringLiteral("处理结果版本已变化，请重新选择并提交目标"));
+                                QStringLiteral("处理结果几何已变化，请重新选择并提交目标"));
             return false;
         }
     }
@@ -769,6 +789,8 @@ void PlanningController::undoTargets() {
     m_undo.pop_back();
     renumberTargets();
     sanitizeRestoredTargets();
+    invalidateTargetConfirmation(QStringLiteral("已撤销目标编辑"));
+    ++m_selectionRevision;
     if (targetIndex(m_selectedTargetId) < 0)
         m_selectedTargetId = m_targets.empty() ? QString() : m_targets.front().id;
     m_hint = QStringLiteral("已撤销目标编辑；不会自动恢复任何确认");
@@ -782,6 +804,8 @@ void PlanningController::redoTargets() {
     m_redo.pop_back();
     renumberTargets();
     sanitizeRestoredTargets();
+    invalidateTargetConfirmation(QStringLiteral("已重做目标编辑"));
+    ++m_selectionRevision;
     if (targetIndex(m_selectedTargetId) < 0)
         m_selectedTargetId = m_targets.empty() ? QString() : m_targets.front().id;
     m_hint = QStringLiteral("已重做目标编辑；仍需重新检查确认");
@@ -809,6 +833,7 @@ bool PlanningController::faceSelectionAvailable() const {
 bool PlanningController::lineSelectionAvailable() const { return faceSelectionAvailable(); }
 
 void PlanningController::notifyAvailability() {
+    syncRuleAndConfirmation();
     if (m_tool == SelectionTool::Roi && !roiSelectionAvailable()) {
         setTool(SelectionTool::Browse, QStringLiteral("点云输入不可用，已退出 ROI 工具"));
     } else if ((m_tool == SelectionTool::FaceRect || m_tool == SelectionTool::FacePolygon ||
@@ -1638,8 +1663,488 @@ void PlanningController::handleSplitFinished() {
 bool PlanningController::planningInputValid() const {return m_perception&&m_perception->validatePlanningInput(m_input);}
 bool PlanningController::acceptPlanningInput() {
     if(!m_perception||!m_perception->planningInputValid())return false;
+    // 规划接收端复核：存在启用目标时，必须持有仍对应当前数据/规则的有效确认批次。
+    bool hasEnabledTarget=false;
+    for(const auto &target:m_targets)if(target.enabled){hasEnabledTarget=true;break;}
+    if(hasEnabledTarget){
+        QString reason;
+        if(!acceptedBundleValid(reason)){
+            m_hint=reason.isEmpty()?QStringLiteral("打磨目标尚未确认或已失效"):reason;
+            emit selectionError("TARGET_HANDOFF_BLOCKED",m_hint);
+            return false;
+        }
+    }
     m_input=m_perception->planningInput();emit planningInputChanged();return planningInputValid();
 }
+
+    // ── 目标局部质量、显式规则与确认批次 ─────────────────────
+    std::shared_ptr<const BackendPointCloud> PlanningController::currentProcessedCloud() const {
+        if (!m_camera) return {};
+        return m_camera->pointCloudForFrame(m_camera->pointCloudFrameId());
+    }
+
+    QVariantMap PlanningController::currentQualityRule() const {
+        if (m_perception) {
+            const QVariantMap parameters = m_perception->inspectionParameters();
+            return {{QStringLiteral("ruleId"), parameters.value(QStringLiteral("ruleId"), QStringLiteral("offline-plane-v1")).toString()},
+                    {QStringLiteral("ruleType"), parameters.value(QStringLiteral("ruleType"), QStringLiteral("plane_reference")).toString()},
+                    {QStringLiteral("requireCoverage"), parameters.value(QStringLiteral("requireCoverage"), true).toBool()}};
+        }
+        return {{QStringLiteral("ruleId"), QStringLiteral("offline-plane-v1")},
+                {QStringLiteral("ruleType"), QStringLiteral("plane_reference")},
+                {QStringLiteral("requireCoverage"), true}};
+    }
+
+    void PlanningController::evaluateTargetLocalQuality(GrindingTarget &target) const {
+        const QVariantMap rule = currentQualityRule();
+        const QString ruleId = rule.value(QStringLiteral("ruleId")).toString();
+        const QString ruleType = rule.value(QStringLiteral("ruleType")).toString();
+        const bool requireCoverage = rule.value(QStringLiteral("requireCoverage")).toBool();
+        target.quality.ruleId = ruleId;
+        target.quality.ruleType = ruleType;
+        // 线目标的局部质量只来自整段贴面与带宽；规则级阻断由 targetIssue/批次确认判定，
+        // 这里不覆写 fit 结论，避免切换规则后丢失已有贴面校验结果。
+        if (target.kind != GrindingTargetKind::Face) return;
+        if (ruleType != QStringLiteral("plane_reference") && ruleType != QStringLiteral("surface_geometry")) {
+            target.quality.checked = true;
+            target.quality.passed = false;
+            target.quality.message = QStringLiteral("未知质量规则集：%1；不能放行").arg(ruleType);
+            return;
+        }
+        {
+            const bool pointsOk = !target.pointIndices.empty() && target.pointIndices.size() <= size_t(kMaxTargetPoints);
+            target.quality.checked = true;
+            if (ruleType == QStringLiteral("plane_reference")) {
+                const bool areaOk = pointsOk && target.areaMm2 >= 0.0 &&
+                                    target.areaMethod.startsWith(QStringLiteral("plane_grid"));
+                target.quality.passed = areaOk;
+                target.quality.message = areaOk
+                    ? QStringLiteral("平面参考规则：面积 %1 mm²（%2），边界 %3 格")
+                          .arg(target.areaMm2, 0, 'f', 1).arg(target.areaMethod).arg(target.quality.boundaryCount)
+                    : QStringLiteral("平面参考规则下面积不可用（曲面或缺失平面参考），不能放行");
+            } else {
+                if (requireCoverage) {
+                    target.quality.passed = false;
+                    target.quality.message = QStringLiteral("规则要求参考覆盖，但当前为曲面几何规则且无参考面；不能放行");
+                } else {
+                    target.quality.passed = pointsOk;
+                    target.quality.message = pointsOk
+                        ? QStringLiteral("曲面几何规则：支持点 %1 个（数据与法向有效性由区域质量步骤检查）；"
+                                         "无参考面，未计算覆盖率").arg(target.pointIndices.size())
+                        : QStringLiteral("曲面几何规则：无有效支持点，不能放行");
+                }
+            }
+            return;
+        }
+    }
+
+    void PlanningController::refreshTargetState(GrindingTarget &target) const {
+        if (target.state == GrindingTargetState::Stale) return;
+        if (target.kind == GrindingTargetKind::Face) {
+            if (!target.quality.checked) { target.state = GrindingTargetState::Draft; return; }
+            target.state = target.quality.passed ? GrindingTargetState::Ready : GrindingTargetState::Invalid;
+            return;
+        }
+        refreshLineTargetState(target);
+    }
+
+    bool PlanningController::targetContextCurrent(const GrindingTarget &target) const {
+        const quint64 inputRevision = m_camera ? m_camera->pointCloudRevision() : 0;
+        if (target.context.inputRevision != 0 && inputRevision != 0 &&
+            target.context.inputRevision != inputRevision)
+            return false;
+        if (m_perception) {
+            const QVariantMap report = m_perception->qualityReport();
+            // 不比较 inspectionRevision：质量规则/阈值变化会递增它，但处理几何不变。
+            if (target.context.parametersRevision != 0 &&
+                target.context.parametersRevision != report.value(QStringLiteral("parametersRevision")).toULongLong())
+                return false;
+            if (target.context.calibrationRevision != 0 &&
+                target.context.calibrationRevision != report.value(QStringLiteral("calibrationRevision")).toULongLong())
+                return false;
+        }
+        if (m_input && !target.context.taskId.isEmpty() && target.context.taskId != m_input->taskId)
+            return false;
+        return true;
+    }
+
+    QString PlanningController::targetIssue(const GrindingTarget &target) const {
+        if (target.state == GrindingTargetState::Stale) return QStringLiteral("待更新（数据/版本已变化）");
+        const QVariantMap rule = currentQualityRule();
+        const QString ruleType = rule.value(QStringLiteral("ruleType")).toString();
+        if (ruleType != QStringLiteral("plane_reference") && ruleType != QStringLiteral("surface_geometry"))
+            return QStringLiteral("未知质量规则集：%1").arg(ruleType);
+        if (ruleType == QStringLiteral("surface_geometry") && rule.value(QStringLiteral("requireCoverage")).toBool())
+            return QStringLiteral("规则要求参考覆盖，缺少参考面，不能放行");
+        if (target.kind == GrindingTargetKind::Line) {
+            QString missing;
+            if (lineTargetMissingAttributes(target, missing))
+                return QStringLiteral("缺少必填属性：") + missing;
+            if (!target.quality.checked) return QStringLiteral("整段贴面校验未完成");
+            if (!target.quality.passed) return QStringLiteral("整段贴面校验未通过");
+            if (!target.bandChecked) return QStringLiteral("带宽未校验");
+            if (!target.bandPassed) return QStringLiteral("带宽校验未通过");
+            return QString();
+        }
+        if (!target.quality.checked) return QStringLiteral("局部质量未校验");
+        if (!target.quality.passed)
+            return target.quality.message.isEmpty() ? QStringLiteral("局部质量未通过") : target.quality.message;
+        return QString();
+    }
+
+    void PlanningController::syncRuleAndConfirmation() {
+        auto rule = currentQualityRule();
+        const QString fingerprint = rule.value(QStringLiteral("ruleId")).toString() + QLatin1Char('|') +
+                                    rule.value(QStringLiteral("ruleType")).toString() + QLatin1Char('|') +
+                                    (rule.value(QStringLiteral("requireCoverage")).toBool()
+                                         ? QStringLiteral("cov") : QStringLiteral("nocov"));
+        if (m_ruleFingerprint == fingerprint) return;
+        const bool initial = m_ruleFingerprint.isEmpty();
+        m_ruleFingerprint = fingerprint;
+        if (initial) return;
+        invalidateTargetConfirmation(QStringLiteral("质量规则已变化"));
+        bool changed = false;
+        for (auto &target : m_targets) {
+            if (target.state == GrindingTargetState::Stale) continue;
+            evaluateTargetLocalQuality(target);
+            refreshTargetState(target);
+            changed = true;
+        }
+        if (changed) {
+            m_hint = QStringLiteral("质量规则已变化，目标需重新校验与确认");
+            emit targetsChanged();
+            emit selectionChanged();
+        }
+    }
+
+    bool PlanningController::validateTargets() {
+        if (m_lineFitBusy || m_bandBusy) {
+            emit selectionError(QStringLiteral("TARGET_BUSY"), QStringLiteral("后台校验进行中，请等待完成"));
+            return false;
+        }
+        bool allValid = true;
+        bool changed = false;
+        const auto cloud = currentProcessedCloud();
+        const QString digest = cloud ? pointCloudDigest(*cloud) : QString();
+        const quint64 inputRevision = m_camera ? m_camera->pointCloudRevision() : 0;
+        quint64 parametersRevision = 0, calibrationRevision = 0;
+        if (m_perception) {
+            const QVariantMap report = m_perception->qualityReport();
+            parametersRevision = report.value(QStringLiteral("parametersRevision")).toULongLong();
+            calibrationRevision = report.value(QStringLiteral("calibrationRevision")).toULongLong();
+        }
+        const QString taskId = m_input ? m_input->taskId : QString();
+        for (auto &target : m_targets) {
+            if (target.state == GrindingTargetState::Stale) {
+                // 仅当处理几何、定位、处理参数、标定与任务仍匹配时，待更新目标才允许按当前规则重新评估
+                // （例如只更换了质量规则）；数据/几何变化保持只读待更新，不自动映射到新点云。
+                const bool geometryMatches = !digest.isEmpty() &&
+                    target.context.geometryDigest == digest &&
+                    target.context.inputRevision == inputRevision &&
+                    target.context.parametersRevision == parametersRevision &&
+                    target.context.calibrationRevision == calibrationRevision &&
+                    (taskId.isEmpty() || target.context.taskId == taskId);
+                if (!geometryMatches) { if (target.enabled) allValid = false; continue; }
+                target.state = GrindingTargetState::Draft;
+                changed = true;
+            }
+            if (!targetContextCurrent(target) || (!digest.isEmpty() && target.context.geometryDigest != digest)) {
+                target.state = GrindingTargetState::Stale;
+                if (target.kind == GrindingTargetKind::Line) invalidateLineBand(target);
+                if (target.enabled) allValid = false;
+                changed = true;
+                continue;
+            }
+            evaluateTargetLocalQuality(target);
+            refreshTargetState(target);
+            changed = true;
+            if (target.enabled && (target.state != GrindingTargetState::Ready || !targetIssue(target).isEmpty()))
+                allValid = false;
+        }
+        if (changed) {
+            emit targetsChanged();
+            emit selectionChanged();
+        }
+        m_hint = allValid ? QStringLiteral("目标局部质量与工艺属性校验完成；启用目标可确认")
+                          : QStringLiteral("存在未就绪的启用目标，请修正或禁用后重试");
+        return allValid;
+    }
+
+    bool PlanningController::validateBundleForCurrent(const ConfirmedTargetBundle &bundle, QString &reason) const {
+        if (!bundle.validate(reason)) return false;
+        const auto cloud = currentProcessedCloud();
+        if (!cloud) { reason = QStringLiteral("当前没有可用处理点云"); return false; }
+        const GeometryContext current = buildGeometryContext(*cloud);
+        if (bundle.context.geometryDigest != current.geometryDigest ||
+            bundle.context.inputRevision != current.inputRevision ||
+            bundle.context.parametersRevision != current.parametersRevision ||
+            bundle.context.calibrationRevision != current.calibrationRevision ||
+            bundle.context.geometryRevision != current.geometryRevision ||
+            bundle.context.taskId != current.taskId ||
+            bundle.context.pose != current.pose ||
+            bundle.context.targetFrame != current.targetFrame ||
+            bundle.context.sourceUnit != current.sourceUnit) {
+            reason = QStringLiteral("目标批次绑定的点云/处理/标定/任务版本已变化，请重新校验并确认");
+            return false;
+        }
+        const QVariantMap rule = currentQualityRule();
+        const QString ruleType = rule.value(QStringLiteral("ruleType")).toString();
+        if (ruleType == QStringLiteral("surface_geometry") && rule.value(QStringLiteral("requireCoverage")).toBool()) {
+            reason = QStringLiteral("规则要求参考覆盖，缺少参考面，不能交接目标批次");
+            return false;
+        }
+        for (const auto &target : bundle.targets) {
+            if (target.state != GrindingTargetState::Confirmed || !target.quality.checked || !target.quality.passed) {
+                reason = QStringLiteral("目标批次包含未确认或质量未通过的对象");
+                return false;
+            }
+            if (target.quality.ruleId != rule.value(QStringLiteral("ruleId")).toString() ||
+                target.quality.ruleType != ruleType) {
+                reason = QStringLiteral("目标批次使用的质量规则与当前规则不一致");
+                return false;
+            }
+        }
+        for (const auto &live : m_targets) {
+            if (!live.enabled) continue;
+            bool found = false;
+            for (const auto &target : bundle.targets)
+                if (target.id == live.id) { found = true; break; }
+            if (!found) { reason = QStringLiteral("确认批次未包含当前启用的目标"); return false; }
+        }
+        return true;
+    }
+
+    bool PlanningController::acceptedBundleValid(QString &reason) const {
+        if (!m_confirmedBundle) { reason = QStringLiteral("尚未确认目标批次"); return false; }
+        if (m_confirmedBundle->selectionRevision != m_selectionRevision) {
+            reason = QStringLiteral("目标编辑后确认批次已失效，请重新确认");
+            return false;
+        }
+        return validateBundleForCurrent(*m_confirmedBundle, reason);
+    }
+
+    bool PlanningController::targetsCanConfirm() const {
+        if (m_targets.empty() || m_confirmedBundle) return m_confirmedBundle != nullptr;
+        if (m_tool != SelectionTool::Browse || m_lineFitBusy || m_bandBusy ||
+            m_splitWatcher.isRunning() || m_seedWatcher.isRunning() || m_bandWatcher.isRunning())
+            return false;
+        const QVariantMap rule = currentQualityRule();
+        if (rule.value(QStringLiteral("ruleType")) == QStringLiteral("surface_geometry") &&
+            rule.value(QStringLiteral("requireCoverage")).toBool())
+            return false;
+        bool anyEnabled = false;
+        for (const auto &target : m_targets) {
+            if (!target.enabled) continue;
+            anyEnabled = true;
+            if (target.state != GrindingTargetState::Ready || !targetIssue(target).isEmpty()) return false;
+        }
+        return anyEnabled;
+    }
+
+    QVariantMap PlanningController::confirmedTargetBundle() const {
+        QVariantMap map;
+        if (!m_confirmedBundle) return map;
+        map.insert(QStringLiteral("confirmed"), true);
+        map.insert(QStringLiteral("targetCount"), int(m_confirmedBundle->targets.size()));
+        map.insert(QStringLiteral("selectionRevision"), QVariant::fromValue<qulonglong>(m_confirmedBundle->selectionRevision));
+        map.insert(QStringLiteral("createdAt"), m_confirmedBundle->createdAt);
+        map.insert(QStringLiteral("mode"), m_confirmedBundle->mode);
+        map.insert(QStringLiteral("hardwareValidated"), m_confirmedBundle->hardwareValidated);
+        map.insert(QStringLiteral("geometryDigest"), m_confirmedBundle->context.geometryDigest);
+        QVariantList names;
+        for (const auto &target : m_confirmedBundle->targets) names.push_back(target.name);
+        map.insert(QStringLiteral("names"), names);
+        return map;
+    }
+
+    QString PlanningController::targetsIssueSummary() const {
+        if (m_targets.empty()) return QStringLiteral("尚未创建打磨目标");
+        QStringList issues;
+        const QVariantMap rule = currentQualityRule();
+        if (rule.value(QStringLiteral("ruleType")) == QStringLiteral("surface_geometry") &&
+            rule.value(QStringLiteral("requireCoverage")).toBool())
+            issues << QStringLiteral("规则要求参考覆盖，缺少参考面");
+        bool anyEnabled = false;
+        for (const auto &target : m_targets) {
+            if (!target.enabled) continue;
+            anyEnabled = true;
+            const QString issue = targetIssue(target);
+            if (target.state != GrindingTargetState::Ready || !issue.isEmpty())
+                issues << target.name + QStringLiteral("：") + (issue.isEmpty() ? grindingTargetStateName(target.state) : issue);
+        }
+        if (!anyEnabled) issues << QStringLiteral("没有启用的目标");
+        if (m_confirmedBundle && m_confirmedBundle->selectionRevision != m_selectionRevision)
+            issues << QStringLiteral("目标编辑后确认批次已失效，请重新确认");
+        return issues.join(QStringLiteral("；"));
+    }
+
+    bool PlanningController::confirmTargets() {
+        if (m_tool != SelectionTool::Browse || m_lineFitBusy || m_bandBusy ||
+            m_splitWatcher.isRunning() || m_seedWatcher.isRunning() || m_bandWatcher.isRunning()) {
+            emit selectionError(QStringLiteral("TARGET_BUSY"), QStringLiteral("存在进行中的选择或校验，暂不能确认目标批次"));
+            return false;
+        }
+        if (!validateTargets()) {
+            emit selectionError(QStringLiteral("TARGETS_NOT_READY"),
+                                QStringLiteral("存在未就绪的启用目标，已阻断整批确认；可修正或禁用后重试"));
+            return false;
+        }
+        const QVariantMap rule = currentQualityRule();
+        const QString ruleType = rule.value(QStringLiteral("ruleType")).toString();
+        if (ruleType != QStringLiteral("plane_reference") && ruleType != QStringLiteral("surface_geometry")) {
+            emit selectionError(QStringLiteral("TARGET_RULE_INVALID"), QStringLiteral("当前质量规则集无效，不能确认"));
+            return false;
+        }
+        if (ruleType == QStringLiteral("surface_geometry") && rule.value(QStringLiteral("requireCoverage")).toBool()) {
+            emit selectionError(QStringLiteral("TARGET_RULE_REQUIRES_REFERENCE"),
+                                QStringLiteral("规则要求参考覆盖，缺少参考面，不能确认目标批次"));
+            return false;
+        }
+        const auto cloud = currentProcessedCloud();
+        if (!cloud) {
+            emit selectionError(QStringLiteral("TARGET_CONTEXT_INVALID"), QStringLiteral("缺少当前处理点云，无法确认目标批次"));
+            return false;
+        }
+        ConfirmedTargetBundle bundle;
+        QString error;
+        bundle.context = buildGeometryContext(*cloud);
+        if (!bundle.context.validate(error)) {
+            emit selectionError(QStringLiteral("TARGET_CONTEXT_INVALID"), error);
+            return false;
+        }
+        bundle.selectionRevision = m_selectionRevision ? m_selectionRevision : 1;
+        bundle.createdAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+        bundle.mode = QStringLiteral("offline");
+        bundle.hardwareValidated = false;
+        for (const auto &target : m_targets) {
+            if (!target.enabled) continue;
+            if (target.state != GrindingTargetState::Ready || !targetIssue(target).isEmpty()) {
+                emit selectionError(QStringLiteral("TARGETS_NOT_READY"),
+                                    QStringLiteral("启用目标“%1”未就绪，整批不交接").arg(target.name));
+                return false;
+            }
+            GrindingTarget confirmed = target;
+            confirmed.state = GrindingTargetState::Confirmed;
+            bundle.targets.push_back(std::move(confirmed));
+        }
+        if (bundle.targets.empty()) {
+            emit selectionError(QStringLiteral("TARGETS_EMPTY"), QStringLiteral("没有启用的有效目标可确认"));
+            return false;
+        }
+        if (!bundle.validate(error) || !validateBundleForCurrent(bundle, error)) {
+            emit selectionError(QStringLiteral("TARGET_BUNDLE_INVALID"), error);
+            return false;
+        }
+        m_confirmedBundle = std::make_shared<const ConfirmedTargetBundle>(bundle);
+        m_confirmInvalidReason.clear();
+        m_hint = QStringLiteral("已确认 %1 个启用目标（离线批次，不含运动许可；仍需区域交接）")
+                     .arg(int(bundle.targets.size()));
+        emit targetsChanged();
+        emit selectionChanged();
+        return true;
+    }
+
+    void PlanningController::invalidateTargetConfirmation(const QString &reason) {
+        if (!m_confirmedBundle) return;
+        m_confirmedBundle.reset();
+        m_confirmInvalidReason = reason;
+    }
+
+    bool PlanningController::saveTargetFile(const QString &fileUrl) {
+        const QUrl url(fileUrl);
+        if (!url.isLocalFile() || url.toLocalFile().isEmpty()) {
+            emit selectionError(QStringLiteral("TARGET_FILE_PATH"), QStringLiteral("请选择本地目标文件路径"));
+            return false;
+        }
+        if (m_targets.empty()) {
+            emit selectionError(QStringLiteral("TARGET_FILE_EMPTY"), QStringLiteral("没有可保存的打磨目标"));
+            return false;
+        }
+        GrindingTargetDocument document;
+        document.savedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+        document.mode = QStringLiteral("offline");
+        document.hardwareValidated = false;
+        document.selectionRevision = m_selectionRevision;
+        document.context = m_targets.front().context;
+        document.targets = m_targets;
+        for (auto &target : document.targets)
+            if (target.state == GrindingTargetState::Confirmed) target.state = GrindingTargetState::Ready;
+        QString error;
+        if (!saveTargetDocumentFile(url.toLocalFile(), document, error, m_targetFileMaxBytes)) {
+            emit selectionError(QStringLiteral("TARGET_FILE_SAVE_FAILED"), QStringLiteral("目标保存失败：") + error);
+            m_hint = QStringLiteral("目标保存失败，请检查目标目录和写入权限");
+            emit targetsChanged();
+            return false;
+        }
+        m_hint = QStringLiteral("目标已保存：%1 个对象（不含确认批次与运动许可）").arg(int(document.targets.size()));
+        emit targetsChanged();
+        return true;
+    }
+
+    bool PlanningController::loadTargetFile(const QString &fileUrl) {
+        const QUrl url(fileUrl);
+        if (!url.isLocalFile() || url.toLocalFile().isEmpty()) {
+            emit selectionError(QStringLiteral("TARGET_FILE_PATH"), QStringLiteral("请选择本地目标文件路径"));
+            return false;
+        }
+        if (m_tool != SelectionTool::Browse || m_lineFitBusy || m_bandBusy ||
+            m_splitWatcher.isRunning() || m_seedWatcher.isRunning() || m_bandWatcher.isRunning()) {
+            emit selectionError(QStringLiteral("TARGET_BUSY"), QStringLiteral("存在进行中的选择或校验，暂不能恢复目标"));
+            return false;
+        }
+        GrindingTargetDocument document;
+        QString error;
+        if (!loadTargetDocumentFile(url.toLocalFile(), document, error, m_targetFileMaxBytes)) {
+            emit selectionError(QStringLiteral("TARGET_FILE_LOAD_FAILED"), QStringLiteral("目标读取失败：") + error);
+            m_hint = QStringLiteral("目标文件无效或超限，当前目标未改变");
+            return false;
+        }
+        const auto cloud = currentProcessedCloud();
+        const GeometryContext current = cloud ? buildGeometryContext(*cloud) : GeometryContext{};
+        int staleCount = 0;
+        for (auto &target : document.targets) {
+            const bool matches = !current.geometryDigest.isEmpty() &&
+                target.context.geometryDigest == current.geometryDigest &&
+                target.context.inputRevision == current.inputRevision &&
+                target.context.parametersRevision == current.parametersRevision &&
+                target.context.calibrationRevision == current.calibrationRevision &&
+                target.context.geometryRevision == current.geometryRevision &&
+                target.context.taskId == current.taskId &&
+                target.context.pose == current.pose &&
+                target.context.targetFrame == current.targetFrame &&
+                target.context.sourceUnit == current.sourceUnit;
+            if (!matches) {
+                target.state = GrindingTargetState::Stale;
+                if (target.kind == GrindingTargetKind::Line) invalidateLineBand(target);
+                ++staleCount;
+            } else {
+                // 与当前数据一致也必须经过显式重新校验，不得自动就绪或确认。
+                target.state = GrindingTargetState::Draft;
+            }
+        }
+        pushTargetHistory();
+        m_targets = std::move(document.targets);
+        renumberTargets();
+        m_selectedTargetId = m_targets.empty() ? QString() : m_targets.front().id;
+        m_facePointIndices.clear();
+        m_faceComponents.clear();
+        m_faceComponentSummary.clear();
+        m_facePointCount = 0;
+        m_faceDraftCloud.reset();
+        m_linePoints.clear();
+        m_linePointIndices.clear();
+        m_selectedLinePoint = -1;
+        m_lineClosed = false;
+        invalidateLineFit();
+        invalidateTargetConfirmation(QStringLiteral("已从文件恢复目标，需重新校验与确认"));
+        m_hint = staleCount > 0
+            ? QStringLiteral("已恢复 %1 个目标；其中 %2 个与当前数据不匹配，标记待更新且不能确认")
+                  .arg(int(m_targets.size())).arg(staleCount)
+            : QStringLiteral("已恢复 %1 个目标；需显式重新校验与确认批次").arg(int(m_targets.size()));
+        emit targetsChanged();
+        emit selectionChanged();
+        return true;
+    }
 
 PlanningController::PlanningController(QObject *parent) : QObject(parent)
 {
@@ -1835,6 +2340,11 @@ void PlanningController::loadConfiguration(const QString &path)
         QStringLiteral("SANDING_LINE_BAND_MAX_SAMPLES"), settings,
         QStringLiteral("selection/lineBandMaxSamples"), uiDocument,
         QStringLiteral("lineBandMaxSamples"), m_lineBandMaxSamples, 10, 20000);
+    m_targetFileMaxBytes = ConfigLoader::resolveInt(
+        QStringLiteral("SANDING_TARGET_FILE_MAX_BYTES"), settings,
+        QStringLiteral("selection/targetFileMaxBytes"), uiDocument,
+        QStringLiteral("targetFileMaxBytes"), int(m_targetFileMaxBytes),
+        65536, int(kMaxTargetFileBytes));
 
     emit pathTypeChanged();
     emit toolDiameterChanged();
@@ -1990,6 +2500,16 @@ void PlanningController::setNormalOffset(double o)
 void PlanningController::generateTrajectory() {
     if(!planningInputValid()) {
         emit planningError("STALE_PLANNING_INPUT","规划输入无效，请重新执行质量检查并确认");return;
+    }
+    // 存在启用目标时必须持有仍有效且已确认的批次；演示轨迹数值不代表真实面/线 TCP 路径。
+    bool hasEnabledTarget=false;
+    for(const auto &target:m_targets)if(target.enabled){hasEnabledTarget=true;break;}
+    if(hasEnabledTarget){
+        QString reason;
+        if(!acceptedBundleValid(reason)){
+            emit planningError("TARGET_BATCH_REQUIRED",reason.isEmpty()?QStringLiteral("打磨目标尚未确认或已失效，不能生成演示轨迹"):reason);
+            return;
+        }
     }
     m_trajectoryPoints = 1200; m_pathLengthM = 12.6; m_estimatedTimeSec = 522.0;
     emit trajectoryPointsChanged(); emit pathLengthMChanged(); emit estimatedTimeSecChanged();

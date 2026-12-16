@@ -34,7 +34,7 @@ Item {
 
         Text {
             Layout.fillWidth: true
-            text: "当前仅提供演示轨迹统计，尚未接入碰撞检测和运动仿真。"
+            text: "当前仅提供演示轨迹统计，尚未接入碰撞检测和运动仿真；打磨面/线几何与确认批次不转换为 TCP 路径。"
             color: Theme.statusWarning
             wrapMode: Text.Wrap
             font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale

@@ -38,6 +38,7 @@ Item {
     }
     // 线目标状态显示：就绪仅表示属性与带宽检查通过，仍需批次确认。
     function targetStateLabel(state, issues) {
+        if (state === "CONFIRMED") return "已确认批次"
         if (state === "READY") return "就绪（待批次确认）"
         if (state === "STALE") return "待更新"
         if (state === "INVALID") return "无效"
@@ -66,6 +67,8 @@ Item {
         if(selectedStage===3) return [{key:"poseX",label:"X · mm",stage:3},{key:"poseY",label:"Y · mm",stage:3},{key:"poseZ",label:"Z · mm",stage:3},
             {key:"poseA",label:"A 绕 Z · °",stage:3},{key:"poseB",label:"B 绕 Y · °",stage:3},{key:"poseC",label:"C 绕 X · °",stage:3}]
         if(selectedStage===4) return [{key:"normalRadiusMm",label:"法向邻域半径 · mm",stage:4},{key:"normalK",label:"最多邻点数",stage:4}]
+        if (page.settings.ruleType === "surface_geometry")
+            return [{key:"ruleId",label:"当前规则版本",stage:5},{key:"minNormalRatio",label:"最小有效法向比例 · 0–1",stage:5}]
         return [{key:"ruleId",label:"当前规则版本",stage:5},{key:"referenceMinX",label:"参考 X 下限 · mm",stage:5},{key:"referenceMaxX",label:"参考 X 上限 · mm",stage:5},
             {key:"referenceMinY",label:"参考 Y 下限 · mm",stage:5},{key:"referenceMaxY",label:"参考 Y 上限 · mm",stage:5},{key:"referenceZ",label:"参考平面 Z · mm",stage:5},
             {key:"referenceCellMm",label:"面积网格边长上限 · mm",stage:5},{key:"toleranceMm",label:"平面观测容差 · mm",stage:5},
@@ -83,6 +86,8 @@ Item {
     }
     FilePickerDialog { id: inputDialog; dialogTitle: "导入点云（先选择源单位）"; nameFilters: ["*.ply", "*.pcd"]; onFileAccepted: CameraController.loadPointCloud(fileUrl) }
     FilePickerDialog { id: outputDialog; dialogTitle: "导出处理结果（source 坐标，mm）"; nameFilters: ["*.ply", "*.pcd"]; selectExisting: false; onFileAccepted: PerceptionController.saveProcessedPointCloud(fileUrl) }
+    FilePickerDialog { id: targetSaveDialog; dialogTitle: "保存打磨目标（不含确认批次）"; nameFilters: ["*.json"]; selectExisting: false; onFileAccepted: PlanningController.saveTargetFile(fileUrl) }
+    FilePickerDialog { id: targetLoadDialog; dialogTitle: "恢复打磨目标（不恢复确认）"; nameFilters: ["*.json"]; onFileAccepted: PlanningController.loadTargetFile(fileUrl) }
 
     ColumnLayout {
         anchors.fill: parent
@@ -414,13 +419,22 @@ ScrollView {
                                 InspectionToggle { visible: page.selectedStage===2; text: "统计离群点去噪"; checked: page.settings.statisticalEnabled; onToggled: PerceptionController.setStageParameters(2,{statisticalEnabled:checked}) }
                                 InspectionToggle { visible: page.selectedStage===3; text: "已确认夹具位姿与变换方向"; checked: page.settings.fixtureConfirmed; onToggled: PerceptionController.setStageParameters(3,{fixtureConfirmed:checked}) }
                                 InspectionToggle { visible: page.selectedStage===4; text: "法向朝向工件 +Z（取消为 -Z）"; checked: page.settings.normalPositiveZ; onToggled: PerceptionController.setStageParameters(4,{normalPositiveZ:checked}) }
-                                InspectionToggle { visible: page.selectedStage===5; text: "已定义平面参考区域"; checked: page.settings.referenceDefined; onToggled: PerceptionController.setStageParameters(5,{referenceDefined:checked}) }
+                                InspectionToggle { visible: page.selectedStage===5 && page.settings.ruleType !== "surface_geometry"; text: "已定义平面参考区域"; checked: page.settings.referenceDefined; onToggled: PerceptionController.setStageParameters(5,{referenceDefined:checked}) }
                                 RowLayout {
                                     visible: page.selectedStage===5
                                     Layout.fillWidth: true; spacing: Theme.space4 * UiMetrics.uiScale
                                     ActionButton { Layout.fillWidth: true; implicitWidth: 0; text: "配置默认规则"; onClicked: PerceptionController.useDefaultQualityRules() }
                                     ActionButton { Layout.fillWidth: true; implicitWidth: 0; text: "当前配方规则"; enabled: RecipeManager.currentRecipe!==""; onClicked: PerceptionController.loadQualityRecipe(RecipeManager.currentRecipe) }
                                 }
+                                // 显式选择质量规则集：平面参考与曲面几何互斥，切换不沿用旧规则结论。
+                                RowLayout {
+                                    visible: page.selectedStage === 5
+                                    Layout.fillWidth: true; spacing: Theme.space4 * UiMetrics.uiScale
+                                    ActionButton { objectName: "regionRulePlane"; Layout.fillWidth: true; implicitWidth: 0; text: "平面参考规则"; primary: page.settings.ruleType !== "surface_geometry"; onClicked: PerceptionController.setStageParameters(5,{ruleType:"plane_reference"}) }
+                                    ActionButton { objectName: "regionRuleSurface"; Layout.fillWidth: true; implicitWidth: 0; text: "曲面几何规则"; primary: page.settings.ruleType === "surface_geometry"; onClicked: PerceptionController.setStageParameters(5,{ruleType:"surface_geometry"}) }
+                                }
+                                InspectionToggle { objectName: "regionRuleRequireCoverage"; visible: page.selectedStage===5; text: "规则要求参考覆盖（无参考面时阻止放行）"; checked: page.settings.requireCoverage === true; onToggled: PerceptionController.setStageParameters(5,{requireCoverage:checked}) }
+                                Text { visible: page.selectedStage===5; Layout.fillWidth: true; wrapMode: Text.Wrap; text: "当前规则：" + (page.settings.ruleType === "surface_geometry" ? "surface_geometry（曲面局部几何；无参考面不计算覆盖率）" : "plane_reference（工件 XY 平面参考网格与平面 RMS）"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale }
                                 Text { visible: page.selectedStage===5; Layout.fillWidth: true; text: "规则来源："+(page.report.recipeName!=="" ? page.report.recipeName : "设备配置 / 会话调整")+(page.report.rulesReady ? "" : " · 缺少有效规则"); wrapMode: Text.Wrap; color: page.report.rulesReady ? Theme.textSecondary : Theme.statusWarning; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale }
                                 GridLayout {
                                     Layout.fillWidth: true; columns: 2
@@ -448,7 +462,31 @@ ScrollView {
                                     ActionButton { objectName: "regionTargetRedo"; Layout.fillWidth: true; implicitWidth: 0; text: "重做"; enabled: PlanningController.canRedoTargets; onClicked: PlanningController.redoTargets() }
                                     ActionButton { objectName: "regionTargetClear"; Layout.fillWidth: true; implicitWidth: 0; text: "清空"; enabled: PlanningController.targetCount > 0; onClicked: PlanningController.clearTargets() }
                                 }
-                                Text { Layout.fillWidth: true; text: "目标 " + PlanningController.targetCount + " 个 · 启用且有效的目标才可交接"; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale; wrapMode: Text.Wrap }
+                                RowLayout {
+                                    Layout.fillWidth: true; spacing: Theme.space4 * UiMetrics.uiScale
+                                    ActionButton { objectName: "regionTargetValidate"; Layout.fillWidth: true; implicitWidth: 0; text: "校验目标"; enabled: PlanningController.targetCount > 0 && !PlanningController.lineBandBusy && !PlanningController.lineFitBusy; onClicked: PlanningController.validateTargets() }
+                                    ActionButton { objectName: "regionTargetConfirm"; Layout.fillWidth: true; implicitWidth: 0; text: PlanningController.targetsConfirmed ? "已确认批次" : "确认目标批次"; primary: PlanningController.targetsConfirmed; enabled: PlanningController.targetCount > 0 && !PlanningController.lineBandBusy && !PlanningController.lineFitBusy; onClicked: PlanningController.confirmTargets() }
+                                }
+                                RowLayout {
+                                    Layout.fillWidth: true; spacing: Theme.space4 * UiMetrics.uiScale
+                                    ActionButton { objectName: "regionTargetSave"; Layout.fillWidth: true; implicitWidth: 0; text: "保存目标"; enabled: PlanningController.targetCount > 0; onClicked: targetSaveDialog.open() }
+                                    ActionButton { objectName: "regionTargetLoad"; Layout.fillWidth: true; implicitWidth: 0; text: "恢复目标"; onClicked: targetLoadDialog.open() }
+                                }
+                                Text {
+                                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                                    visible: PlanningController.targetsConfirmed
+                                    text: "已确认批次：" + (PlanningController.confirmedTargetBundle.targetCount || 0) + " 个对象 · "
+                                          + (PlanningController.confirmedTargetBundle.createdAt || "") + " · 离线，硬件未验证"
+                                    color: Theme.statusNormal
+                                    font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale
+                                }
+                                Text {
+                                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                                    text: "目标 " + PlanningController.targetCount + " 个 · 启用且有效目标才可交接"
+                                          + (PlanningController.targetsConfirmed ? "" : " · " + PlanningController.targetsIssueSummary)
+                                    color: (PlanningController.targetsConfirmed || PlanningController.targetsCanConfirm) ? Theme.textSecondary : Theme.statusWarning
+                                    font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale
+                                }
                                 ColumnLayout {
                                     objectName: "regionTargetList"
                                     Layout.fillWidth: true
@@ -462,7 +500,7 @@ ScrollView {
                                             ActionButton {
                                                 objectName: "regionTargetRow" + index
                                                 Layout.fillWidth: true; implicitWidth: 0
-                                                text: modelData.name + (modelData.state === "STALE" ? " · 待更新" : modelData.state === "INVALID" ? " · 无效" : "")
+                                                text: modelData.name + (modelData.state === "STALE" ? " · 待更新" : modelData.state === "INVALID" ? " · 无效" : modelData.state === "CONFIRMED" ? " · 已确认" : "")
                                                 primary: PlanningController.selectedTargetId === modelData.id
                                                 onClicked: PlanningController.selectTarget(modelData.id)
                                             }
@@ -659,7 +697,7 @@ ScrollView {
                                                 : "未检查")
                                             + " · " + page.targetStateLabel(PlanningController.selectedTarget.state,
                                                                             PlanningController.selectedTarget.issues)
-                                        color: PlanningController.selectedTarget.state === "READY"
+                                        color: (PlanningController.selectedTarget.state === "READY" || PlanningController.selectedTarget.state === "CONFIRMED")
                                             ? Theme.statusNormal : Theme.textSecondary
                                         font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale
                                     }
@@ -704,7 +742,7 @@ ScrollView {
                     columnSpacing: Theme.space12 * UiMetrics.uiScale
                     Repeater {
                         model: [{label:"有效点数 / 原始",value:PerceptionController.filteredPointCount+" / "+page.report.rawCount},
-                            {label:"平面区域覆盖率",value:page.report.referenceCells>0 ? (page.report.coverage*100).toFixed(1)+" %" : "待定义参考面"},
+                            {label:"平面区域覆盖率",value:page.settings.ruleType === "surface_geometry" ? (page.report.coverageStatus === "required_missing" ? "规则要求参考面" : "无参考面，未计算") : (page.report.referenceCells>0 ? (page.report.coverage*100).toFixed(1)+" %" : "待定义参考面")},
                             {label:"邻域平均点间距",value:PerceptionController.statistics.spacingSamples>0 ? PerceptionController.meanPointSpacing.toFixed(2)+" mm" : "待计算"},
                             {label:"工件定位 / 法向",value:PerceptionController.stages[3].state==="SUCCESS" ? "已知夹具 / "+(page.report.normalRatio*100).toFixed(1)+" %" : "待计算"}]
                         ColumnLayout {
@@ -715,7 +753,7 @@ ScrollView {
                         }
                     }
                 }
-                Text { Layout.fillWidth: true; text: "离线质量：" + page.stageText(page.report.state) + " · 平面 RMS " + (page.report.residualSamples>0 ? page.report.residualMm.toFixed(3)+" mm" : "待计算") + " · 缺失 " + page.report.missingCells + " 格 · 耗时 " + page.report.elapsedMs.toFixed(1)+" ms · R"+page.report.revision; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale; elide: Text.ElideRight }
+                Text { Layout.fillWidth: true; text: "离线质量：" + page.stageText(page.report.state) + " · 规则 " + page.settings.ruleType + (page.settings.requireCoverage === true ? "（要求参考覆盖）" : "") + " · " + (page.settings.ruleType === "surface_geometry" ? "无参考面，未计算覆盖率" : "平面 RMS " + (page.report.residualSamples>0 ? page.report.residualMm.toFixed(3)+" mm" : "待计算") + " · 缺失 " + page.report.missingCells + " 格") + " · 耗时 " + page.report.elapsedMs.toFixed(1)+" ms · R"+page.report.revision; color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale; elide: Text.ElideRight }
             }
         }
         RowLayout {

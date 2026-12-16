@@ -76,6 +76,10 @@ class PlanningController : public QObject
     Q_PROPERTY(double lineWidthMinMm READ lineWidthMinMm NOTIFY targetsChanged)
     Q_PROPERTY(double lineWidthMaxMm READ lineWidthMaxMm NOTIFY targetsChanged)
     Q_PROPERTY(bool lineWidthRequired READ lineWidthRequired NOTIFY targetsChanged)
+    Q_PROPERTY(bool targetsConfirmed READ targetsConfirmed NOTIFY targetsChanged)
+    Q_PROPERTY(QVariantMap confirmedTargetBundle READ confirmedTargetBundle NOTIFY targetsChanged)
+    Q_PROPERTY(bool targetsCanConfirm READ targetsCanConfirm NOTIFY targetsChanged)
+    Q_PROPERTY(QString targetsIssueSummary READ targetsIssueSummary NOTIFY targetsChanged)
     Q_PROPERTY(bool roiSelectionAvailable READ roiSelectionAvailable NOTIFY selectionAvailabilityChanged)
     Q_PROPERTY(bool faceSelectionAvailable READ faceSelectionAvailable NOTIFY selectionAvailabilityChanged)
     Q_PROPERTY(bool lineSelectionAvailable READ lineSelectionAvailable NOTIFY selectionAvailabilityChanged)
@@ -112,6 +116,13 @@ public:
     double lineWidthMinMm() const { return m_lineWidthMinMm; }
     double lineWidthMaxMm() const { return m_lineWidthMaxMm; }
     bool lineWidthRequired() const { return m_lineWidthRequired; }
+    bool targetsConfirmed() const { return m_confirmedBundle != nullptr; }
+    QVariantMap confirmedTargetBundle() const;
+    bool targetsCanConfirm() const;
+    QString targetsIssueSummary() const;
+    std::shared_ptr<const ConfirmedTargetBundle> confirmedBundle() const { return m_confirmedBundle; }
+    /** @brief 规划接收端复核：当前已确认批次是否仍对应当前数据与规则。 */
+    bool acceptedBundleValid(QString &reason) const;
     bool roiSelectionAvailable() const;
     bool faceSelectionAvailable() const;
     bool lineSelectionAvailable() const;
@@ -149,6 +160,16 @@ public:
     Q_INVOKABLE bool setTargetDirectionReversed(const QString &id, bool reversed);
     /** @brief 异步校验线宽沿表面的带宽支持；结果写入目标并更新状态。 */
     Q_INVOKABLE bool validateTargetLineBand(const QString &id);
+    /** @brief 在当前显式质量规则下重新评估全部目标局部质量；不自动放宽或切换规则。 */
+    Q_INVOKABLE bool validateTargets();
+    /** @brief 确认非空且全部启用目标有效的离线目标批次；任何编辑或数据变化使其失效。 */
+    Q_INVOKABLE bool confirmTargets();
+    /** @brief 显式撤销目标批次确认（编辑、规则/数据变化也会撤销）。 */
+    Q_INVOKABLE void invalidateTargetConfirmation(const QString &reason = QString());
+    /** @brief 将当前目标保存为有界版本化 JSON 文件（不含确认/运动许可）。 */
+    Q_INVOKABLE bool saveTargetFile(const QString &fileUrl);
+    /** @brief 从目标文件恢复目标（校验后才替换；不恢复确认，不匹配数据只读保留）。 */
+    Q_INVOKABLE bool loadTargetFile(const QString &fileUrl);
     Q_INVOKABLE void selectTarget(const QString &id);
     Q_INVOKABLE bool renameTarget(const QString &id, const QString &name);
     Q_INVOKABLE bool setTargetEnabled(const QString &id, bool enabled);
@@ -257,6 +278,15 @@ private:
     void invalidateLineBand(GrindingTarget &target) const;
     void refreshLineTargetState(GrindingTarget &target) const;
     void sanitizeRestoredTargets();
+    QVariantMap currentQualityRule() const;
+    void evaluateTargetLocalQuality(GrindingTarget &target) const;
+    void refreshTargetState(GrindingTarget &target) const;
+    bool targetContextCurrent(const GrindingTarget &target) const;
+    QString targetIssue(const GrindingTarget &target) const;
+    bool validateBundleForCurrent(const ConfirmedTargetBundle &bundle, QString &reason) const;
+    void syncRuleAndConfirmation();
+    std::shared_ptr<const BackendPointCloud> currentProcessedCloud() const;
+    GeometryContext currentGeometryContext() const;
     bool lineTargetMissingAttributes(const GrindingTarget &target, QString &missing) const;
     QString faceTargetName(const QString &id) const;
     std::vector<int> facePointIndicesFor(const QString &id) const;
@@ -305,6 +335,11 @@ private:
     std::array<double, 3> m_bandNormalSide{{0, 0, 1}};
     size_t m_bandSampleCount = 0;
     std::shared_ptr<std::atomic_bool> m_bandCancel;
+    std::shared_ptr<const ConfirmedTargetBundle> m_confirmedBundle;
+    QString m_confirmInvalidReason;
+    quint64 m_selectionRevision = 1;
+    QString m_ruleFingerprint;
+    qint64 m_targetFileMaxBytes = kDefaultTargetFileMaxBytes;
     std::vector<int> m_facePointIndices;
     std::vector<FaceComponent> m_faceComponents;
     QString m_faceComponentSummary;

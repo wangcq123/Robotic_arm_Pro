@@ -235,5 +235,10 @@
 - **P1.8/P1.9 线工艺属性与带宽**：`GrindingTarget` 新增 `belongsToFaceId`、`offsetMm`、`passes`、`bandChecked/bandPassed/bandWidthMm/bandUnsupportedSamples/bandMessage`；验证要求带宽结论与实际线宽一致，线宽缺失但有带宽结论或声明通过而无检查记录均拒绝。`validateLineBand` 对采样点估计局部法向并按切向构造表面内 binormal，两侧偏移 `width/2` 后在容差内查找表面点，可选使用所属面点集掩码并排除禁磨区；采样数有界、可取消，不在全局 XY 平移整条线。控制器提供设置线宽/偏置/道数/所属面/法向侧别/方向的接口与撤销事务，任何改变带宽几何的编辑使旧结论失效；`validateTargetLineBand` 异步执行并校验目标绑定版本，迟到结果按线宽/侧别/采样数作废。线宽必填缺失或带宽未通过时目标保持草稿，通过后进入就绪态（仍需 P3 批次确认）。QML 目标页新增线工艺属性编辑器、所属面按钮、侧别/方向与带宽校验入口。
 - **现场样件校验**：外部 1440×1080 铸造件/夹具 PCD（135.8 万有效点）通过 `SANDING_SAMPLE_PCD` 在测试中可选加载；加载约 83–90 ms，六步预处理约 0.5 s（最终 10.2 万点），空间索引 7.3 ms，960×720 中心拾取约 50.6 ms 并正确标记多深度层。样件未入库，记录见 `samples.md`。该数据缺人工标注的正负样本，P0.1/P0.2 仍未完成。
 
-尚未实现：自动候选、曲面质量规则、目标文件 IO、批次交接、自动识别与目标保存。面积是平面网格估计，不代表真实曲面面积；贴面线为弦长采样投影，不能自动绕孔或跨空；带宽校验为离散采样近似，不覆盖真实磨头几何与接触压力。
+- **P3.1/P3.2 显式质量规则与目标局部质量**：`PointCloudInspectionOptions` 新增 `ruleType`（`plane_reference` 默认 / `surface_geometry`）与 `requireCoverage`，`device.yaml` `inspection.rule_type/require_coverage` 与配方 `ruleType/requireCoverage` 可配置，缺省保持平面参考语义。`surface_geometry` 不使用平面参考网格/平面 RMS，覆盖率不可用（`coverageAvailable=false`、`coverage=-1`、`coverageStatus` 区分 `unavailable_no_reference` 与规则要求覆盖的 `required_missing`），仅做有效点与非零法向比例检查；要求覆盖时阻止放行，不自动切换或放宽阈值。`PlanningController` 按当前显式规则评估目标局部质量：面目标在平面规则下要求有效平面面积，在曲面规则下允许面积不可用并提示无参考面；线目标保留整段贴面与带宽结论。QML 质量栏显示规则集与无参考面覆盖率状态，目标页提供规则切换与要求覆盖开关。
+- **P3.3 失效与编辑门禁**：目标编辑经 `pushTargetHistory` 更新选择版本并撤销确认；撤销/重做只恢复编辑内容、再次撤销确认并清理旧点云版本上的带宽结论；流程控制器在目标/批次变化时撤销区域确认及后续演示确认；仅浏览/显示变化不失效。
+- **P3.4 目标文件保存与恢复**：新增版本化 `GrindingTargetDocument` 与有界文件读写（`QSaveFile` 原子提交、字节/数量/schema/重复编号/合法值校验，禁止保存或加载已确认对象与硬件验收声明）。`saveTargetFile/loadTargetFile` 先完整校验再替换；恢复时上下文匹配的目标回落草稿，不匹配标记待更新只读保留，绝不恢复确认或运动许可；损坏/超限/不可写失败不报告成功、不破坏当前目标。上限 `targetFileMaxBytes` 来自 `ui.yaml`。
+- **P3.5/P3.6 批次确认与规划接收端复核**：`validateTargets/confirmTargets` 在当前规则下校验目标并构建不可变 `ConfirmedTargetBundle`（非空、仅启用有效目标、`mode=offline`、`hardwareValidated=false`、选择版本与几何上下文绑定）。任一启用目标无效阻断整批；编辑/规则/数据变化撤销批次；`acceptPlanningInput` 与 `generateTrajectory` 在存在启用目标时复核批次与当前点云/处理/标定/任务/规则一致，生成轨迹仍为演示固定统计且不代表面/线 TCP 路径。兼容说明：当前无启用目标时保留既有演示区域确认路径，`workflow` 规格增量的严格非空目标集合门禁待 P3.8 全量验收收口。
+
+尚未实现：自动候选（P2）、P0.1/P0.2 标注与验收数据、严格非空目标集合的区域确认门禁收口与主规格合并归档。面积是平面网格估计，不代表真实曲面面积；贴面线为弦长采样投影，不能自动绕孔或跨空；带宽校验为离散采样近似，不覆盖真实磨头几何与接触压力；质量规则不代表现场工艺验收。
 

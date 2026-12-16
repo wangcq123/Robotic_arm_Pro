@@ -87,6 +87,7 @@ struct TargetQuality {
     bool checked = false;
     bool passed = false;
     QString ruleId;
+    QString ruleType;       ///< 评估时使用的显式规则集：plane_reference / surface_geometry
     QString message;
     double lengthMm = 0.0;
     double areaMm2 = -1.0; // 负值表示待计算/无有效依据。
@@ -164,6 +165,37 @@ struct ConfirmedTargetBundle {
     QVariantMap toVariant() const;
     static bool fromVariant(const QVariantMap &value, ConfirmedTargetBundle &bundle, QString &error);
 };
+
+/**
+ * @brief 可保存/恢复的目标集合文档（草稿/就绪/失效目标；不包含确认批次或运动许可）。
+ *
+ * 保存对象几何、坐标/规则/版本、必需属性与已计算的局部质量快照；恢复后不得自动成为
+ * 就绪或确认状态。文件读写有字节/数量上限，先完整校验再替换现有目标。
+ */
+struct GrindingTargetDocument {
+    int schemaVersion = 1;
+    QString savedAt;
+    QString mode = QStringLiteral("offline");
+    bool hardwareValidated = false;
+    GeometryContext context;
+    quint64 selectionRevision = 0;
+    std::vector<GrindingTarget> targets;
+
+    bool validate(QString &error) const;
+    QVariantMap toVariant() const;
+    static bool fromVariant(const QVariantMap &value, GrindingTargetDocument &document, QString &error);
+};
+
+/** @brief 有界目标文档文件上限常量（字节）。 */
+constexpr qint64 kDefaultTargetFileMaxBytes = 8 * 1024 * 1024;
+constexpr qint64 kMaxTargetFileBytes = 64 * 1024 * 1024;
+
+/** @brief 原子保存目标文档；成功仅以完整落盘为准。 */
+bool saveTargetDocumentFile(const QString &path, const GrindingTargetDocument &document,
+                            QString &error, qint64 maxBytes = kDefaultTargetFileMaxBytes);
+/** @brief 读取并校验目标文档；失败时清空输出且不改动文件。 */
+bool loadTargetDocumentFile(const QString &path, GrindingTargetDocument &document,
+                            QString &error, qint64 maxBytes = kDefaultTargetFileMaxBytes);
 
 /** @brief 点云内容摘要，用于目标恢复和版本绑定。 */
 QString pointCloudDigest(const BackendPointCloud &cloud);

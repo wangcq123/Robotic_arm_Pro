@@ -136,6 +136,10 @@ inspection:
   stddev_multiplier: 1.5
   normal_k: 16
   normal_radius_mm: 5.0
+  # 显式质量规则集：plane_reference（平面参考）/ surface_geometry（无参考曲面局部几何）。
+  # 缺省规则与未显式选择时保持 plane_reference；曲面规则不套用平面 RMS。
+  rule_type: plane_reference
+  require_coverage: true
   min_coverage: 0.95
   min_normal_ratio: 0.9
   max_residual_mm: 1.0
