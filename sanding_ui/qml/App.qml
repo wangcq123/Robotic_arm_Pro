@@ -20,6 +20,21 @@ ApplicationWindow {
 
     readonly property bool narrowMode: width < 1100
     readonly property bool ultraWide: width >= 1920
+    property int lastNavIndex: 0
+    property string navigationNotice: ""
+
+    // 窗口失焦：撤销真实运动授权并请求停止；未确认前不把隐藏页面当作已停止。
+    onActiveChanged: {
+        if (!active)
+            RsiTrajectoryController.notifyControlContextLost("窗口失焦")
+    }
+    Connections {
+        target: RsiTrajectoryController
+        function onStatusChanged() {
+            if (!RsiTrajectoryController.running)
+                rootWindow.navigationNotice = ""
+        }
+    }
 
     color: Theme.bgCanvas
 
@@ -123,5 +138,45 @@ ApplicationWindow {
     Connections {
         target: WorkflowController
         function onPageRequested(page) { sideNav.currentIndex = page }
+    }
+    Connections {
+        target: sideNav
+        function onCurrentIndexChanged() {
+            if (rootWindow.lastNavIndex === 1 && sideNav.currentIndex !== 1) {
+                RsiTrajectoryController.notifyControlContextLost("导航离开机械臂控制页")
+                if (RsiTrajectoryController.running) {
+                    // 停止未确认：阻止离开控制页并显示当前停止状态。
+                    rootWindow.navigationNotice = RsiTrajectoryController.errorMessage
+                    sideNav.currentIndex = 1
+                    return
+                }
+            }
+            rootWindow.lastNavIndex = sideNav.currentIndex
+        }
+    }
+    Rectangle {
+        objectName: "navigationNotice"
+        visible: rootWindow.navigationNotice.length > 0
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.top: parent.top
+        anchors.topMargin: (Theme.heightTopBar + Theme.space8) * UiMetrics.uiScale
+        width: Math.min(parent.width - (Theme.heightTopBar + Theme.space8) * UiMetrics.uiScale, 560 * UiMetrics.uiScale)
+        height: navigationNoticeText.implicitHeight + 16 * UiMetrics.uiScale
+        color: Theme.bgElevated
+        border.color: Theme.statusWarning
+        border.width: 1
+        radius: Theme.radiusSmall * UiMetrics.uiScale
+        z: 100
+        Text {
+            id: navigationNoticeText
+            anchors.fill: parent
+            anchors.margins: 8 * UiMetrics.uiScale
+            text: rootWindow.navigationNotice
+            color: Theme.statusWarning
+            wrapMode: Text.Wrap
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale
+        }
     }
 }

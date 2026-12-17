@@ -629,6 +629,198 @@ rsi:
             process.waitForFinished(1000);
         }
     }
+
+    void runtimeStopConfirmTimeoutAndManualConfirm()
+    {
+        const QString executable = QDir(QCoreApplication::applicationDirPath())
+                                       .filePath(QStringLiteral("sanding_rsi_runtime"));
+        if (!QFile::exists(executable))
+            QSKIP("未构建 sanding_rsi_runtime，跳过端到端测试");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        auto writeConfig = [](const QString &path, int port) {
+            QFile config(path);
+            if (!config.open(QIODevice::WriteOnly)) return false;
+            config.write(QStringLiteral(R"(
+rsi:
+  enabled: true
+  profile_name: "sim-profile"
+  protocol_version: "v1"
+  bind_address: "127.0.0.1"
+  bind_port: %1
+  peer_address: "127.0.0.1"
+  peer_port: 0
+  cycle_ms: 4
+  feedback_timeout_ms: 200
+  permit_timeout_ms: 4000
+  stop_confirm_timeout_ms: 300
+  session_id: 9
+  correction_mode: "relative"
+  robot_model: "KR210-R2700-2"
+  profile_hash: "sim-hash"
+  limits:
+    axis:
+      - {min: -1000, max: 1000, max_velocity: 1000, max_acceleration: 5000, max_jerk: 0}
+      - {min: -1000, max: 1000, max_velocity: 1000, max_acceleration: 5000, max_jerk: 0}
+      - {min: -1000, max: 1000, max_velocity: 1000, max_acceleration: 5000, max_jerk: 0}
+      - {min: -1000, max: 1000, max_velocity: 1000, max_acceleration: 5000, max_jerk: 0}
+      - {min: -1000, max: 1000, max_velocity: 1000, max_acceleration: 5000, max_jerk: 0}
+      - {min: -1000, max: 1000, max_velocity: 1000, max_acceleration: 5000, max_jerk: 0}
+)").arg(port).toUtf8());
+            config.close();
+            return true;
+        };
+        auto toJson = [](const QVariant &value) {
+            if (value.userType() == qMetaTypeId<QJsonObject>()) return value.toJsonObject();
+            return QJsonObject::fromVariantMap(value.toMap());
+        };
+        auto sendAndWait = [](RsiRuntimeClient &client, const QString &command,
+                              const QJsonObject &args, QSignalSpy &responses,
+                              QString &error) {
+            const int before = responses.count();
+            if (!client.sendCommand(command, args, error)) return QList<QVariant>();
+            for (int i = 0; i < 300 && responses.count() <= before; ++i) QTest::qWait(10);
+            if (responses.count() <= before) return QList<QVariant>();
+            return responses.last();
+        };
+        auto hasStatusState = [&](QSignalSpy &events, const QString &state) {
+            for (int i = 0; i < events.count(); ++i) {
+                if (events.at(i).at(0).toString() != QStringLiteral("status")) continue;
+                if (toJson(events.at(i).at(1)).value(QStringLiteral("state")).toString() == state)
+                    return true;
+            }
+            return false;
+        };
+        auto hasFaultCode = [&](QSignalSpy &events, const QString &code) {
+            for (int i = 0; i < events.count(); ++i) {
+                if (events.at(i).at(0).toString() != QStringLiteral("fault")) continue;
+                if (toJson(events.at(i).at(1)).value(QStringLiteral("code")).toString() == code)
+                    return true;
+            }
+            return false;
+        };
+        auto hasCompletedEvent = [&](QSignalSpy &events) {
+            for (int i = 0; i < events.count(); ++i)
+                if (events.at(i).at(0).toString() == QStringLiteral("completed")) return true;
+            return false;
+        };
+        const QString trajectoryFile = dir.filePath(QStringLiteral("trajectory.json"));
+        {
+            QFile file(trajectoryFile);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(makeTrajectoryJson(true, true));
+        }
+        auto startSequence = [&](RsiRuntimeClient &client, QSignalSpy &responses) {
+            QString error;
+            QFile file(trajectoryFile);
+            if (!file.open(QIODevice::ReadOnly)) return false;
+            const QByteArray json = file.readAll();
+            file.close();
+            auto response = sendAndWait(client, QStringLiteral("load"),
+                                        {{QStringLiteral("name"), QStringLiteral("demo")},
+                                         {QStringLiteral("trajectory"), QString::fromUtf8(json)}},
+                                        responses, error);
+            if (response.isEmpty() || response.at(1).toString() != QStringLiteral("ok")) return false;
+            response = sendAndWait(client, QStringLiteral("prepare"), {}, responses, error);
+            if (response.isEmpty() || response.at(1).toString() != QStringLiteral("ok")) return false;
+            const QJsonObject permit{
+                {QStringLiteral("source"), QStringLiteral("hmi")},
+                {QStringLiteral("session_id"), 9.0},
+                {QStringLiteral("expires_in_ms"), 4000.0},
+                {QStringLiteral("profile_hash"), QStringLiteral("sim-hash")}};
+            response = sendAndWait(client, QStringLiteral("start"),
+                                   {{QStringLiteral("permit"), permit}}, responses, error);
+            return !response.isEmpty() && response.at(1).toString() == QStringLiteral("ok");
+        };
+
+        // 1) 最后目标发送后缺少机器人停止确认：保持 PendingStop，超时锁定 STOP_UNCONFIRMED，不报告完成。
+        {
+            const QString configPath = dir.filePath(QStringLiteral("device1.yaml"));
+            QVERIFY(writeConfig(configPath, 56241));
+            RsiRuntimeClient client;
+            const QString serverName = QStringLiteral("tst_rsi_stop_%1").arg(QCoreApplication::applicationPid());
+            QString error;
+            QVERIFY2(client.startServer(serverName, executable,
+                                        {QStringLiteral("--server"), serverName,
+                                         QStringLiteral("--config"), configPath,
+                                         QStringLiteral("--simulator")}, error),
+                     qPrintable(error));
+            QTRY_VERIFY_WITH_TIMEOUT(client.isConnected(), 5000);
+            QSignalSpy responses(&client, &RsiRuntimeClient::responseReceived);
+            QSignalSpy events(&client, &RsiRuntimeClient::eventReceived);
+            // 关闭自动停止确认，模拟机器人未确认停止。
+            auto response = sendAndWait(client, QStringLiteral("sim_set_auto_stop_confirm"),
+                                        {{QStringLiteral("enabled"), false}}, responses, error);
+            QVERIFY(!response.isEmpty());
+            QCOMPARE(response.at(1).toString(), QStringLiteral("ok"));
+            QVERIFY2(startSequence(client, responses), qPrintable(error));
+            for (int i = 0; i < 300 && !hasStatusState(events, QStringLiteral("PENDING_STOP")); ++i)
+                QTest::qWait(20);
+            QVERIFY(hasStatusState(events, QStringLiteral("PENDING_STOP")));
+            QVERIFY(!hasCompletedEvent(events)); // 到达最后目标不等于完成，必须等待停止确认。
+            for (int i = 0; i < 200 && !hasFaultCode(events, QStringLiteral("STOP_UNCONFIRMED")); ++i)
+                QTest::qWait(20);
+            QVERIFY(hasFaultCode(events, QStringLiteral("STOP_UNCONFIRMED")));
+            QVERIFY(!hasCompletedEvent(events));
+            response = sendAndWait(client, QStringLiteral("permit_renew"),
+                                   {{QStringLiteral("source"), QStringLiteral("hmi")},
+                                    {QStringLiteral("session_id"), 9.0},
+                                    {QStringLiteral("profile_hash"), QStringLiteral("sim-hash")},
+                                    {QStringLiteral("expires_in_ms"), 2000.0}},
+                                   responses, error);
+            QVERIFY(!response.isEmpty());
+            QCOMPARE(response.at(1).toString(), QStringLiteral("error"));
+            QCOMPARE(response.at(2).toString(), QStringLiteral("PERMIT_EXPIRED"));
+            response = sendAndWait(client, QStringLiteral("reset"), {}, responses, error);
+            QVERIFY(!response.isEmpty());
+            QCOMPARE(response.at(1).toString(), QStringLiteral("ok"));
+            QCOMPARE(toJson(response.at(3)).value(QStringLiteral("state")).toString(),
+                     QStringLiteral("LOADED"));
+            const QJsonObject permit{
+                {QStringLiteral("source"), QStringLiteral("hmi")},
+                {QStringLiteral("session_id"), 9.0},
+                {QStringLiteral("expires_in_ms"), 4000.0},
+                {QStringLiteral("profile_hash"), QStringLiteral("sim-hash")}};
+            response = sendAndWait(client, QStringLiteral("start"),
+                                   {{QStringLiteral("permit"), permit}}, responses, error);
+            QVERIFY(!response.isEmpty());
+            QCOMPARE(response.at(2).toString(), QStringLiteral("NOT_PREPARED"));
+            client.stopServer();
+        }
+
+        // 2) 手动停止确认：只有机器人确认停止后才报告完成。
+        {
+            const QString configPath = dir.filePath(QStringLiteral("device2.yaml"));
+            QVERIFY(writeConfig(configPath, 56242));
+            RsiRuntimeClient client;
+            const QString serverName = QStringLiteral("tst_rsi_confirm_%1").arg(QCoreApplication::applicationPid());
+            QString error;
+            QVERIFY2(client.startServer(serverName, executable,
+                                        {QStringLiteral("--server"), serverName,
+                                         QStringLiteral("--config"), configPath,
+                                         QStringLiteral("--simulator")}, error),
+                     qPrintable(error));
+            QTRY_VERIFY_WITH_TIMEOUT(client.isConnected(), 5000);
+            QSignalSpy responses(&client, &RsiRuntimeClient::responseReceived);
+            QSignalSpy events(&client, &RsiRuntimeClient::eventReceived);
+            auto response = sendAndWait(client, QStringLiteral("sim_set_auto_stop_confirm"),
+                                        {{QStringLiteral("enabled"), false}}, responses, error);
+            QVERIFY(!response.isEmpty());
+            QCOMPARE(response.at(1).toString(), QStringLiteral("ok"));
+            QVERIFY2(startSequence(client, responses), qPrintable(error));
+            for (int i = 0; i < 300 && !hasStatusState(events, QStringLiteral("PENDING_STOP")); ++i)
+                QTest::qWait(20);
+            QVERIFY(hasStatusState(events, QStringLiteral("PENDING_STOP")));
+            QTest::qWait(60);
+            QVERIFY(!hasCompletedEvent(events));
+            response = sendAndWait(client, QStringLiteral("sim_confirm_stop"), {}, responses, error);
+            QVERIFY(!response.isEmpty());
+            QCOMPARE(response.at(1).toString(), QStringLiteral("ok"));
+            for (int i = 0; i < 200 && !hasCompletedEvent(events); ++i) QTest::qWait(20);
+            QVERIFY(hasCompletedEvent(events));
+            client.stopServer();
+        }
+    }
 };
 
 QTEST_MAIN(RsiCoreTest)

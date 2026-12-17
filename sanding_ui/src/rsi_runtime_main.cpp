@@ -343,6 +343,16 @@ namespace
                 handleReset(command);
                 return;
             }
+            if (command == QStringLiteral("sim_set_auto_stop_confirm"))
+            {
+                handleSimAutoStop(command, args);
+                return;
+            }
+            if (command == QStringLiteral("sim_confirm_stop"))
+            {
+                handleSimConfirmStop(command);
+                return;
+            }
             sendResponse(command, QStringLiteral("error"), QStringLiteral("UNKNOWN_COMMAND"),
                          {{QStringLiteral("message"), QStringLiteral("未知命令")}});
         }
@@ -570,6 +580,31 @@ namespace
                 return;
             }
             m_permit.expiresAtMs = m_clock.elapsed() + expiresInMs;
+            sendResponse(command, QStringLiteral("ok"), QString(), statusJson());
+        }
+
+        void handleSimAutoStop(const QString &command, const QJsonObject &args)
+        {
+            if (!m_simulatorEnabled)
+            {
+                sendResponse(command, QStringLiteral("error"), QStringLiteral("NOT_SIMULATOR"),
+                             {{QStringLiteral("message"), QStringLiteral("仅模拟器模式支持")}});
+                return;
+            }
+            const bool enabled = args.value(QStringLiteral("enabled")).toBool(true);
+            m_simulator.setAutoConfirmStop(enabled);
+            sendResponse(command, QStringLiteral("ok"), QString(), statusJson());
+        }
+
+        void handleSimConfirmStop(const QString &command)
+        {
+            if (!m_simulatorEnabled)
+            {
+                sendResponse(command, QStringLiteral("error"), QStringLiteral("NOT_SIMULATOR"),
+                             {{QStringLiteral("message"), QStringLiteral("仅模拟器模式支持")}});
+                return;
+            }
+            m_simulator.confirmStop();
             sendResponse(command, QStringLiteral("ok"), QString(), statusJson());
         }
 

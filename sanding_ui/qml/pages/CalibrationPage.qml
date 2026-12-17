@@ -9,6 +9,7 @@ import "../dialogs"
 Item {
     id: calibrationPage
     property bool sceneActivated: false
+    property int lastTabIndex: 0
 
     // RSI 视为已同步：以真实连接状态为准，绑定成功不等于就绪。
     readonly property bool rsiSynchronized: MachineController.connectionState === "CONNECTED"
@@ -426,6 +427,15 @@ Item {
                         wrapMode: Text.Wrap
                         font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
                     }
+                    Text {
+                        objectName: "rsiControlError"
+                        Layout.fillWidth: true
+                        visible: RsiTrajectoryController.errorMessage.length > 0
+                        text: RsiTrajectoryController.errorMessage
+                        color: Theme.statusWarning
+                        wrapMode: Text.Wrap
+                        font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
+                    }
 
                     RowLayout {
                         Layout.fillWidth: true
@@ -538,4 +548,19 @@ Item {
                  + CameraController.vendorName(pendingVendor) + "，是否继续？"
         onAccepted: CameraController.vendor = pendingVendor
     }
+    // 离开机械臂控制标签：撤销授权并请求停止；未确认停止前阻止离开并显示状态。
+    Connections {
+        target: calibrationTabs
+        function onCurrentIndexChanged() {
+            if (calibrationPage.lastTabIndex === 2 && calibrationTabs.currentIndex !== 2) {
+                RsiTrajectoryController.notifyControlContextLost("离开机械臂控制标签")
+                if (RsiTrajectoryController.running) {
+                    calibrationTabs.currentIndex = 2
+                    return
+                }
+            }
+            calibrationPage.lastTabIndex = calibrationTabs.currentIndex
+        }
+    }
+
 }

@@ -330,3 +330,12 @@ V1.4.1：修复标定对话框首次打开时步骤面板塌缩/内容溢出，�
 - [x] EKI 许可撤销/输入失效自动发送 `STOP` 并等待操作终态确认；会话断开/故障撤销许可与所有权；`RsiSimulator` 重启清理停止标记。
 - [x] 新增 `runtimePermitRenewRevokeAndDisconnect`、`rsiControllerOwnershipPermitAndRevocation`、`machineEkiMotionOwnershipAndPermitGate` 与许可门禁扩展回归；`ctest` 5/5（122 通过、2 跳过）。
 - [ ] 停止永不确认注入与看门狗端到端测试、窗口失焦/页面离开停止 QML 接线、EKI 工具/负载读回事务与现场授权验收仍待实施。
+
+
+## V1.15.16 RSI 停止确认与生命周期停止（2026-12-17）
+
+- [x] 运行进程新增仅模拟器可用的停止确认注入命令；验证最后目标/停止请求未获机器人确认时保持 PendingStop、超时锁 STOP_UNCONFIRMED 且不报告完成，手动确认后才报告完成。
+- [x] `RsiTrajectoryController::notifyControlContextLost` 统一失焦/离开：撤销真实许可、跨进程请求停止、设置未确认状态说明；运行中未确认停止前不显示已停止。
+- [x] QML 生命周期接线：`App.qml` 窗口失焦与导航离开调用停止方法，运行未确认时阻止离开并显示状态提示；`CalibrationPage.qml` 控制标签离开同样阻止并显示错误状态。
+- [x] 新增 `runtimeStopConfirmTimeoutAndManualConfirm` 与控制器失焦停止回归；`ctest` 5/5（123 通过、2 跳过），QML 令牌/三档布局与 `qmllint` 通过。
+- [ ] 真实窗口管理器失焦/机器人端看门狗与现场验收、EKI 工具/负载读回事务（6.5）与阶段 6 控件接线仍待实施。

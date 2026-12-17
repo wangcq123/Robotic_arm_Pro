@@ -782,7 +782,10 @@ rsi:
         safety.updateRealInputs(true, true, false, true, 0.0, 20.0, true);
         rsi.startTrajectory();
         QTRY_VERIFY_WITH_TIMEOUT(rsi.running(), 2000);
-        safety.updateRealInputs(true, true, false, true, 0.0, 20.0, false);
+        // 窗口失焦/离开控制区域：撤销许可并跨进程请求停止，未确认前不报告已停止。
+        rsi.notifyControlContextLost(QStringLiteral("窗口失焦"));
+        QVERIFY(rsi.errorMessage().contains(QStringLiteral("停止")));
+        QVERIFY(!safety.realMotionAllowed());
         QTRY_VERIFY_WITH_TIMEOUT(rsi.runtimeState() == QStringLiteral("STOPPED")
                                      || rsi.runtimeState() == QStringLiteral("PENDING_STOP"), 3000);
         QTRY_VERIFY_WITH_TIMEOUT(rsi.runtimeState() == QStringLiteral("STOPPED"), 3000);

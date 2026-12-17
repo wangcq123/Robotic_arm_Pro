@@ -642,6 +642,25 @@ namespace sanding_ui
         emit statusChanged();
     }
 
+    void RsiTrajectoryController::notifyControlContextLost(const QString &reason)
+    {
+        if (m_runtimeState != QStringLiteral("RUNNING")
+            && m_runtimeState != QStringLiteral("PENDING_STOP")
+            && m_runtimeState != QStringLiteral("PREPARED"))
+            return;
+        m_permitRenewTimer.stop();
+        const QString detail = reason.trimmed().isEmpty() ? QStringLiteral("控制上下文失去")
+                                                          : reason.trimmed();
+        if (m_safety)
+            m_safety->revokeRealMotionPermit(detail);
+        if (m_client && m_client->isConnected())
+            sendCommand(QStringLiteral("revoke"),
+                        QJsonObject{{QStringLiteral("reason"), detail}});
+        m_errorMessage = QStringLiteral("离开控制区域或窗口失焦（%1）：已撤销许可并请求停止，"
+                                        "等待机器人停止确认").arg(detail);
+        emit statusChanged();
+    }
+
     void RsiTrajectoryController::setError(const QString &code, const QString &message)
     {
         m_errorMessage = message.isEmpty() ? code : message;

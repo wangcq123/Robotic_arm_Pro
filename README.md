@@ -352,6 +352,7 @@ CMake 会补充当前用户 `anaconda3/envs/qt515`、`miniconda3/envs/qt515` 的
 | 2026-12-16 | V1.15.13 | 打磨目标 P3.1–P3.7：显式质量规则集 plane_reference/surface_geometry（无参考面不计算覆盖率、要求覆盖阻断、不自动切换规则）；目标局部质量与批次确认/规划接收端复核；有界原子目标文件保存/恢复（不保存或恢复确认）；编辑/规则变化撤销确认，撤销/重做不恢复；新增纯计算/文件 IO/控制器/接收端回归 |
 | 2026-12-16 | V1.15.14 | 自动合模线/毛刺线 P2.1–P2.6：独立搜索范围/复用选面（不改写 ROI）、局部几何证据与有界追踪/分支拆分/缺口不架桥；候选审核（接受转草稿保留自动来源、排除、截取、手动编辑衔接）；异步取消/失效/不定进度；新增识别纯计算/控制器/布局回归 |
 | 2026-12-17 | V1.15.15 | 双协议安全所有权与短期许可：单调时效与许可上限/续期绑定；RSI 跨进程续期/撤销/IPC 断开停止/复位重新准备；EKI STEP/SET_TOOL 许可与所有权门禁及撤销自动 STOP；模拟器重启清理停止标记；新增 RSI/EKI/控制器回归 |
+| 2026-12-17 | V1.15.16 | RSI/EKI 停止确认与生命周期停止：模拟器停止确认注入验证未确认超时锁故障、确认后才完成；`notifyControlContextLost` 统一失焦/离开撤销与停止请求；App 窗口失焦/导航离开与控制标签切换阻止未确认离开并显示状态；新增停止确认超时与手动确认回归 |
 
 ## V1.6 修复验证与运行
 
@@ -398,7 +399,8 @@ ctest --test-dir build/qt515-priority-fixes --output-on-failure
 - 唯一运动操作所有权：RSI 启动与 EKI `STEP`/`SET_TOOL` 共用同一所有权；冲突请求被拒绝并说明当前所有者，不排队；停止请求优先且不受所有权阻断。
 - RSI：控制器按短期许可运行并用新鲜输入半周期续期；许可/输入变化或报警时向独立 `sanding_rsi_runtime` 发送跨进程 `revoke` 请求停止，以机器人停止确认后进入停止态；IPC 客户端断开时运行进程立即请求停止并保持 `PendingStop`；复位后回到 `LOADED` 需重新准备与新许可，不自动续跑。
 - EKI：`MachineController` 关联 `SafetyController` 后 `STEP`/`SET_TOOL` 要求真实许可与唯一所有权；许可撤销/输入失效自动发送 `STOP` 并等待操作终态确认，停止/完成/拒绝/断开释放所有权。
-- 回归：`tst_rsi::runtimePermitRenewRevokeAndDisconnect`（许可续期绑定、跨进程撤销、复位不自动续跑、IPC 断开停止）、`tst_workflow::rsiControllerOwnershipPermitAndRevocation`（所有权、短期许可、撤销停止）、`machineEkiMotionOwnershipAndPermitGate`（EKI 许可/所有权门禁与撤销 STOP）以及 `rsiRealMotionPermitGating` 扩展。仍为离线 loopback，未替代现场机器人端工程与真实运动验收。
+- 停止确认与生命周期（V1.15.16）：运行进程在最后目标发送后仍须等待机器人停止确认；仅模拟器可注入 `sim_set_auto_stop_confirm`/`sim_confirm_stop` 验证未确认时超时锁定 `STOP_UNCONFIRMED` 且不报告完成，确认后才报告完成。`RsiTrajectoryController::notifyControlContextLost` 统一处理窗口失焦、导航离开与控制标签切换：撤销许可、跨进程请求停止并保持未确认状态；`App.qml` 与 `CalibrationPage.qml` 在运行未确认时阻止离开并显示状态提示。
+- 回归：`tst_rsi::runtimePermitRenewRevokeAndDisconnect`（许可续期绑定、跨进程撤销、复位不自动续跑、IPC 断开停止）、`runtimeStopConfirmTimeoutAndManualConfirm`（最后目标/手动停止确认、超时锁故障、复位重新准备）、`tst_workflow::rsiControllerOwnershipPermitAndRevocation`（所有权、短期许可、撤销停止、失焦离开停止）、`machineEkiMotionOwnershipAndPermitGate`（EKI 许可/所有权门禁与撤销 STOP）以及 `rsiRealMotionPermitGating` 扩展。仍为离线 loopback，未替代现场机器人端工程与真实运动验收。
 
 ## 在线与离线结构光点云处理（V1.14）
 

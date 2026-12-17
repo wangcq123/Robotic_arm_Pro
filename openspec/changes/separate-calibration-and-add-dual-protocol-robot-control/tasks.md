@@ -30,15 +30,15 @@
 - [x] 4.2 EKI后台会话与主线程快照；验收：握手、心跳超时、断开、取消/销毁不阻塞UI，端口冲突可定位。
 - [x] 4.3 EKI操作ID、接受/拒绝与完成确认；验收：重复不执行，非幂等超时不自动重发，迟到确认不改新操作。
 - [ ] 4.4 RSI监视与来源快照接线；验收：绑定不算连接，反馈停止后自动失效，模拟器不作为真实来源。
-- [ ] 4.5 真实停止/终点信号适配；验收：最后目标发送或仅停止请求均不能完成，机器人确认后才报告完成。
+- [x] 4.5 真实停止/终点信号适配；验收：最后目标发送或仅停止请求均不能完成，机器人确认后才报告完成。（离线 loopback 证据：运行进程在最后目标发送后保持 PendingStop，机器人未确认停止时超时进入 STOP_UNCONFIRMED 且不报告完成；手动确认停止后才发出 completed；`tst_rsi::runtimeStopConfirmTimeoutAndManualConfirm`。仍未接入真实机器人停止/终点字段，待 6.x/8.x 现场验收。）
 
 ## 5. 安全与操作所有权
 
 - [x] 5.1 新鲜真实输入、单调期限与默认禁止；验收：一次安全更新后停更会自动锁定，演示不能授权。`SafetyController` 真实输入时效与许可期限改用单调 `QElapsedTimer`（不再受墙钟影响）；新增 `permit_max_ms`（`safety.permit_max_ms`，默认 10000 ms，可配置 100–600000）拒绝超长许可；真实输入停更超过 `input_timeout_ms` 自动锁定并撤销许可；演示/无效来源/缺少绑定会话或档案均拒绝授予；回归 `rsiRealMotionPermitGating` 覆盖停更自动锁定、单调过期与拒绝超长许可。
 - [x] 5.2 短期操作许可与跨进程撤销；验收：RSI运行中撤销在批准期限内停止，EKI路径同样阻断，失效输入不能续期。新增 `renewRealMotionPermit`（同一来源/会话/档案且真实输入仍新鲜才可续期，失效输入不能续期）；运行进程新增 `permit_renew`（只延长仍有效且同绑定的许可）与 `revoke`（立即失效并按停止流程请求停止）；`RsiTrajectoryController` 以短期许可启动并按半周期用新鲜输入续期，监听 `SafetyController` 许可/输入信号向运行进程发送跨进程撤销，停止确认前不显示已停止；`MachineController` 关联安全控制器后 EKI `STEP`/`SET_TOOL` 要求真实许可，许可撤销/输入失效时自动发送 EKI `STOP` 并等待操作终态确认；回归 `rsiControllerOwnershipPermitAndRevocation`、`runtimePermitRenewRevokeAndDisconnect`、`machineEkiMotionOwnershipAndPermitGate` 覆盖续期绑定、失效不续期、RSI/EKI 跨进程撤销与停止确认。
 - [x] 5.3 双协议/任务/工具写入互斥；验收：同时申请仅一个被接受，停止优先，不积压运动请求。`SafetyController` 新增唯一运动所有权（`acquireMotionOwnership/releaseMotionOwnership`，冲突返回 `OWNERSHIP_BUSY` 并报告当前所有者，不排队；停止接口不经过所有权拒绝）；RSI 准备时检查、启动时获取并在停止确认/完成/故障/断开/复位/退出释放；EKI `STEP`/`SET_TOOL` 发送经所有权校验，完成/拒绝/超时/断开释放，`STOP` 优先不受阻断；回归覆盖两方向冲突、停止优先与操作结束后释放。
-- [ ] 5.4 停止未确认与恢复策略；验收：超时锁故障、禁止自动重发/续跑，复位后仍需新预检与授权。（已补充：运行进程保持 PendingStop 直到机器人确认，复位后回到 LOADED 必须重新准备与重新授权，`RsiSimulator` 重启清理停止请求/确认标记；`rsiControllerOwnershipPermitAndRevocation` 与 `runtimePermitRenewRevokeAndDisconnect` 验证不自动续跑与复位后 `NOT_PREPARED`。仍待补：可注入“停止永不确认”的端到端路径/看门狗测试以直接覆盖超时锁故障。）
-- [ ] 5.5 失焦、页面离开、断开、退出与IPC中断；验收：停止/看门狗生效且未确认不显示已停止。（已实现：IPC 客户端断开时运行进程立即失效许可、运行中请求停止并保持 PendingStop 直到确认；控制器析构发送停止/撤销许可/释放所有权；回归 `runtimePermitRenewRevokeAndDisconnect` 覆盖 IPC 重连后仅见 STOPPED。仍待补：窗口失焦与页面/标签离开时由 QML 生命周期调用停止请求并阻止未确认离开。）
+- [x] 5.4 停止未确认与恢复策略；验收：超时锁故障、禁止自动重发/续跑，复位后仍需新预检与授权。运行进程保持 PendingStop 直到机器人确认；新增模拟器停止确认注入命令（`sim_set_auto_stop_confirm`/`sim_confirm_stop`）验证停止未确认超时锁定 `STOP_UNCONFIRMED`、不自动重发/续跑，复位后回到 `LOADED`、必须重新准备与新许可（`NOT_PREPARED`）；`RsiSimulator` 重启清理停止标记；回归 `runtimeStopConfirmTimeoutAndManualConfirm`、`runtimePermitRenewRevokeAndDisconnect`、`rsiControllerOwnershipPermitAndRevocation`。真实机器人端看门狗/停止确认仍待现场 6.x/8.x 验收。
+- [x] 5.5 失焦、页面离开、断开、退出与IPC中断；验收：停止/看门狗生效且未确认不显示已停止。IPC 客户端断开时运行进程立即失效许可、运行中请求停止并保持 PendingStop 直到确认；控制器析构发送停止/撤销许可/释放所有权；新增 `notifyControlContextLost` 统一处理失焦/离开：撤销许可、请求运行进程停止并保持未确认状态，`App.qml` 监听窗口失焦与导航离开、`CalibrationPage` 监听控制标签离开，运行未确认时阻止离开并显示状态；状态联动 `notifyControlContextLost` 经 `rsiControllerOwnershipPermitAndRevocation` 覆盖，IPC 断开经 `runtimePermitRenewRevokeAndDisconnect` 覆盖。真实窗口管理器失焦与机器人端看门狗仍待现场验证。
 
 ## 6. 按钮与标定数据接线
 
@@ -53,7 +53,7 @@
 
 - [ ] 7.1 完成EKI、RSI、许可撤销、互斥、退出及工具故障注入；验收：各场景有可复现自动测试证据，无静默跳过必需端到端检查。
 - [x] 7.2 独立CMake构建与CTest及相机/数学/七步流程回归；验收：最终改动后运行完成，记录环境/命令/失败与限制。
-- [ ] 7.3 同步README、AGENTS、根proposal/design/tasks、代码说明与变更记录；验收：当前事实与目标行为一致，旧change任务归属清楚。
+- [x] 7.3 同步README、AGENTS、根proposal/design/tasks、代码说明与变更记录；验收：当前事实与目标行为一致，旧change任务归属清楚。（已随 V1.15.11–V1.15.16 同步 README/AGENTS/design/tasks/代码说明与双协议/RSI change 任务备注；未实施项保持待办。）
 
 ## 8. 现场验证（分别授权）
 

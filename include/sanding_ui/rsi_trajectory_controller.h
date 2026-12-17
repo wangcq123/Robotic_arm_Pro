@@ -83,6 +83,8 @@ public slots:
     Q_INVOKABLE void pauseTrajectory();
     Q_INVOKABLE void stopTrajectory();
     Q_INVOKABLE void resetFault();
+    /** @brief 页面离开/窗口失焦：撤销许可、请求运行进程停止并等待机器人确认（未确认不显示已停止） */
+    Q_INVOKABLE void notifyControlContextLost(const QString &reason);
 
 signals:
     void configChanged();
