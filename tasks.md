@@ -405,3 +405,13 @@ V1.4.1：修复标定对话框首次打开时步骤面板塌缩/内容溢出，�
 - [x] 测试：新增 `tst_grinding_collision` 7 项；`ctest` 9/9（167 通过、2 跳过），`qmllint` 既有界面检查通过。
 - [x] 文档同步并合并主规格 `openspec/specs/grinding-collision-check/spec.md`、归档 change。
 - [ ] 未决：控制器/流程/界面接入、真实场景网格与安全距离现场冻结、V1.20 轨迹定时与三维预检、V1.21–V1.23 现场相关/力控主轴执行/质检追溯；保持 `hardwareValidated=false`。
+
+
+## V1.20–V1.23 轨迹定时/非接触验收/力控主轴执行/质检追溯（roadmap V1.20–V1.23，2026-12-17）
+
+- [x] V1.20 `timed_grinding_preview`：时间轴周期量化与工艺速度偏差/总工时、离散+插补中间量+全段碰撞预检（轴/时间/约束/对象对）、只读定时播放器同时间戳与摘要稳定、预检报告摘要差异失效与演示不可用于实机、预览请求门控取消/迟到隔离；`tst_timed_preview` 7 项。
+- [x] V1.21 `kuka_noncontact_qualification`：联调资料冻结缺项、只读反馈偏差/过期/无运动、互斥与停止时序/未确认锁定/重连不续跑/竞争拒绝、周期性能阈值、现场试验授权/主轴关闭/专用无接触预检门禁、非接触结论签署且不批准接触加工；`tst_kuka_qualification` 7 项。
+- [x] V1.22 `grinding_execution_loop`：六维力补偿/失效非零力、力控包络失触/超力/补偿越界停止锁定、主轴反馈门禁、真实许可故障复位不自动启动、反馈匹配推进、中断恢复不自动续跑、独立接触验收；`tst_grinding_execution_loop` 9 项。
+- [x] V1.23 `grinding_inspection_trace`：复扫失配拒绝、偏差图正负方向/超差/未知不计合格、能力区分、生产证据原子保存/重开/摘要、返修建议关联草稿不自动执行；`tst_grinding_inspection_trace` 6 项。
+- [x] 全部新增模块回归；`ctest` 13/13（196 通过、2 跳过），`qmllint` 与 `openspec validate --all --strict` 通过；主规格均合并并归档；四阶段均为纯离线模块，未接入控制器/界面或真实设备，保持 `hardwareValidated=false`。
+- [ ] 后续现场事项：真实设备档案/联调资料冻结与授权、只读/停止/性能压力试验、真实力传感器/主轴/机器人执行接入、独立计量样件验收、现场签署与授权验收（独立执行，不以软件测试替代）。

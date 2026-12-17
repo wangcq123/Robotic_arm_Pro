@@ -1,6 +1,6 @@
 # 免示教打磨开发计划 V1.16–V1.23
 
-2026-12-17 · 规划基线 V1.15.19 · V1.16–V1.19 已实施、主规格合并并归档（离线软件验证，不含真实下发/现场验收）；V1.20–V1.23 待开发。版本表示建议顺序，未承诺工期。
+2026-12-17 · 规划基线 V1.15.19 · V1.16–V1.23 全部阶段已实施、主规格合并并归档（离线软件/记录/门禁验证；现场授权、真实设备接入与现场验收未执行，`hardwareValidated=false`）。版本表示建议顺序，未承诺工期。
 
 ## 里程碑与交接
 
@@ -12,10 +12,10 @@
 |[V1.17 工件定位与工具姿态（已实施归档）](../specs/grinding-tool-poses/spec.md)|基座系 TCP 与法兰位姿序列|已归档（离线验证，`hardwareValidated=false`）|[grinding-tool-poses](../specs/grinding-tool-poses/spec.md)|
 |[V1.18 机械臂连续运动学（已实施归档）](../specs/kr210-joint-path/spec.md)|未定时六轴路径|已归档（离线验证，`hardwareValidated=false`）|[kr210-joint-path](../specs/kr210-joint-path/spec.md)|
 |[V1.19 碰撞检测与空行程避障（已实施归档）](../specs/grinding-collision-check/spec.md)|经几何复核的关节路径|已归档（离线验证，`hardwareValidated=false`；待控制器接入）|[grinding-collision-check](../specs/grinding-collision-check/spec.md)|
-|[V1.20 轨迹定时与三维预检](changes/simulate-timed-grinding-trajectories/proposal.md)|带时间戳的离线预检包|[任务清单](changes/simulate-timed-grinding-trajectories/tasks.md)|[timed-grinding-preview](changes/simulate-timed-grinding-trajectories/specs/timed-grinding-preview/spec.md)|
-|[V1.21 机器人非接触联调与验收](changes/qualify-kuka-noncontact-integration/proposal.md)|限定档案的非接触验收记录|[任务清单](changes/qualify-kuka-noncontact-integration/tasks.md)|[kuka-noncontact-qualification](changes/qualify-kuka-noncontact-integration/specs/kuka-noncontact-qualification/spec.md)|
-|[V1.22 力控、主轴与任务执行](changes/integrate-force-spindle-execution/proposal.md)|可追溯的实际加工记录|[任务清单](changes/integrate-force-spindle-execution/tasks.md)|[grinding-execution-loop](changes/integrate-force-spindle-execution/specs/grinding-execution-loop/spec.md)|
-|[V1.23 打磨后质检与生产追溯](changes/trace-grinding-inspection-results/proposal.md)|质量报告与待审核返修建议|[任务清单](changes/trace-grinding-inspection-results/tasks.md)|[grinding-inspection-trace](changes/trace-grinding-inspection-results/specs/grinding-inspection-trace/spec.md)|
+|[V1.20 轨迹定时与三维预检（已实施归档）](../specs/timed-grinding-preview/spec.md)|带时间戳的离线预检包|已归档（离线验证，`hardwareValidated=false`）|[timed-grinding-preview](../specs/timed-grinding-preview/spec.md)|
+|[V1.21 机器人非接触联调与验收（已实施归档）](../specs/kuka-noncontact-qualification/spec.md)|限定档案的非接触验收记录|已归档（离线记录/门禁，现场未执行）|[kuka-noncontact-qualification](../specs/kuka-noncontact-qualification/spec.md)|
+|[V1.22 力控、主轴与任务执行（已实施归档）](../specs/grinding-execution-loop/spec.md)|可追溯的实际加工记录|已归档（离线逻辑，未接真实设备）|[grinding-execution-loop](../specs/grinding-execution-loop/spec.md)|
+|[V1.23 打磨后质检与生产追溯（已实施归档）](../specs/grinding-inspection-trace/spec.md)|质量报告与待审核返修建议|已归档（离线逻辑，独立计量验收待现场）|[grinding-inspection-trace](../specs/grinding-inspection-trace/spec.md)|
 
 ## 阶段决策与退出条件
 

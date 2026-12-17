@@ -360,6 +360,10 @@ CMake 会补充当前用户 `anaconda3/envs/qt515`、`miniconda3/envs/qt515` 的
 | 2026-12-17 | V1.17 | 工件定位与工具姿态（roadmap V1.17）：新增 `grinding_tool_poses` 纯离线模块（`RigidPose` 方向/单位/正交校验、双安装坐标链正反变换与基准点误差、标定来源缺失/时间失配/四点法缺姿态不零旋转补齐、工具几何倾角/偏置/磨损补偿与反算接触点及姿态跳变段号、显式约定控制柜姿态往返实际旋转误差与奇异边界/连续四元数、工件移动残差/基座版本监测与历史复用拒绝）；`PlanningController` 异步工具位姿/同源置信/过期结果丢弃/工件定位与标定失效；Workflow 撤销下游确认；新增 `tst_grinding_tool_poses` 7 项与控制器回归，`ctest` 7/7（153 通过、2 跳过）；主规格合并并归档；不含多视角/CAD 配准/真实下发，`hardwareValidated=false` |
 | 2026-12-17 | V1.18 | KR210 连续运动学（roadmap V1.18）：新增 `kr210_kinematics` 纯离线模块（冻结 DH 模型档案缺项阻断/有界原子文件、各连杆/法兰/工具正解与位置/旋转残差分别报告、数值几何雅可比多组逆解及轴序/构型/回代误差/限位/奇异标记、连续路径按起始构型跨段筛选、不可达/软限位/奇异/腕部跳变/不连续标记首个异常段且不输出截断路径、模型/工具/路径/起始快照摘要与交接拒绝重算依赖）；`PlanningController` 异步关节路径、档案/起始构型/取消/失效/交接检查；新增 `tst_kr210_kinematics` 7 项与控制器回归，`ctest` 8/8（160 通过、2 跳过）；主规格合并归档；不含避障/定时/真实下发，`hardwareValidated=false` |
 | 2026-12-17 | V1.19 | 碰撞检测与空行程避障（roadmap V1.19）：新增 `grinding_collision_check` 纯离线模块（版本化场景/机器人几何与网格合法性校验缺项列出、未知空间不通过；保守细分插值全段碰撞与自碰、盒/球/胶囊/网格最小间距证据/对象对/段号/违规区间；授权工具接触与主轴外壳/越界异常干涉；空行程绕行点搜索保持接触轨迹并重验连续性与全段碰撞；环境变更/预算/无解/取消拒绝且禁止直连端点回退）；新增 `tst_grinding_collision` 7 项，`ctest` 9/9（167 通过、2 跳过）；主规格合并归档；不含现场安全距离认证/真实下发，`hardwareValidated=false` |
+| 2026-12-17 | V1.20 | 轨迹定时与三维预检（roadmap V1.20）：新增 `timed_grinding_preview` 纯离线模块（设备周期量化时间轴/工艺速度偏差与总工时/约束拒绝、离散点+插补中间量限值与全段碰撞最终预检、轴/时间区间/约束/对象对证据、只读定时播放器同时间戳联动且摘要不变、预检报告绑定摘要与新旧差异失效/演示不可用于实机、预览请求门控取消旧请求且迟到结果不刷新）；新增 `tst_timed_preview` 7 项，`ctest` 13/13（196 通过、2 跳过）；主规格合并归档；不含实机下发，`hardwareValidated=false` |
+| 2026-12-17 | V1.21 | 机器人非接触联调与验收（roadmap V1.21）：新增 `kuka_noncontact_qualification` 纯离线模块（联调资料缺项/版本/评审冻结、只读反馈偏差/过期且无运动下发、互斥/停止时序/未确认锁定/重连不续跑/竞争拒绝证据、周期性能分位/迟到丢包阈值评估、现场试验授权/主轴关闭/专用无接触预检门禁、非接触结论签署记录且不批准接触加工）；新增 `tst_kuka_qualification` 7 项，`ctest` 13/13（196 通过、2 跳过）；主规格合并归档；现场授权/试验未执行，`hardwareValidated=false` |
+| 2026-12-17 | V1.22 | 力控、主轴与任务执行（roadmap V1.22）：新增 `grinding_execution_loop` 纯离线模块（六维力零点/重力/坐标补偿及失效不作为零力、力控包络跟踪/失触/超力/补偿越界停止并锁定、主轴反馈过期/未达/报警禁止接触、真实许可未知拒绝/失效撤销故障/复位不自动启动、按反馈匹配当前操作推进并记录段号工艺数据、中断恢复显示段差异并要求工件核对/重新预检/新授权且不自动续跑、全证据不齐不标生产可用的独立接触验收记录）；新增 `tst_grinding_execution_loop` 9 项，`ctest` 13/13（196 通过、2 跳过）；主规格合并归档；未接入真实设备，`hardwareValidated=false` |
+| 2026-12-17 | V1.23 | 打磨后质检与生产追溯（roadmap V1.23）：新增 `grinding_inspection_trace` 纯离线模块（前后工件/基准区残差匹配拒绝、参考面偏差图正负方向/超差面积/遮挡未知区不计合格、检测能力区分不虚报尺寸/粗糙度、生产证据原子保存重开与摘要/字段校验、返修建议条件评审生成关联原任务草稿且保留原报告/需重新确认预检/不自动执行）；新增 `tst_grinding_inspection_trace` 6 项，`ctest` 13/13（196 通过、2 跳过）；主规格合并归档；独立计量样件验收/真实执行待现场，`hardwareValidated=false` |
 
 ## V1.6 修复验证与运行
 
@@ -424,6 +428,46 @@ ctest --test-dir build/qt515-priority-fixes --output-on-failure
 - 仅在机器人操作 `COMPLETED` 且周期读回与请求一致（≤1e-3）时更新 `toolFrame/toolLoad/toolVersion` 并标记 `VERIFIED`。机器人拒绝、指令超时、读回不一致/缺失或会话断开统一进入 `UNKNOWN`：保持旧值不冒充生效，阻止新的工具写入以及 RSI/EKI 运动准备；`acknowledgeToolReadback()` 仅能用当前有效周期读回显式恢复（无有效读回时拒绝）。
 - 设备标定页 TCP“应用”在 EKI 已同步时改走工具事务，未接受则报错且不本地假成功；离线未连接保持原演示骨架并标注演示。控制标签显示工具事务状态、工具版本与未知告警。
 - 回归：`tst_eki::protocolToolReadbackValidation`（读回编解码/缺字段/重复/越界）与 `tst_workflow::machineEkiToolTransactionReadbackAndUnknownLock`（确认读回生效、读回不符/机器人拒绝/反馈中断超时转未知、未知阻断 EKI/RSI 运动准备、显式恢复）；`ctest` 5/5（127 通过、2 跳过）。仍为离线 loopback，真实 EKI 机器人端工具槽位/读回与现场验收待确认。
+
+## 轨迹定时与三维预检（V1.20，2026-12-17）
+
+- 新增 `include/sanding_ui/timed_grinding_preview.h`、`sanding_ui/src/timed_grinding_preview.cpp`（纯离线，不含实机下发）：
+  - `planTimedTrajectory` 按设备周期量化时间轴、校验运动限值与工艺速度目标，输出严格递增采样、速度偏差、总工时及按约束/轴的拒绝问题。
+  - `runTimedPreflight` 复核离散点与插补中间量（位置/速度/加速度/加加速度）及全段碰撞（复用 V1.19），逐项记录轴、时间区间、约束或对象对/段号；任一失败/场景不完整/环境变化不导出通过结论。
+  - `TimedTrajectoryPlayer` 播放/暂停/拖动/单步/倍率均按同一时间戳采样关节、段映射与工具位姿，原始摘要不变。
+  - `createTimedPreflightReport`/`validateTimedPreflightReport` 绑定轨迹/工具/场景/限值/算法摘要，变更时报告失效并列出新旧摘要差异；演示/离线报告恒定不可用于实机。
+  - `TimedPreviewRequestGate` 在切换任务/关闭页面/新请求时取消旧请求，迟到结果不能刷新新任务。
+- 回归 `tst_timed_preview` 7 项；`ctest` 13/13（196 通过、2 跳过）。当前为纯离线模块，未接入控制器/界面或实机下发。
+
+## 机器人非接触联调与验收（V1.21，2026-12-17）
+
+- 新增 `include/sanding_ui/kuka_noncontact_qualification.h`、`sanding_ui/src/kuka_noncontact_qualification.cpp`（纯离线记录/门禁，不执行现场操作）：
+  - 冻结联调资料逐项检查型号/控制柜/选件/工程备份/恢复证据/协议适配记录及版本评审；缺项或仅模拟资料阻止升级。
+  - 只读反馈核对轴序、单位、坐标、法兰来源与年龄，记录偏差和过期行为，运动命令下发数恒为 0。
+  - 互斥/停止时序证据检查许可撤销、停止请求/确认、未确认保持锁定、重连不续跑、双通道竞争拒绝且无运动命令并生成摘要。
+  - 周期性能按批准压力时长计算 p95/p99/最大回复时延与迟到/丢包比例，缺数据/缺阈值/超标不通过。
+  - 现场试验门禁要求当次授权、主轴关闭证据、专用无接触预检（不得含接触段）与安全许可；非接触结论需全部前置证据和签署信息，恒定不批准接触加工/生产放行。
+- 回归 `tst_kuka_qualification` 7 项；`ctest` 13/13（196 通过、2 跳过）。真实设备资料、现场授权/只读/压力测试/签署未执行，`hardwareValidated=false`。
+
+## 力控、主轴与任务执行（V1.22，2026-12-17）
+
+- 新增 `include/sanding_ui/grinding_execution_loop.h`、`sanding_ui/src/grinding_execution_loop.cpp`（纯离线）：
+  - 六维力处理报告原始/补偿量、单位与年龄，支持零点/重力/坐标补偿；断线/坏帧/过期/单位错误失效数据不再以零力替代。
+  - 力控包络报告跟踪偏差，失触/超力/补偿越界/反馈非法触发批准停止策略并锁定，停止策略未批准拒绝。
+  - 主轴反馈未达目标/过期/驱动报警禁止进入接触段并显示目标/实际差值与原因。
+  - 真实许可对急停/门/夹紧/通信/力值/工具/主轴任一未知拒绝启动，运行中失效撤销许可进入故障；复位不自动启动。
+  - 任务进度仅接受当前任务/操作/段号匹配的接受与带完成证据的完成反馈推进并记录实际段号/工艺数据；中断恢复显示最后确认段与设备差异，需停止确认、工件/实际状态核对、同版重新预检与新授权，不自动续跑；接触加工验收独立记录通过范围或失败原因，缺证据不标生产可用。
+- 回归 `tst_grinding_execution_loop` 9 项；`ctest` 13/13（196 通过、2 跳过）。未接入真实力传感器/主轴/机器人执行，`hardwareValidated=false`。
+
+## 打磨后质检与生产追溯（V1.23，2026-12-17）
+
+- 新增 `include/sanding_ui/grinding_inspection_trace.h`、`sanding_ui/src/grinding_inspection_trace.cpp`（纯离线）：
+  - `matchRescanPair` 对前后工件标识/扫描有效性/基准区配准残差/坐标版本失配逐项拒绝合格判定。
+  - `buildDeviationMap` 按参考面输出有符号偏差正负方向、超差面积、未知/遮挡面积、覆盖率；缺测/遮挡不计作合格，缺参考/公差/单位错误阻断。
+  - `evaluateInspectionCapability` 在只有前后点云而无公差/有效参考时仅输出变化量与不可判定原因，不宣称尺寸或粗糙度合格；无粗糙度计量不宣称粗糙度合格。
+  - `ProductionEvidenceRecord`/`saveProductionEvidenceFile`/`loadProductionEvidenceFile` 原子保存并重开生产证据，绑定工件/配方/工具/标定/轨迹/报警版本、实际耗时与检验结论，缺字段/摘要篡改/写失败不返回成功。
+  - `acceptReworkSuggestion` 在余量满足评审条件、操作员确认且原报告摘要匹配时生成关联原任务的新草稿，保留原报告并要求重新目标确认/预检，不自动执行。
+- 回归 `tst_grinding_inspection_trace` 6 项；`ctest` 13/13（196 通过、2 跳过）。独立计量样件验收、真实生产证据来源与执行接线待现场，`hardwareValidated=false`。
 
 ## 碰撞检测与空行程避障（V1.19，2026-12-17）
 

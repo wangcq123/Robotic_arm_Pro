@@ -90,6 +90,10 @@ set(UI_HEADERS
     ${UI_INCLUDE_DIR}/sanding_ui/grinding_tool_poses.h
     ${UI_INCLUDE_DIR}/sanding_ui/kr210_kinematics.h
     ${UI_INCLUDE_DIR}/sanding_ui/grinding_collision_check.h
+    ${UI_INCLUDE_DIR}/sanding_ui/timed_grinding_preview.h
+    ${UI_INCLUDE_DIR}/sanding_ui/kuka_noncontact_qualification.h
+    ${UI_INCLUDE_DIR}/sanding_ui/grinding_execution_loop.h
+    ${UI_INCLUDE_DIR}/sanding_ui/grinding_inspection_trace.h
     ${UI_INCLUDE_DIR}/sanding_ui/planning_controller.h
     ${UI_INCLUDE_DIR}/sanding_ui/force_controller.h
     ${UI_INCLUDE_DIR}/sanding_ui/execution_controller.h
@@ -123,6 +127,10 @@ set(UI_SOURCES
     ${UI_SOURCE_DIR}/src/grinding_tool_poses.cpp
     ${UI_SOURCE_DIR}/src/kr210_kinematics.cpp
     ${UI_SOURCE_DIR}/src/grinding_collision_check.cpp
+    ${UI_SOURCE_DIR}/src/timed_grinding_preview.cpp
+    ${UI_SOURCE_DIR}/src/kuka_noncontact_qualification.cpp
+    ${UI_SOURCE_DIR}/src/grinding_execution_loop.cpp
+    ${UI_SOURCE_DIR}/src/grinding_inspection_trace.cpp
     ${UI_SOURCE_DIR}/src/point_cloud_inspection.cpp
     ${UI_SOURCE_DIR}/src/point_cloud_io.cpp
     ${UI_SOURCE_DIR}/src/planning_controller.cpp
@@ -370,6 +378,56 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME grinding_collision COMMAND tst_grinding_collision)
     set_tests_properties(grinding_collision PROPERTIES TIMEOUT 120)
+
+    add_executable(tst_timed_preview tests/tst_timed_preview.cpp
+        ${UI_SOURCE_DIR}/src/joint_trajectory.cpp
+        ${UI_SOURCE_DIR}/src/grinding_target.cpp
+        ${UI_SOURCE_DIR}/src/grinding_path_planner.cpp
+        ${UI_SOURCE_DIR}/src/grinding_tool_poses.cpp
+        ${UI_SOURCE_DIR}/src/kr210_kinematics.cpp
+        ${UI_SOURCE_DIR}/src/grinding_collision_check.cpp
+        ${UI_SOURCE_DIR}/src/timed_grinding_preview.cpp)
+    target_include_directories(tst_timed_preview PRIVATE ${UI_INCLUDE_DIR})
+    target_link_libraries(tst_timed_preview PRIVATE Qt5::Core Qt5::Test)
+    if(EXISTS "${QT_RUNTIME_LIBRARY_DIR}/libstdc++.so.6")
+        target_link_libraries(tst_timed_preview PRIVATE "${QT_RUNTIME_LIBRARY_DIR}/libstdc++.so.6")
+        target_link_options(tst_timed_preview PRIVATE "-Wl,--disable-new-dtags")
+    endif()
+    add_test(NAME timed_preview COMMAND tst_timed_preview)
+    set_tests_properties(timed_preview PROPERTIES TIMEOUT 120)
+
+    add_executable(tst_kuka_qualification tests/tst_kuka_qualification.cpp
+        ${UI_SOURCE_DIR}/src/kuka_noncontact_qualification.cpp)
+    target_include_directories(tst_kuka_qualification PRIVATE ${UI_INCLUDE_DIR})
+    target_link_libraries(tst_kuka_qualification PRIVATE Qt5::Core Qt5::Test)
+    if(EXISTS "${QT_RUNTIME_LIBRARY_DIR}/libstdc++.so.6")
+        target_link_libraries(tst_kuka_qualification PRIVATE "${QT_RUNTIME_LIBRARY_DIR}/libstdc++.so.6")
+        target_link_options(tst_kuka_qualification PRIVATE "-Wl,--disable-new-dtags")
+    endif()
+    add_test(NAME kuka_qualification COMMAND tst_kuka_qualification)
+    set_tests_properties(kuka_qualification PROPERTIES TIMEOUT 120)
+
+    add_executable(tst_grinding_execution_loop tests/tst_grinding_execution_loop.cpp
+        ${UI_SOURCE_DIR}/src/grinding_execution_loop.cpp)
+    target_include_directories(tst_grinding_execution_loop PRIVATE ${UI_INCLUDE_DIR})
+    target_link_libraries(tst_grinding_execution_loop PRIVATE Qt5::Core Qt5::Test)
+    if(EXISTS "${QT_RUNTIME_LIBRARY_DIR}/libstdc++.so.6")
+        target_link_libraries(tst_grinding_execution_loop PRIVATE "${QT_RUNTIME_LIBRARY_DIR}/libstdc++.so.6")
+        target_link_options(tst_grinding_execution_loop PRIVATE "-Wl,--disable-new-dtags")
+    endif()
+    add_test(NAME grinding_execution_loop COMMAND tst_grinding_execution_loop)
+    set_tests_properties(grinding_execution_loop PROPERTIES TIMEOUT 120)
+
+    add_executable(tst_grinding_inspection_trace tests/tst_grinding_inspection_trace.cpp
+        ${UI_SOURCE_DIR}/src/grinding_inspection_trace.cpp)
+    target_include_directories(tst_grinding_inspection_trace PRIVATE ${UI_INCLUDE_DIR})
+    target_link_libraries(tst_grinding_inspection_trace PRIVATE Qt5::Core Qt5::Test)
+    if(EXISTS "${QT_RUNTIME_LIBRARY_DIR}/libstdc++.so.6")
+        target_link_libraries(tst_grinding_inspection_trace PRIVATE "${QT_RUNTIME_LIBRARY_DIR}/libstdc++.so.6")
+        target_link_options(tst_grinding_inspection_trace PRIVATE "-Wl,--disable-new-dtags")
+    endif()
+    add_test(NAME grinding_inspection_trace COMMAND tst_grinding_inspection_trace)
+    set_tests_properties(grinding_inspection_trace PROPERTIES TIMEOUT 120)
 
     # 不依赖相机 SDK 的 RSI 离线回归测试。
     add_executable(tst_rsi tests/tst_rsi.cpp)
