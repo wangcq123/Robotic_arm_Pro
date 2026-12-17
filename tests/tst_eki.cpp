@@ -180,6 +180,56 @@ private slots:
         QVERIFY(protocol.parseCommand(protocol.buildCommand(tool), parsed).valid);
     }
 
+    void protocolToolReadbackValidation()
+    {
+        EkiConfig config;
+        config.protocolVersion = QStringLiteral("1");
+        EkiProtocol protocol(config);
+        EkiFeedback feedback;
+        feedback.version = QStringLiteral("1");
+        feedback.sessionId = 42;
+        feedback.seq = 3;
+        feedback.tool.valid = true;
+        feedback.tool.x = 10.5;
+        feedback.tool.y = 20.25;
+        feedback.tool.z = 30.0;
+        feedback.tool.a = -5.0;
+        feedback.tool.b = 0.0;
+        feedback.tool.c = 90.0;
+        feedback.tool.mass = 2.5;
+        feedback.tool.cogX = 1.0;
+        feedback.tool.cogY = -2.0;
+        feedback.tool.cogZ = 3.5;
+        feedback.tool.version = QStringLiteral("tool-rev-1");
+        const QByteArray payload = protocol.buildState(feedback);
+        EkiFeedback parsed;
+        const EkiParseResult result = protocol.parseState(payload, parsed);
+        QVERIFY2(result.valid, qPrintable(result.message));
+        QVERIFY(parsed.tool.valid);
+        QVERIFY(qAbs(parsed.tool.x - 10.5) < 1e-6);
+        QVERIFY(qAbs(parsed.tool.y - 20.25) < 1e-6);
+        QVERIFY(qAbs(parsed.tool.c - 90.0) < 1e-6);
+        QVERIFY(qAbs(parsed.tool.mass - 2.5) < 1e-6);
+        QVERIFY(qAbs(parsed.tool.cogZ - 3.5) < 1e-6);
+        QCOMPARE(parsed.tool.version, QStringLiteral("tool-rev-1"));
+
+        // 缺字段、重复节点与越界值均拒绝，不把不完整读回当作有效工具状态。
+        const QByteArray missing =
+            R"(<EkiState version="1" session="42" seq="4"><Tool X="1" Y="2"/></EkiState>)";
+        QVERIFY(!protocol.parseState(missing, parsed).valid);
+        const QByteArray duplicate = R"(<EkiState version="1" session="42" seq="5">)"
+            R"(<Tool X="1" Y="2" Z="3" A="0" B="0" C="0" Mass="1" CogX="0" CogY="0" CogZ="0"/>)"
+            R"(<Tool X="1" Y="2" Z="3" A="0" B="0" C="0" Mass="1" CogX="0" CogY="0" CogZ="0"/>)"
+            R"(</EkiState>)";
+        QVERIFY(!protocol.parseState(duplicate, parsed).valid);
+        const QByteArray outOfRange = R"(<EkiState version="1" session="42" seq="6">)"
+            R"(<Tool X="1" Y="2" Z="3" A="0" B="0" C="0" Mass="2000" CogX="0" CogY="0" CogZ="0"/>)"
+            R"(</EkiState>)";
+        const EkiParseResult rangeResult = protocol.parseState(outOfRange, parsed);
+        QVERIFY(!rangeResult.valid);
+        QCOMPARE(rangeResult.code, QStringLiteral("EKI_TOOL_RANGE"));
+    }
+
     void sessionSynchronizesWithSimulator()
     {
         EkiSimulator simulator;

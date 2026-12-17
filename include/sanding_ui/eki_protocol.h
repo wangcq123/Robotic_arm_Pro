@@ -52,6 +52,23 @@ struct EkiFlange
     bool valid = false;
 };
 
+/** @brief 工具/负载读回状态（项目 EKI 契约；非 KUKA 标准字段） */
+struct EkiToolState
+{
+    bool valid = false;
+    double x = 0.0;
+    double y = 0.0;
+    double z = 0.0;
+    double a = 0.0;
+    double b = 0.0;
+    double c = 0.0;
+    double mass = 0.0;
+    double cogX = 0.0;
+    double cogY = 0.0;
+    double cogZ = 0.0;
+    QString version; ///< 机器人端工具版本标识（≤64 字符）
+};
+
 /** @brief 机器人周期反馈 */
 struct EkiFeedback
 {
@@ -62,6 +79,7 @@ struct EkiFeedback
     JointVector joints{};
     bool hasJoints = false;
     EkiFlange flange;
+    EkiToolState tool;
     QString operationId;
     QString operationState;
     QString operationCode;

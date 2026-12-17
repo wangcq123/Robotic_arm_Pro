@@ -9,6 +9,7 @@
 
 #include <QDateTime>
 #include <QDebug>
+#include <cmath>
 #include <QHostAddress>
 #include <QSettings>
 
@@ -454,6 +455,12 @@ namespace sanding_ui
                             QStringLiteral("当前 EKI 档案/机器人端未声明步进能力，按钮禁用"));
             return false;
         }
+        if (toolStateUnknown())
+        {
+            emit robotError(QStringLiteral("EKI_TOOL_UNKNOWN"),
+                            QStringLiteral("工具状态未知，禁止运动准备；请先恢复有效工具读回"));
+            return false;
+        }
         if (!m_ekiPendingOps.isEmpty())
         {
             emit robotError(QStringLiteral("EKI_BUSY"),
@@ -478,6 +485,188 @@ namespace sanding_ui
             return false;
         }
         emit ekiOperationChanged();
+        return true;
+    }
+
+    bool MachineController::requestToolTransaction(double x, double y, double z, double a,
+                                                   double b, double c, double massKg,
+                                                   double cogX, double cogY, double cogZ)
+    {
+        const auto finiteRange = [](double value, double limit) {
+            return std::isfinite(value) && std::abs(value) <= limit;
+        };
+        if (!finiteRange(x, 100000.0) || !finiteRange(y, 100000.0) || !finiteRange(z, 100000.0)
+            || !finiteRange(a, 100000.0) || !finiteRange(b, 100000.0) || !finiteRange(c, 100000.0)
+            || !std::isfinite(massKg) || massKg < 0.0 || massKg > 1000.0
+            || !finiteRange(cogX, 10000.0) || !finiteRange(cogY, 10000.0)
+            || !finiteRange(cogZ, 10000.0))
+        {
+            emit robotError(QStringLiteral("EKI_TOOL_INVALID"),
+                            QStringLiteral("工具/负载数值非法或超出允许范围"));
+            return false;
+        }
+        if (!isEkiConnected())
+        {
+            emit robotError(QStringLiteral("EKI_NOT_CONNECTED"),
+                            QStringLiteral("EKI 未同步，禁止工具/负载写入"));
+            return false;
+        }
+        if (!ekiSupports(QStringLiteral("tool")))
+        {
+            emit robotError(QStringLiteral("EKI_CAPABILITY_MISSING"),
+                            QStringLiteral("当前 EKI 档案/机器人端未声明工具写入能力，按钮禁用"));
+            return false;
+        }
+        if (toolStateUnknown())
+        {
+            emit robotError(QStringLiteral("EKI_TOOL_UNKNOWN"),
+                            QStringLiteral("工具状态未知，禁止新写入；请先查询/恢复读回"));
+            return false;
+        }
+        if (!m_ekiPendingOps.isEmpty())
+        {
+            emit robotError(QStringLiteral("EKI_BUSY"),
+                            QStringLiteral("已有运动/状态请求等待确认，工具写入不排队"));
+            return false;
+        }
+        EkiCommand command;
+        command.id = nextEkiOperationId();
+        command.op = QStringLiteral("SET_TOOL");
+        command.deadlineMs = m_ekiConfig.commandTimeoutMs;
+        command.params = {
+            {QStringLiteral("x"), QString::number(x, 'f', 4)},
+            {QStringLiteral("y"), QString::number(y, 'f', 4)},
+            {QStringLiteral("z"), QString::number(z, 'f', 4)},
+            {QStringLiteral("a"), QString::number(a, 'f', 4)},
+            {QStringLiteral("b"), QString::number(b, 'f', 4)},
+            {QStringLiteral("c"), QString::number(c, 'f', 4)},
+            {QStringLiteral("mass"), QString::number(massKg, 'f', 4)},
+            {QStringLiteral("cog_x"), QString::number(cogX, 'f', 4)},
+            {QStringLiteral("cog_y"), QString::number(cogY, 'f', 4)},
+            {QStringLiteral("cog_z"), QString::number(cogZ, 'f', 4)}};
+        QString error;
+        if (!sendEkiCommand(command, error))
+        {
+            emit robotError(QStringLiteral("EKI_TOOL_REJECTED"), error);
+            return false;
+        }
+        m_toolTxRequest.valid = true;
+        m_toolTxRequest.x = x;
+        m_toolTxRequest.y = y;
+        m_toolTxRequest.z = z;
+        m_toolTxRequest.a = a;
+        m_toolTxRequest.b = b;
+        m_toolTxRequest.c = c;
+        m_toolTxRequest.mass = massKg;
+        m_toolTxRequest.cogX = cogX;
+        m_toolTxRequest.cogY = cogY;
+        m_toolTxRequest.cogZ = cogZ;
+        m_toolTxId = command.id;
+        m_toolTxState = QStringLiteral("WAIT_CONFIRM");
+        m_ekiError = QStringLiteral("EKI 工具/负载写入已发送，等待机器人确认与读回一致");
+        emit toolTransactionChanged();
+        emit ekiStateChanged();
+        return true;
+    }
+
+    bool MachineController::readbackMatchesTransaction() const
+    {
+        if (!m_ekiToolReadback.valid || !m_toolTxRequest.valid) return false;
+        const auto close = [](double a, double b) { return std::abs(a - b) <= 1e-3; };
+        return close(m_ekiToolReadback.x, m_toolTxRequest.x)
+            && close(m_ekiToolReadback.y, m_toolTxRequest.y)
+            && close(m_ekiToolReadback.z, m_toolTxRequest.z)
+            && close(m_ekiToolReadback.a, m_toolTxRequest.a)
+            && close(m_ekiToolReadback.b, m_toolTxRequest.b)
+            && close(m_ekiToolReadback.c, m_toolTxRequest.c)
+            && close(m_ekiToolReadback.mass, m_toolTxRequest.mass)
+            && close(m_ekiToolReadback.cogX, m_toolTxRequest.cogX)
+            && close(m_ekiToolReadback.cogY, m_toolTxRequest.cogY)
+            && close(m_ekiToolReadback.cogZ, m_toolTxRequest.cogZ);
+    }
+
+    void MachineController::markToolUnknown(const QString &reason)
+    {
+        m_toolTxState = QStringLiteral("UNKNOWN");
+        m_toolTxId.clear();
+        m_toolTxRequest = EkiToolState{};
+        m_ekiError = reason;
+        emit toolTransactionChanged();
+        emit ekiStateChanged();
+    }
+
+    void MachineController::finishToolTransaction(const QString &state)
+    {
+        if (state != QStringLiteral("COMPLETED"))
+        {
+            markToolUnknown(QStringLiteral("EKI 工具写入未确认（%1），工具状态未知；需查询/恢复")
+                                .arg(state));
+            return;
+        }
+        if (!readbackMatchesTransaction())
+        {
+            markToolUnknown(QStringLiteral("EKI 工具写入已确认但读回不一致或缺失，工具状态未知；"
+                                           "需查询/恢复"));
+            return;
+        }
+        m_toolFrame = QVariantMap{{QStringLiteral("x"), m_ekiToolReadback.x},
+                                  {QStringLiteral("y"), m_ekiToolReadback.y},
+                                  {QStringLiteral("z"), m_ekiToolReadback.z},
+                                  {QStringLiteral("a"), m_ekiToolReadback.a},
+                                  {QStringLiteral("b"), m_ekiToolReadback.b},
+                                  {QStringLiteral("c"), m_ekiToolReadback.c}};
+        m_toolLoad = QVariantMap{{QStringLiteral("massKg"), m_ekiToolReadback.mass},
+                                 {QStringLiteral("cogX"), m_ekiToolReadback.cogX},
+                                 {QStringLiteral("cogY"), m_ekiToolReadback.cogY},
+                                 {QStringLiteral("cogZ"), m_ekiToolReadback.cogZ}};
+        m_toolVersion = m_ekiToolReadback.version;
+        m_toolTxState = QStringLiteral("VERIFIED");
+        m_toolTxId.clear();
+        m_toolTxRequest = EkiToolState{};
+        m_ekiError.clear();
+        emit toolFrameChanged();
+        emit toolFrameApplied();
+        emit toolLoadChanged();
+        emit toolLoadApplied();
+        emit toolTransactionChanged();
+        emit ekiStateChanged();
+    }
+
+    bool MachineController::acknowledgeToolReadback()
+    {
+        if (!isEkiConnected())
+        {
+            emit robotError(QStringLiteral("EKI_NOT_CONNECTED"),
+                            QStringLiteral("EKI 未同步，无法确认工具读回"));
+            return false;
+        }
+        if (!m_ekiToolReadback.valid)
+        {
+            emit robotError(QStringLiteral("EKI_TOOL_READBACK_MISSING"),
+                            QStringLiteral("尚无有效工具读回，无法恢复工具状态"));
+            return false;
+        }
+        m_toolFrame = QVariantMap{{QStringLiteral("x"), m_ekiToolReadback.x},
+                                  {QStringLiteral("y"), m_ekiToolReadback.y},
+                                  {QStringLiteral("z"), m_ekiToolReadback.z},
+                                  {QStringLiteral("a"), m_ekiToolReadback.a},
+                                  {QStringLiteral("b"), m_ekiToolReadback.b},
+                                  {QStringLiteral("c"), m_ekiToolReadback.c}};
+        m_toolLoad = QVariantMap{{QStringLiteral("massKg"), m_ekiToolReadback.mass},
+                                 {QStringLiteral("cogX"), m_ekiToolReadback.cogX},
+                                 {QStringLiteral("cogY"), m_ekiToolReadback.cogY},
+                                 {QStringLiteral("cogZ"), m_ekiToolReadback.cogZ}};
+        m_toolVersion = m_ekiToolReadback.version;
+        m_toolTxState = QStringLiteral("VERIFIED");
+        m_toolTxId.clear();
+        m_toolTxRequest = EkiToolState{};
+        m_ekiError.clear();
+        emit toolFrameChanged();
+        emit toolFrameApplied();
+        emit toolLoadChanged();
+        emit toolLoadApplied();
+        emit toolTransactionChanged();
+        emit ekiStateChanged();
         return true;
     }
 
@@ -537,6 +726,16 @@ namespace sanding_ui
         }
         const bool motionOp = command.op == QStringLiteral("STEP");
         const bool toolOp = command.op == QStringLiteral("SET_TOOL");
+        if (motionOp && toolStateUnknown())
+        {
+            error = QStringLiteral("工具状态未知，禁止运动准备；请先恢复有效工具读回");
+            return false;
+        }
+        if (toolOp && toolStateUnknown())
+        {
+            error = QStringLiteral("工具状态未知，禁止新写入；请先恢复有效工具读回");
+            return false;
+        }
         if ((motionOp || toolOp) && m_safety)
         {
             // 双协议/任务/工具写入唯一所有权：冲突直接拒绝且不排队；STOP 不经过此路径。
@@ -589,6 +788,7 @@ namespace sanding_ui
             if (feedback.flange.valid)
                 updateFlangePose(feedback.flange.x, feedback.flange.y, feedback.flange.z,
                                  feedback.flange.a, feedback.flange.b, feedback.flange.c);
+            m_ekiToolReadback = feedback.tool;
             if (!feedback.capabilities.isEmpty())
             {
                 QVariantMap capabilities;
@@ -618,6 +818,8 @@ namespace sanding_ui
             if (!terminal)
                 return;
             m_ekiPendingOps.remove(id);
+            if (op == QStringLiteral("SET_TOOL") && id == m_toolTxId)
+                finishToolTransaction(state);
             if (op == QStringLiteral("SAFETY_STOP"))
             {
                 m_ekiSafetyStopPending = false;
@@ -681,6 +883,8 @@ namespace sanding_ui
                     m_safety->releaseMotionOwnership(QStringLiteral("eki"),
                                                      QStringLiteral("EKI 安全停止被拒绝"));
             }
+            if (rejectedOp == QStringLiteral("SET_TOOL") && id == m_toolTxId)
+                finishToolTransaction(QStringLiteral("REJECTED"));
             if ((rejectedOp == QStringLiteral("STEP") || rejectedOp == QStringLiteral("SET_TOOL"))
                 && m_safety)
             {
@@ -735,6 +939,8 @@ namespace sanding_ui
         if (!m_connected)
         {
             m_ekiSafetyStopPending = false;
+            if (m_toolTxState != QStringLiteral("IDLE"))
+                markToolUnknown(QStringLiteral("EKI 会话断开或故障，工具状态未知；需重连后确认读回"));
             if (m_safety && m_safety->motionOwnershipHeldBy(QStringLiteral("eki")))
             {
                 m_safety->revokeRealMotionPermit(QStringLiteral("EKI 会话断开或故障"));

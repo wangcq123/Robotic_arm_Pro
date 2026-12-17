@@ -262,6 +262,12 @@ namespace sanding_ui
             reject(QStringLiteral("STEP_BUSY"), QStringLiteral("单轴步进进行中，单次只接受一个操作，不排队"));
             return;
         }
+        if (m_machine && m_machine->toolStateUnknown())
+        {
+            reject(QStringLiteral("TOOL_STATE_UNKNOWN"),
+                   QStringLiteral("工具状态未知，禁止运动准备；请先恢复有效工具读回"));
+            return;
+        }
         if (!m_trajectoryLoaded)
         {
             reject(QStringLiteral("NOT_LOADED"), QStringLiteral("请先加载轨迹"));
@@ -317,6 +323,12 @@ namespace sanding_ui
         if (m_stepPending)
         {
             reject(QStringLiteral("STEP_BUSY"), QStringLiteral("单轴步进进行中，单次只接受一个操作，不排队"));
+            return;
+        }
+        if (m_machine && m_machine->toolStateUnknown())
+        {
+            reject(QStringLiteral("TOOL_STATE_UNKNOWN"),
+                   QStringLiteral("工具状态未知，禁止运动准备；请先恢复有效工具读回"));
             return;
         }
         if (!m_prepared)
@@ -776,6 +788,12 @@ namespace sanding_ui
         if (direction != 1 && direction != -1)
         {
             reject(QStringLiteral("STEP_DIRECTION_INVALID"), QStringLiteral("步进方向必须为正或负"));
+            return false;
+        }
+        if (m_machine && m_machine->toolStateUnknown())
+        {
+            reject(QStringLiteral("TOOL_STATE_UNKNOWN"),
+                   QStringLiteral("工具状态未知，禁止运动准备；请先恢复有效工具读回"));
             return false;
         }
         if (m_mode != QStringLiteral("rsi_trajectory"))

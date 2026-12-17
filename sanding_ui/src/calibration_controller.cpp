@@ -953,11 +953,27 @@ namespace sanding_ui
             const double a = active().result.value(QStringLiteral("a")).toDouble();
             const double b = active().result.value(QStringLiteral("b")).toDouble();
             const double c = active().result.value(QStringLiteral("c")).toDouble();
-            // 骨架：真实系统应经 EKI 将 $TOOL 下发到 KUKA 控制器。
             if (m_machine)
             {
-                m_machine->applyToolFrame(x, y, z, a, b, c);
-                m_machine->applyToolLoad(m_toolMass, m_toolCogX, m_toolCogY, m_toolCogZ);
+                if (m_machine->isEkiConnected())
+                {
+                    // EKI 设备路径：经工具/负载事务提交，机器人确认且读回一致后才生效；
+                    // 未获许可/能力、已有挂起操作或工具状态未知时拒绝，不退回本地假成功。
+                    if (!m_machine->requestToolTransaction(
+                            x, y, z, a, b, c, m_toolMass, m_toolCogX, m_toolCogY, m_toolCogZ))
+                    {
+                        emit calibrationError(QStringLiteral("TOOL_TRANSACTION_REJECTED"),
+                                              QStringLiteral("EKI 工具/负载写入未被接受：")
+                                                  + m_machine->ekiError());
+                        return;
+                    }
+                }
+                else
+                {
+                    // 离线/未连接 EKI：仅更新本地骨架用于演示与离线回归，不代表设备已生效。
+                    m_machine->applyToolFrame(x, y, z, a, b, c);
+                    m_machine->applyToolLoad(m_toolMass, m_toolCogX, m_toolCogY, m_toolCogZ);
+                }
             }
         }
         else
@@ -968,9 +984,12 @@ namespace sanding_ui
         active().applied = true;
         active().invalidReason.clear();
         emit calibrationApplied(calibrationType());
-        setStatus(m_type == Type::Tcp
-                      ? QStringLiteral("已应用 TCP（演示，未写入真实控制器）。")
-                      : QStringLiteral("已应用手眼变换（演示，未发布真实 TF）。"));
+        if (m_type == Type::Tcp && m_machine && m_machine->isEkiConnected())
+            setStatus(QStringLiteral("TCP 工具/负载事务已提交 EKI，等待机器人确认与读回一致。"));
+        else
+            setStatus(m_type == Type::Tcp
+                          ? QStringLiteral("已应用 TCP（演示，未写入真实控制器）。")
+                          : QStringLiteral("已应用手眼变换（演示，未发布真实 TF）。"));
     }
 
     void CalibrationController::saveResult(const QString &fileUrl)

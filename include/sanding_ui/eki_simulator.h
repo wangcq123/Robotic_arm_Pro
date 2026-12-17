@@ -42,6 +42,11 @@ public:
     void setJoints(const JointVector &joints);
     void setFlange(const EkiFlange &flange);
     void setCapabilities(const QMap<QString, bool> &capabilities);
+    /** @brief 工具事务模拟：完成后是否自动把 SET_TOOL 参数写入读回 */
+    void setToolAutoApply(bool enabled) { m_toolAutoApply = enabled; }
+    /** @brief 直接设置读回工具状态（用于读回不符/恢复测试） */
+    void setToolReadback(const EkiToolState &state) { m_feedback.tool = state; }
+    EkiToolState toolReadback() const { return m_feedback.tool; }
 
     /** @brief 直接注入原始字节，用于畸形/超大/错误会话测试 */
     void sendRaw(const QByteArray &bytes);
@@ -79,6 +84,9 @@ private:
     QString m_operationId;
     QString m_operationState;
     QString m_currentOp;
+    QMap<QString, QString> m_toolParams;
+    bool m_toolAutoApply = true;
+    int m_toolRevision = 0;
     int m_operationTicks = 0;
     int m_completeAfterTicks = 2;
     bool m_rejectCommands = false;

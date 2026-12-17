@@ -407,6 +407,8 @@ Item {
                                   + "    RSI许可 " + (RsiTrajectoryController.permitActive ? "有效" : "无")
                                   + "\n安全实时输入 " + (SafetyController.hasFreshRealInputs ? "新鲜" : "缺失")
                                   + "    真实运动许可 " + (SafetyController.realMotionAllowed ? "已授予" : "未授予")
+                                  + "    工具版本 " + (MachineController.toolVersion !== "" ? MachineController.toolVersion : "—")
+                                  + "\nEKI 工具事务 " + MachineController.toolTransactionState + (MachineController.toolStateUnknown ? "（工具状态未知，禁止运动准备）" : "")
                             color: Theme.textSecondary
                             font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
                         }

@@ -359,6 +359,7 @@ Qt 查找修复（V1.2.1）：在 find_package 前清除 `Qt5<组件>_DIR` 缓�
 | 2026-12-17 | V1.15.15 | 双协议安全所有权与短期许可：SafetyController 单调时效/短期许可上限/安全续期与唯一运动所有权；RSI 跨进程许可续期与撤销、IPC 断开请求停止、复位后重新准备；EKI STEP/SET_TOOL 许可与所有权门禁及撤销自动 STOP；模拟器重启清理停止标记；新增 RSI/EKI/控制器回归 |
 | 2026-12-17 | V1.15.16 | RSI/EKI 生命周期停止与停止确认：运行进程模拟器停止确认注入验证未确认超时锁故障与确认后才完成；控制器 `notifyControlContextLost` 统一失焦/离开撤销与停止请求；App 窗口失焦/导航离开与控制标签切换阻止未确认离开并显示状态；新增停止确认超时与手动确认回归 |
 | 2026-12-17 | V1.15.17 | 双协议单轴步进与能力驱动控制：`robot.manual_control` 参数；RSI `stepJoint` 单轴短轨迹/软限位/速度校验/双击拒绝；EKI `requestEkiStep`/`ekiMotionBusy`/`requestEkiStop`；EKI 使能/禁用/复位按机器人能力矩阵门禁与 QML 停止/EKI 复位按钮；新增 RSI/EKI 步进与能力回归，`ctest` 5/5（125 通过、2 跳过） |
+| 2026-12-17 | V1.15.18 | EKI 工具/负载事务与读回：反馈 `<Tool>` 读回契约与模拟器应用/覆盖；`requestToolTransaction` 仅确认且读回一致后生效，失败/超时/读回不符/断连锁 UNKNOWN 并阻止 RSI/EKI 运动准备，显式读回恢复；标定应用在 EKI 连接时走事务；新增协议与事务回归，`ctest` 5/5（127 通过、2 跳过） |
 
 ## V1.6 联锁与数据可信度
 
@@ -400,7 +401,9 @@ Qt 查找修复（V1.2.1）：在 find_package 前清除 `Qt5<组件>_DIR` 缓�
 
 - 手动单轴步进（V1.15.17）：`device.yaml` 新增 `robot.manual_control`（`step_deg/step_duration_ms/max_velocity_deg_s/max_acceleration_deg_s2`，RSI 配置加载越界即拒绝，EKI 走 ConfigLoader 校验）。`RsiTrajectoryController::stepJoint(axis,direction)` 以新鲜关节反馈为起点生成两点线性短轨迹，复用 `TrajectoryValidator` 校验起点/关节软限位/速度，异步 `load→prepare→start` 单操作状态机，`stepPending` 与 `STEP_BUSY` 拒绝双击不排队，完成结果标记 `manualStep`。`MachineController::requestEkiStep` 生成有界 `STEP` 命令，要求 `step` 能力、真实许可与唯一所有权，处理中 `ekiMotionBusy`，`requestEkiStop` 停止优先且幂等；`enableRobot/disableRobot/resetAlarm` 按机器人反馈能力矩阵门禁，`ekiSupports` 供 QML 绑定使能/禁用/EKI 复位按钮与能力说明。QML 控制标签按当前通道（RSI 模式与 rsi 反馈源或 EKI 同步）路由 A1–A6 ± 按钮，并新增停止/EKI 复位报警入口。
 
-未完成：现场 RSI 版本/修正语义/安全输入来源核实、机器人端工程、目标机时序与真实运动试验（P0/P5/P6）；EKI 工具/负载读回事务（6.5）、真实法兰来源/配对（6.4）、结果/验收状态（6.6）与阶段 6 的现场验收仍待实施。
+- EKI 工具/负载事务与读回（V1.15.18）：EKI 反馈 `<Tool>` 可选读回（位姿/质量/质心/版本，范围与重复校验）；`requestToolTransaction` 经真实许可与唯一所有权提交 SET_TOOL，仅机器人确认且周期读回与请求一致后更新工具/负载/版本；拒绝、超时、读回不符或断连进入 UNKNOWN（保留旧值、不宣称生效、阻止新工具写入与 RSI/EKI 运动准备），需显式 `acknowledgeToolReadback` 以有效读回恢复。`CalibrationController::apply` 在 EKI 连接时走该事务，离线保持本地演示骨架；QML 显示工具事务状态/版本/未知告警。
+
+未完成：现场 RSI 版本/修正语义/安全输入来源核实、机器人端工程、目标机时序与真实运动试验（P0/P5/P6）；真实法兰来源/配对（6.4）、结果/验收状态分离（6.6）与阶段 6 的现场验收仍待实施。
 
 ## 结构光点云处理（V1.14，2026-11-05）
 

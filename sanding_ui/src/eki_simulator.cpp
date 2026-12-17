@@ -7,6 +7,7 @@
 #include <QDateTime>
 #include <QDebug>
 #include <QHostAddress>
+#include <cmath>
 
 namespace sanding_ui
 {
@@ -231,6 +232,8 @@ namespace sanding_ui
         ++m_totalCommands;
         m_operationId = command.id;
         m_currentOp = command.op;
+        if (command.op == QStringLiteral("SET_TOOL"))
+            m_toolParams = command.params;
         m_operationState = QStringLiteral("ACCEPTED");
         m_operationTicks = 0;
         m_feedback.operationCode.clear();
@@ -269,6 +272,33 @@ namespace sanding_ui
                     m_operationState = m_currentOp == QStringLiteral("STOP")
                                            ? QStringLiteral("STOPPED")
                                            : QStringLiteral("COMPLETED");
+                    if (m_currentOp == QStringLiteral("SET_TOOL") && m_toolAutoApply)
+                    {
+                        auto parseParam = [this](const QString &key, double &out) {
+                            bool ok = false;
+                            const double value = m_toolParams.value(key).toDouble(&ok);
+                            if (!ok || !std::isfinite(value)) return false;
+                            out = value;
+                            return true;
+                        };
+                        EkiToolState state;
+                        const bool ok = parseParam(QStringLiteral("x"), state.x)
+                            && parseParam(QStringLiteral("y"), state.y)
+                            && parseParam(QStringLiteral("z"), state.z)
+                            && parseParam(QStringLiteral("a"), state.a)
+                            && parseParam(QStringLiteral("b"), state.b)
+                            && parseParam(QStringLiteral("c"), state.c)
+                            && parseParam(QStringLiteral("mass"), state.mass)
+                            && parseParam(QStringLiteral("cog_x"), state.cogX)
+                            && parseParam(QStringLiteral("cog_y"), state.cogY)
+                            && parseParam(QStringLiteral("cog_z"), state.cogZ);
+                        if (ok)
+                        {
+                            state.valid = true;
+                            state.version = QStringLiteral("tool-rev-%1").arg(++m_toolRevision);
+                            m_feedback.tool = state;
+                        }
+                    }
                 }
             }
         }

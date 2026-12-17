@@ -10,6 +10,7 @@
 #include <QTimer>
 #include <QVariantMap>
 #include <QHash>
+#include <QMap>
 #include <memory>
 
 #include "sanding_ui/eki_protocol.h"
@@ -52,6 +53,9 @@ class MachineController : public QObject
     Q_PROPERTY(QVariantMap ekiCapabilities READ ekiCapabilities NOTIFY ekiCapabilitiesChanged)
     Q_PROPERTY(QString ekiOperationState READ ekiOperationState NOTIFY ekiOperationChanged)
     Q_PROPERTY(bool ekiMotionBusy READ ekiMotionBusy NOTIFY ekiOperationChanged)
+    Q_PROPERTY(QString toolTransactionState READ toolTransactionState NOTIFY toolTransactionChanged)
+    Q_PROPERTY(bool toolStateUnknown READ toolStateUnknown NOTIFY toolTransactionChanged)
+    Q_PROPERTY(QString toolVersion READ toolVersion NOTIFY toolTransactionChanged)
 
 public:
     explicit MachineController(QObject *parent = nullptr);
@@ -96,6 +100,15 @@ public:
     Q_INVOKABLE bool requestEkiStep(int axisIndex, int direction);
     /** @brief EKI 停止请求：停止优先，不排队且不经过运动所有权拒绝 */
     Q_INVOKABLE bool requestEkiStop();
+    QString toolTransactionState() const { return m_toolTxState; }
+    bool toolStateUnknown() const { return m_toolTxState == QStringLiteral("UNKNOWN"); }
+    QString toolVersion() const { return m_toolVersion; }
+    /** @brief 提交 EKI 工具/负载事务：机器人确认且读回一致后才生效，部分失败=状态未知 */
+    Q_INVOKABLE bool requestToolTransaction(double x, double y, double z, double a, double b,
+                                            double c, double massKg, double cogX, double cogY,
+                                            double cogZ);
+    /** @brief 显式以当前有效周期读回恢复工具状态（解除未知锁定），不默认沿用旧工具 */
+    Q_INVOKABLE bool acknowledgeToolReadback();
 
 /** @brief 设置控制器IP地址 */
     void setIpAddress(const QString &ip);
@@ -151,6 +164,7 @@ signals:
     void ekiStateChanged();
     void ekiCapabilitiesChanged();
     void ekiOperationChanged();
+    void toolTransactionChanged();
     void robotError(const QString &code, const QString &message);
 
 private:
@@ -174,6 +188,9 @@ private:
     // ── EKI 后端 ────────────────────────────────
     void setupEkiConnections();
     void requestEkiSafetyStop(const QString &reason);
+    void finishToolTransaction(const QString &state);
+    bool readbackMatchesTransaction() const;
+    void markToolUnknown(const QString &reason);
     void updateEkiState(const QString &state);
     QString nextEkiOperationId();
     EkiConfig m_ekiConfig;
@@ -189,6 +206,11 @@ private:
     int m_manualStepDurationMs = 500;
     double m_manualStepMaxVelocityDegS = 5.0;
     double m_manualStepMaxAccelerationDegS2 = 10.0;
+    EkiToolState m_ekiToolReadback;
+    QString m_toolTxState = QStringLiteral("IDLE");
+    QString m_toolTxId;
+    EkiToolState m_toolTxRequest;
+    QString m_toolVersion;
     quint64 m_ekiOperationSeq = 0;
 };
 

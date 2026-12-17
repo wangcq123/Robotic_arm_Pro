@@ -354,6 +354,7 @@ CMake 会补充当前用户 `anaconda3/envs/qt515`、`miniconda3/envs/qt515` 的
 | 2026-12-17 | V1.15.15 | 双协议安全所有权与短期许可：单调时效与许可上限/续期绑定；RSI 跨进程续期/撤销/IPC 断开停止/复位重新准备；EKI STEP/SET_TOOL 许可与所有权门禁及撤销自动 STOP；模拟器重启清理停止标记；新增 RSI/EKI/控制器回归 |
 | 2026-12-17 | V1.15.16 | RSI/EKI 停止确认与生命周期停止：模拟器停止确认注入验证未确认超时锁故障、确认后才完成；`notifyControlContextLost` 统一失焦/离开撤销与停止请求；App 窗口失焦/导航离开与控制标签切换阻止未确认离开并显示状态；新增停止确认超时与手动确认回归 |
 | 2026-12-17 | V1.15.17 | 手动单轴步进与能力驱动控制：`robot.manual_control` 参数；RSI `stepJoint` 短轨迹校验/双击拒绝；EKI `requestEkiStep`/`requestEkiStop`/`ekiMotionBusy`；EKI 使能/禁用/复位按能力矩阵门禁与 QML 按钮；新增 RSI/EKI 步进与能力回归，`ctest` 5/5（125 通过、2 跳过） |
+| 2026-12-17 | V1.15.18 | EKI 工具/负载事务与读回：反馈 `<Tool>` 读回契约与模拟器；工具确认且读回一致后生效；拒绝/超时/读回不符/断连锁 UNKNOWN 并阻止运动准备，显式读回恢复；标定应用在 EKI 连接时走事务；新增协议/事务回归，`ctest` 5/5（127 通过、2 跳过） |
 
 ## V1.6 修复验证与运行
 
@@ -410,6 +411,14 @@ ctest --test-dir build/qt515-priority-fixes --output-on-failure
 - EKI 单轴步进（`MachineController.requestEkiStep`）：要求机器人端声明 `step` 能力、真实许可与唯一所有权，命令含关节/带符号位移/最大速度/最大加速度；已有挂起请求返回 `EKI_BUSY` 不排队；处理中 `ekiMotionBusy`；`requestEkiStop` 允许停止优先且幂等。
 - 能力驱动使能/禁用/复位：`MachineController.ekiSupports(step/enable/disable/reset/tool)` 读取机器人反馈能力矩阵；`enableRobot/disableRobot/resetAlarm` 未声明能力或已有挂起命令时拒绝且不发送命令，结果仅由机器人操作终态更新。QML 控制标签新增 EKI 连接/断开与能力说明、停止（RSI/EKI）、请求使能/请求禁用/EKI 复位报警，A1–A6 ± 按钮按当前通道与许可可用；无能力时禁用并说明原因。
 - 回归：`machineEkiCapabilityAndStepDispatch`（EKI STEP 全链路、双击/并发拒绝、非法参数、能力关闭全部拒绝且不发命令）、`rsiControllerAxisStepBoundsAndDoubleClick`（无反馈/无许可/非法参数/双击拒绝/正反向两步/软限位拒绝）及原 EKI 使能/禁用回归；`ctest` 5/5（125 通过、2 跳过）。仍为离线 loopback/注入反馈，真实机器人能力与执行契约待现场。
+
+## EKI 工具/负载事务与读回（V1.15.18，2026-12-17）
+
+- EKI 周期反馈新增可选 `<Tool>` 读回节点（`X/Y/Z/A/B/C`、`Mass`、`CogX/CogY/CogZ`、`Version`）；协议校验有限值、范围、缺字段与重复节点；缺失视为无有效读回。
+- `MachineController.requestToolTransaction(...)` 提交单次 `SET_TOOL`（含工具位姿与负载），要求真实许可、唯一所有权、机器人端 `tool` 能力且无挂起操作；模拟器在完成后按参数更新读回并递增 `tool-rev-N`。
+- 仅在机器人操作 `COMPLETED` 且周期读回与请求一致（≤1e-3）时更新 `toolFrame/toolLoad/toolVersion` 并标记 `VERIFIED`。机器人拒绝、指令超时、读回不一致/缺失或会话断开统一进入 `UNKNOWN`：保持旧值不冒充生效，阻止新的工具写入以及 RSI/EKI 运动准备；`acknowledgeToolReadback()` 仅能用当前有效周期读回显式恢复（无有效读回时拒绝）。
+- 设备标定页 TCP“应用”在 EKI 已同步时改走工具事务，未接受则报错且不本地假成功；离线未连接保持原演示骨架并标注演示。控制标签显示工具事务状态、工具版本与未知告警。
+- 回归：`tst_eki::protocolToolReadbackValidation`（读回编解码/缺字段/重复/越界）与 `tst_workflow::machineEkiToolTransactionReadbackAndUnknownLock`（确认读回生效、读回不符/机器人拒绝/反馈中断超时转未知、未知阻断 EKI/RSI 运动准备、显式恢复）；`ctest` 5/5（127 通过、2 跳过）。仍为离线 loopback，真实 EKI 机器人端工具槽位/读回与现场验收待确认。
 
 ## 在线与离线结构光点云处理（V1.14）
 

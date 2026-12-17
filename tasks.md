@@ -349,3 +349,13 @@ V1.4.1：修复标定对话框首次打开时步骤面板塌缩/内容溢出，�
 - [x] QML 控制页：EKI 连接/断开与能力展示、停止（RSI/EKI）、请求使能/禁用/EKI 复位按能力绑定、A1–A6 ± 按当前通道与许可使能。
 - [x] 新增 `rsiControllerAxisStepBoundsAndDoubleClick`、`machineEkiCapabilityAndStepDispatch` 回归；`ctest` 5/5（125 通过、2 跳过），qmllint/OpenSpec 校验通过。
 - [ ] 真实机器人反馈/EKI 机器人端执行契约、工具/负载读回事务（6.5）、真实法兰来源与配对（6.4）、结果/验收状态（6.6）与现场验收仍待实施。
+
+
+## V1.15.18 EKI 工具/负载事务与读回（2026-12-17）
+
+- [x] EKI 反馈 `<Tool>` 读回契约（位姿/质量/质心/版本）与范围/重复/缺字段校验；模拟器 SET_TOOL 完成后应用参数并递增工具版本，支持读回覆盖与关闭自动应用。
+- [x] `MachineController.requestToolTransaction` 单事务提交 SET_TOOL，需真实许可/唯一所有权/`tool` 能力/无挂起；仅 COMPLETED 且读回一致时更新工具/负载/版本（VERIFIED）。
+- [x] 拒绝/超时/读回不符/断连/命令拒绝转工具 `UNKNOWN`（保留旧值不冒充生效），阻止新写入与 RSI/EKI 运动准备；`acknowledgeToolReadback` 仅用有效读回显式恢复。
+- [x] `CalibrationController::apply` 在 EKI 已同步时走工具事务，未接受报错；离线未连接保持演示骨架；QML 显示工具事务/版本/未知告警。
+- [x] 新增 `protocolToolReadbackValidation`、`machineEkiToolTransactionReadbackAndUnknownLock` 回归；`ctest` 5/5（127 通过、2 跳过），qmllint/OpenSpec 校验通过。
+- [ ] 真实 EKI 机器人端工具槽位与读回契约、6.4 真实法兰配对、6.6 结果/验收状态分离与现场验收仍待实施。

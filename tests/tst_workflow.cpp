@@ -1159,6 +1159,147 @@ rsi:
         rsi.setMode(QStringLiteral("demo"));
     }
 
+    void machineEkiToolTransactionReadbackAndUnknownLock() {
+        EkiSimulator simulator;
+        QString error;
+        QVERIFY(simulator.listen(0, error));
+        simulator.setSessionId(123);
+        simulator.setFeedbackIntervalMs(10);
+        simulator.setCompleteAfterTicks(4);
+        simulator.setJoints({1, -2, 3, -4, 5, -6});
+        simulator.setFlange(EkiFlange{100, 200, 300, 10, 20, 30, true});
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("device.yaml");
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(QStringLiteral(R"(robot:
+  ip: "127.0.0.1"
+  port: 54600
+  protocol: "eki"
+  heartbeat_ms: 100
+  eki:
+    enabled: true
+    profile_name: "test-profile"
+    protocol_version: "1"
+    host: "127.0.0.1"
+    port: %1
+    connect_timeout_ms: 1000
+    feedback_timeout_ms: 300
+    command_timeout_ms: 500
+    max_message_bytes: 65536
+    session_id: 123
+    robot_model: "KR210-R2700-2"
+    profile_hash: "test-hash"
+)").arg(simulator.port()).toUtf8());
+        file.close();
+        MachineController machine;
+        SafetyController safety;
+        machine.setSafetyController(&safety);
+        machine.loadConfiguration(path);
+        machine.connectToRobot();
+        QTRY_VERIFY_WITH_TIMEOUT(machine.isEkiConnected(), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(machine.feedbackValid(), 3000);
+        QSignalSpy errors(&machine, &MachineController::robotError);
+        QSignalSpy transactions(&machine, &MachineController::toolTransactionChanged);
+        QSignalSpy frameApplied(&machine, &MachineController::toolFrameApplied);
+        QSignalSpy loadApplied(&machine, &MachineController::toolLoadApplied);
+        QSignalSpy received(&simulator, &EkiSimulator::commandReceived);
+        safety.updateRealInputs(true, true, false, true, 0.0, 20.0, true);
+        QVERIFY(safety.grantRealMotionPermit(QStringLiteral("operator"), 1,
+                                             QStringLiteral("test-hash"), 5000));
+
+        // 正常事务：等待机器人确认并读回一致后才更新工具与版本，期间持有所有权。
+        QVERIFY2(machine.requestToolTransaction(10, 20, 30, 0, 0, 0, 2.5, 1, 2, 3),
+                 qPrintable(machine.ekiError()));
+        QCOMPARE(machine.toolTransactionState(), QStringLiteral("WAIT_CONFIRM"));
+        QVERIFY(!machine.toolStateUnknown());
+        QVERIFY(machine.ekiMotionBusy());
+        QVERIFY(safety.motionOwnershipHeldBy(QStringLiteral("eki")));
+        QVERIFY(!machine.requestToolTransaction(10, 20, 30, 0, 0, 0, 2.5, 1, 2, 3));
+        QVERIFY(errors.last().at(0).toString().contains(QStringLiteral("EKI_BUSY")));
+        QTRY_VERIFY_WITH_TIMEOUT(machine.toolTransactionState() == QStringLiteral("VERIFIED"), 3000);
+        QVERIFY(machine.toolVersion().startsWith(QStringLiteral("tool-rev-")));
+        QVERIFY(qAbs(machine.toolFrame().value(QStringLiteral("x")).toDouble() - 10.0) < 1e-6);
+        QVERIFY(qAbs(machine.toolFrame().value(QStringLiteral("z")).toDouble() - 30.0) < 1e-6);
+        QVERIFY(qAbs(machine.toolLoad().value(QStringLiteral("massKg")).toDouble() - 2.5) < 1e-6);
+        QVERIFY(qAbs(machine.toolLoad().value(QStringLiteral("cogZ")).toDouble() - 3.0) < 1e-6);
+        QVERIFY(frameApplied.count() >= 1);
+        QVERIFY(loadApplied.count() >= 1);
+        QTRY_VERIFY_WITH_TIMEOUT(safety.motionOwner().isEmpty(), 2000);
+        QVERIFY(!machine.ekiMotionBusy());
+        QVERIFY(transactions.count() >= 2);
+
+        // 读回不一致：即便操作 COMPLETED 也不生效，进入工具状态未知并禁止运动准备。
+        simulator.setToolAutoApply(false);
+        EkiToolState fake;
+        fake.valid = true;
+        fake.x = 99.0; fake.y = 20.0; fake.z = 30.0;
+        fake.a = 0.0; fake.b = 0.0; fake.c = 0.0;
+        fake.mass = 2.5; fake.cogX = 1.0; fake.cogY = 2.0; fake.cogZ = 3.0;
+        fake.version = QStringLiteral("readback-fake");
+        simulator.setToolReadback(fake);
+        QTest::qWait(60);
+        safety.updateRealInputs(true, true, false, true, 0.0, 20.0, true);
+        QVERIFY(safety.grantRealMotionPermit(QStringLiteral("operator"), 1,
+                                             QStringLiteral("test-hash"), 5000));
+        QVERIFY(machine.requestToolTransaction(15, 20, 30, 0, 0, 0, 2.5, 1, 2, 3));
+        QTRY_VERIFY_WITH_TIMEOUT(machine.toolTransactionState() == QStringLiteral("UNKNOWN"), 3000);
+        QVERIFY(machine.toolStateUnknown());
+        QVERIFY(qAbs(machine.toolFrame().value(QStringLiteral("x")).toDouble() - 10.0) < 1e-6);
+        QTRY_VERIFY_WITH_TIMEOUT(safety.motionOwner().isEmpty(), 2000);
+        safety.updateRealInputs(true, true, false, true, 0.0, 20.0, true);
+        QVERIFY(safety.grantRealMotionPermit(QStringLiteral("operator"), 1,
+                                             QStringLiteral("test-hash"), 5000));
+        const int beforeRejectedStep = received.count();
+        QVERIFY(!machine.requestEkiStep(0, 1));
+        QVERIFY(errors.last().at(0).toString().contains(QStringLiteral("EKI_TOOL_UNKNOWN")));
+        QCOMPARE(received.count(), beforeRejectedStep);
+        RsiTrajectoryController rsi(&machine, &safety);
+        QSignalSpy rsiRejected(&rsi, &RsiTrajectoryController::commandRejected);
+        QVERIFY(!rsi.stepJoint(0, 1));
+        QCOMPARE(rsiRejected.last().at(0).toString(), QStringLiteral("TOOL_STATE_UNKNOWN"));
+        QVERIFY(!machine.requestEkiStep(0, 1));
+
+        // 恢复：无有效读回不能解除未知；显式以有效读回恢复后才放行。
+        simulator.setToolReadback(EkiToolState{});
+        QTest::qWait(60);
+        QVERIFY(!machine.acknowledgeToolReadback());
+        QVERIFY(machine.toolStateUnknown());
+        simulator.setToolReadback(fake);
+        QTest::qWait(60);
+        QVERIFY(machine.acknowledgeToolReadback());
+        QVERIFY(!machine.toolStateUnknown());
+        QCOMPARE(machine.toolTransactionState(), QStringLiteral("VERIFIED"));
+        QVERIFY(qAbs(machine.toolFrame().value(QStringLiteral("x")).toDouble() - 99.0) < 1e-6);
+        QCOMPARE(machine.toolVersion(), QStringLiteral("readback-fake"));
+
+        // 机器人拒绝：进入工具状态未知并撤销许可/释放所有权，不假装旧工具仍有效。
+        simulator.setToolAutoApply(true);
+        simulator.setRejectCommands(true, QStringLiteral("EKI_NACK"), QStringLiteral("robot rejects"));
+        safety.updateRealInputs(true, true, false, true, 0.0, 20.0, true);
+        QVERIFY(safety.grantRealMotionPermit(QStringLiteral("operator"), 1,
+                                             QStringLiteral("test-hash"), 5000));
+        QVERIFY(machine.requestToolTransaction(1, 2, 3, 0, 0, 0, 1.0, 0, 0, 0));
+        QTRY_VERIFY_WITH_TIMEOUT(machine.toolTransactionState() == QStringLiteral("UNKNOWN"), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(safety.motionOwner().isEmpty(), 2000);
+        QVERIFY(!safety.realMotionAllowed());
+        simulator.setRejectCommands(false);
+        QVERIFY(machine.acknowledgeToolReadback());
+        QVERIFY(!machine.toolStateUnknown());
+
+        // 反馈中断/超时：挂起写入以 UNKNOWN 结束，不自动重发，也不沿用旧工具状态。
+        safety.updateRealInputs(true, true, false, true, 0.0, 20.0, true);
+        QVERIFY(safety.grantRealMotionPermit(QStringLiteral("operator"), 1,
+                                             QStringLiteral("test-hash"), 5000));
+        simulator.pauseFeedback(true);
+        QVERIFY(machine.requestToolTransaction(4, 5, 6, 0, 0, 0, 1.5, 0, 0, 0));
+        QTRY_VERIFY_WITH_TIMEOUT(machine.toolStateUnknown(), 3000);
+        simulator.pauseFeedback(false);
+        machine.disconnectRobot();
+        QTRY_VERIFY_WITH_TIMEOUT(machine.ekiState() == QStringLiteral("DISCONNECTED"), 3000);
+    }
+
     void machineEkiDisabledByDefault() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

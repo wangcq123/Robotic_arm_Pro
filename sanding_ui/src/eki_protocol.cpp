@@ -270,6 +270,7 @@ namespace sanding_ui
         bool sawFlange = false;
         bool sawOperation = false;
         bool sawCapabilities = false;
+        bool sawTool = false;
 
         while (!reader.atEnd())
         {
@@ -353,6 +354,52 @@ namespace sanding_ui
                         feedback.flange = EkiFlange{values[0], values[1], values[2],
                                                     values[3], values[4], values[5], true};
                     }
+                    else if (name == QStringLiteral("Tool"))
+                    {
+                        if (sawTool)
+                            return failure(QStringLiteral("EKI_DUPLICATE"),
+                                           QStringLiteral("反馈含重复 Tool"));
+                        sawTool = true;
+                        static const QStringList keys = {
+                            QStringLiteral("X"), QStringLiteral("Y"), QStringLiteral("Z"),
+                            QStringLiteral("A"), QStringLiteral("B"), QStringLiteral("C"),
+                            QStringLiteral("Mass"), QStringLiteral("CogX"),
+                            QStringLiteral("CogY"), QStringLiteral("CogZ")};
+                        double values[10] = {};
+                        for (int i = 0; i < keys.size(); ++i)
+                        {
+                            if (!parseFinite(attributes.value(keys.at(i)).toString(), values[i]))
+                                return failure(QStringLiteral("EKI_TOOL_VALUE"),
+                                               QStringLiteral("Tool 字段缺失或非有限数值"));
+                        }
+                        for (int i = 0; i < 6; ++i)
+                            if (std::abs(values[i]) > 100000.0)
+                                return failure(QStringLiteral("EKI_TOOL_RANGE"),
+                                               QStringLiteral("Tool 位姿超出范围"));
+                        if (values[6] < 0.0 || values[6] > 1000.0)
+                            return failure(QStringLiteral("EKI_TOOL_RANGE"),
+                                           QStringLiteral("Tool 质量超出范围"));
+                        for (int i = 7; i < 10; ++i)
+                            if (std::abs(values[i]) > 10000.0)
+                                return failure(QStringLiteral("EKI_TOOL_RANGE"),
+                                               QStringLiteral("Tool 质心超出范围"));
+                        feedback.tool.valid = true;
+                        feedback.tool.x = values[0];
+                        feedback.tool.y = values[1];
+                        feedback.tool.z = values[2];
+                        feedback.tool.a = values[3];
+                        feedback.tool.b = values[4];
+                        feedback.tool.c = values[5];
+                        feedback.tool.mass = values[6];
+                        feedback.tool.cogX = values[7];
+                        feedback.tool.cogY = values[8];
+                        feedback.tool.cogZ = values[9];
+                        feedback.tool.version =
+                            attributes.value(QStringLiteral("Version")).toString();
+                        if (feedback.tool.version.size() > 64)
+                            return failure(QStringLiteral("EKI_TOOL_VERSION"),
+                                           QStringLiteral("Tool 版本标识过长"));
+                    }
                     else if (name == QStringLiteral("Operation"))
                     {
                         if (sawOperation)
@@ -414,7 +461,8 @@ namespace sanding_ui
             return failure(QStringLiteral("EKI_XML"), reader.errorString());
         if (!sawRoot)
             return failure(QStringLiteral("EKI_ROOT"), QStringLiteral("反馈缺少根节点"));
-        if (!feedback.hasJoints && !feedback.flange.valid && feedback.operationId.isEmpty())
+        if (!feedback.hasJoints && !feedback.flange.valid && !feedback.tool.valid
+            && feedback.operationId.isEmpty())
             return failure(QStringLiteral("EKI_EMPTY"),
                            QStringLiteral("反馈未包含关节、法兰或操作状态"));
         out = feedback;
@@ -526,6 +574,23 @@ namespace sanding_ui
             writer.writeAttribute(QStringLiteral("A"), number(feedback.flange.a));
             writer.writeAttribute(QStringLiteral("B"), number(feedback.flange.b));
             writer.writeAttribute(QStringLiteral("C"), number(feedback.flange.c));
+            writer.writeEndElement();
+        }
+        if (feedback.tool.valid)
+        {
+            writer.writeStartElement(QStringLiteral("Tool"));
+            writer.writeAttribute(QStringLiteral("X"), number(feedback.tool.x));
+            writer.writeAttribute(QStringLiteral("Y"), number(feedback.tool.y));
+            writer.writeAttribute(QStringLiteral("Z"), number(feedback.tool.z));
+            writer.writeAttribute(QStringLiteral("A"), number(feedback.tool.a));
+            writer.writeAttribute(QStringLiteral("B"), number(feedback.tool.b));
+            writer.writeAttribute(QStringLiteral("C"), number(feedback.tool.c));
+            writer.writeAttribute(QStringLiteral("Mass"), number(feedback.tool.mass));
+            writer.writeAttribute(QStringLiteral("CogX"), number(feedback.tool.cogX));
+            writer.writeAttribute(QStringLiteral("CogY"), number(feedback.tool.cogY));
+            writer.writeAttribute(QStringLiteral("CogZ"), number(feedback.tool.cogZ));
+            if (!feedback.tool.version.isEmpty())
+                writer.writeAttribute(QStringLiteral("Version"), feedback.tool.version);
             writer.writeEndElement();
         }
         if (!feedback.operationId.isEmpty())
