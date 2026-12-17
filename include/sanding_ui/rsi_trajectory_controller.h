@@ -13,6 +13,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QString>
+#include <QTimer>
 
 #include "sanding_ui/joint_trajectory.h"
 #include "sanding_ui/rsi_protocol.h"
@@ -100,6 +101,8 @@ private slots:
                     const QString &code, const QJsonObject &data);
     void onEvent(const QString &event, const QJsonObject &data);
     void onClientError(const QString &code, const QString &message);
+    void onSafetyPermitChanged();
+    void onPermitRenewTick();
 
 private:
     void startRuntime();
@@ -110,6 +113,7 @@ private:
     void reject(const QString &code, const QString &message);
     QString runtimeExecutable() const;
     int permitTtlMs() const;
+    void releaseMotionOwnership(const QString &reason);
 
     MachineController *m_machine = nullptr;
     SafetyController *m_safety = nullptr;
@@ -134,6 +138,8 @@ private:
     bool m_stopConfirmed = false;
     double m_progressPercent = 0.0;
     bool m_runtimeStarted = false;
+    bool m_motionAuthorized = false;
+    QTimer m_permitRenewTimer;
 };
 
 } // namespace sanding_ui

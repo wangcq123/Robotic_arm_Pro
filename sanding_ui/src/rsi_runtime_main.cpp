@@ -175,6 +175,21 @@ namespace
 
         void onClientDisconnected()
         {
+            // 上位机断开/IPC 中断：不得继续按旧许可运行；请求停止并等待机器人确认，
+            // 未确认前状态保持 PendingStop，不宣称已停止。
+            if (m_state == RuntimeState::Running)
+            {
+                m_permit.valid = false;
+                m_pendingStop = PendingStop::Stop;
+                m_stopRequestMs = m_clock.elapsed();
+                m_session.sendResponse(m_lastCorrections, true, QStringLiteral("Stop"));
+                setState(RuntimeState::PendingStop);
+            }
+            else if (m_state == RuntimeState::Prepared)
+            {
+                m_permit.valid = false;
+                setState(RuntimeState::Loaded);
+            }
             if (m_client)
                 m_client->deleteLater();
             m_client = nullptr;
@@ -308,6 +323,16 @@ namespace
                 handleStart(command, args);
                 return;
             }
+            if (command == QStringLiteral("permit_renew"))
+            {
+                handlePermitRenew(command, args);
+                return;
+            }
+            if (command == QStringLiteral("revoke"))
+            {
+                handleRevoke(command);
+                return;
+            }
             if (command == QStringLiteral("pause") || command == QStringLiteral("stop"))
             {
                 handleStopRequest(command, command == QStringLiteral("pause"));
@@ -431,6 +456,8 @@ namespace
                     return;
                 }
             }
+            // 每次准备都使旧许可失效：切换通道/重新准备后必须由上位机重新授予新短期许可。
+            m_permit.valid = false;
             setState(RuntimeState::Prepared);
             sendResponse(command, QStringLiteral("ok"), QString(), statusJson());
         }
@@ -498,6 +525,12 @@ namespace
 
         void handleStopRequest(const QString &command, bool pause)
         {
+            if (m_state == RuntimeState::PendingStop)
+            {
+                // 停止请求优先且幂等：重复请求不报错，不产生新运动请求。
+                sendResponse(command, QStringLiteral("ok"), QString(), statusJson());
+                return;
+            }
             if (m_state != RuntimeState::Running)
             {
                 sendResponse(command, QStringLiteral("error"), QStringLiteral("NOT_RUNNING"),
@@ -508,6 +541,53 @@ namespace
             m_stopRequestMs = m_clock.elapsed();
             m_session.sendResponse(m_lastCorrections, true, QStringLiteral("Stop"));
             setState(RuntimeState::PendingStop);
+            sendResponse(command, QStringLiteral("ok"), QString(), statusJson());
+        }
+
+        void handlePermitRenew(const QString &command, const QJsonObject &args)
+        {
+            const QString source = args.value(QStringLiteral("source")).toString();
+            const quint64 sessionId = static_cast<quint64>(args.value(QStringLiteral("session_id")).toDouble());
+            const QString profileHash = args.value(QStringLiteral("profile_hash")).toString();
+            const qint64 expiresInMs = static_cast<qint64>(args.value(QStringLiteral("expires_in_ms")).toDouble());
+            if (!m_permit.valid || m_clock.elapsed() >= m_permit.expiresAtMs)
+            {
+                sendResponse(command, QStringLiteral("error"), QStringLiteral("PERMIT_EXPIRED"),
+                             {{QStringLiteral("message"), QStringLiteral("许可已失效，不能续期")}});
+                return;
+            }
+            if (source != m_permit.source || sessionId != m_permit.sessionId
+                || profileHash != m_permit.profileHash)
+            {
+                sendResponse(command, QStringLiteral("error"), QStringLiteral("PERMIT_MISMATCH"),
+                             {{QStringLiteral("message"), QStringLiteral("续期未绑定同一来源、会话与档案")}});
+                return;
+            }
+            if (expiresInMs <= 0 || expiresInMs > 600000)
+            {
+                sendResponse(command, QStringLiteral("error"), QStringLiteral("PERMIT_INVALID"),
+                             {{QStringLiteral("message"), QStringLiteral("续期期限非法")}});
+                return;
+            }
+            m_permit.expiresAtMs = m_clock.elapsed() + expiresInMs;
+            sendResponse(command, QStringLiteral("ok"), QString(), statusJson());
+        }
+
+        void handleRevoke(const QString &command)
+        {
+            // 跨进程撤销：立即失效许可；运行中请求停止并等待机器人确认，不自动续跑。
+            m_permit.valid = false;
+            if (m_state == RuntimeState::Running)
+            {
+                m_pendingStop = PendingStop::Stop;
+                m_stopRequestMs = m_clock.elapsed();
+                m_session.sendResponse(m_lastCorrections, true, QStringLiteral("Stop"));
+                setState(RuntimeState::PendingStop);
+            }
+            else if (m_state == RuntimeState::Prepared)
+            {
+                setState(RuntimeState::Loaded);
+            }
             sendResponse(command, QStringLiteral("ok"), QString(), statusJson());
         }
 

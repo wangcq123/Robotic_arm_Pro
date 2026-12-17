@@ -9,6 +9,7 @@
  * 演示通道供离线流程使用；真实通道单独维护并带有时效性检查。
  * 报警定义从 alarm.yaml 加载；未知报警按 SEVERE 处理。
  */
+#include <QElapsedTimer>
 #include <QHash>
 #include <QObject>
 #include <QString>
@@ -45,6 +46,8 @@ class SafetyController : public QObject
     Q_PROPERTY(bool hasFreshRealInputs READ hasFreshRealInputs NOTIFY realInputsChanged)
     Q_PROPERTY(QString permitSource READ permitSource NOTIFY realPermitChanged)
     Q_PROPERTY(int permitRemainingMs READ permitRemainingMs NOTIFY realPermitChanged)
+    Q_PROPERTY(QString motionOwner READ motionOwner NOTIFY motionOwnershipChanged)
+    Q_PROPERTY(QString motionOperation READ motionOperation NOTIFY motionOwnershipChanged)
 
 public:
     explicit SafetyController(QObject *parent = nullptr);
@@ -86,9 +89,19 @@ public:
                           bool communicationOk, double force, double maxForce,
                           bool sourceFresh);
     bool hasFreshRealInputs() const;
+    int maxRealPermitTtlMs() const { return m_permitMaxTtlMs; }
     bool grantRealMotionPermit(const QString &source, quint64 sessionId,
                                const QString &profileHash, int ttlMs);
+    /** @brief 续期短期操作许可：绑定来源/会话/档案不变且真实输入仍新鲜时有效。 */
+    bool renewRealMotionPermit(const QString &source, quint64 sessionId,
+                               const QString &profileHash, int ttlMs);
     void revokeRealMotionPermit(const QString &reason);
+    // ── 双协议/任务/工具写入唯一操作所有权（停止请求不经过所有权拒绝）──
+    bool acquireMotionOwnership(const QString &owner, const QString &operation);
+    void releaseMotionOwnership(const QString &owner, const QString &reason = QString());
+    bool motionOwnershipHeldBy(const QString &owner) const;
+    QString motionOwner() const { return m_motionOwner; }
+    QString motionOperation() const { return m_motionOperation; }
     bool realMotionAllowed() const;
     QString permitSource() const { return m_permitSource; }
     int permitRemainingMs() const;
@@ -121,6 +134,8 @@ signals:
     void realPermitChanged();
     void realInputsChanged();
     void realPermitRejected(const QString &code, const QString &message);
+    void motionOwnershipChanged();
+    void motionOwnershipRejected(const QString &code, const QString &message);
 
 private:
     struct AlarmDefinition
@@ -172,6 +187,10 @@ private:
 
     // 配置
     int m_inputTimeoutMs = 1000;
+    int m_permitMaxTtlMs = 10000;
+    QElapsedTimer m_clock; // 单调时钟：真实输入时效与许可期限不使用墙钟
+    QString m_motionOwner;
+    QString m_motionOperation;
     QString m_commAlarmCode = QStringLiteral("E-ROBOT-001");
     QString m_forceAlarmCode = QStringLiteral("E-FORCE-003");
     QString m_estopAlarmCode = QStringLiteral("E-ESTOP-001");
@@ -184,7 +203,7 @@ private:
     bool m_realCommunicationOk = false;
     bool m_realForceWithinLimit = false;
     bool m_realInputsFresh = false;
-    qint64 m_realInputsReceivedAtMs = 0;
+    qint64 m_realInputsReceivedAtMs = -1;
 
     // 真实运动许可
     bool m_permitValid = false;

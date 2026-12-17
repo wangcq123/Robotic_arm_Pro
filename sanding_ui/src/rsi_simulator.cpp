@@ -24,6 +24,11 @@ namespace sanding_ui
             error = QStringLiteral("模拟器目标地址/端口非法");
             return false;
         }
+        // 每次启动/复位后必须清除上一次运行的停止请求与确认标记，
+        // 否则重启后的停止确认不会再次触发（无法验证待停止状态）。
+        m_stopRequested = false;
+        m_stopConfirmed = false;
+        m_stopRequestCycle = 0;
         if (!m_socket.bind(QHostAddress(QHostAddress::LocalHost), 0))
         {
             error = m_socket.errorString();

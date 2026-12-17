@@ -74,6 +74,8 @@ int main(int argc, char *argv[])
     cameraCtrl->setPointCloudPointSize(qRound(uiMetrics->pointCloudPointSize()));
     auto *calibrationCtrl = new CalibrationController(machineCtrl, &app);
 
+    // 双协议唯一运动/工具所有权与真实运动许可：EKI 运动/工具写入同样经 SafetyController。
+    machineCtrl->setSafetyController(safetyCtrl);
     // RSI 连续轨迹协调器：默认为 demo，真实运动默认关闭（无真实输入/许可）。
     auto *rsiCtrl = new RsiTrajectoryController(machineCtrl, safetyCtrl, &app);
 

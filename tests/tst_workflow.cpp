@@ -619,7 +619,178 @@ private slots:
         expiring.updateRealInputs(true, true, false, true, 0, 20, true);
         QVERIFY(expiring.grantRealMotionPermit("operator", 1, "hash", 50));
         QTRY_VERIFY_WITH_TIMEOUT(!expiring.realMotionAllowed(), 1000);
+
+        // 短期许可上限、续期绑定与失效输入禁止续期。
+        SafetyController renewed;
+        renewed.updateRealInputs(true, true, false, true, 0, 20, true);
+        QVERIFY(renewed.maxRealPermitTtlMs() > 0);
+        QVERIFY(!renewed.grantRealMotionPermit("operator", 1, "hash", renewed.maxRealPermitTtlMs() + 1));
+        QVERIFY(renewed.grantRealMotionPermit("operator", 1, "hash", 2000));
+        QVERIFY(renewed.realMotionAllowed());
+        QVERIFY(!renewed.renewRealMotionPermit("operator", 2, "hash", 2000));
+        QVERIFY(!renewed.renewRealMotionPermit("operator", 1, "other", 2000));
+        QVERIFY(!renewed.renewRealMotionPermit("operator", 1, "hash", renewed.maxRealPermitTtlMs() + 1));
+        QVERIFY(renewed.renewRealMotionPermit("operator", 1, "hash", 2000));
+        QVERIFY(renewed.realMotionAllowed());
+        // 失效输入立即撤销且不能续期。
+        renewed.updateRealInputs(true, true, false, true, 0, 20, false);
+        QVERIFY(!renewed.hasFreshRealInputs());
+        QVERIFY(!renewed.realMotionAllowed());
+        QVERIFY(!renewed.renewRealMotionPermit("operator", 1, "hash", 2000));
+        // 单调时效：一次更新后停更会在输入超时后锁定，不能靠墙钟或续期延长。
+        SafetyController stale;
+        stale.updateRealInputs(true, true, false, true, 0, 20, true);
+        QVERIFY(stale.hasFreshRealInputs());
+        QVERIFY(stale.grantRealMotionPermit("operator", 1, "hash", 2000));
+        QTRY_VERIFY_WITH_TIMEOUT(!stale.realMotionAllowed(), 2500);
+        QVERIFY(!stale.hasFreshRealInputs());
+        QVERIFY(!stale.renewRealMotionPermit("operator", 1, "hash", 2000));
+
+        // 双协议/任务/工具写入互斥：同时申请仅一个被接受，停止请求不依赖所有权接口。
+        SafetyController owner;
+        QSignalSpy ownershipRejected(&owner, &SafetyController::motionOwnershipRejected);
+        QVERIFY(!owner.acquireMotionOwnership("demo", "trajectory"));
+        QVERIFY(!owner.acquireMotionOwnership("", "trajectory"));
+        QVERIFY(owner.acquireMotionOwnership("rsi", "trajectory"));
+        QVERIFY(owner.motionOwnershipHeldBy("rsi"));
+        QCOMPARE(owner.motionOwner(), QString("rsi"));
+        QVERIFY(!owner.acquireMotionOwnership("eki", "step"));
+        QVERIFY(!ownershipRejected.isEmpty());
+        QVERIFY(owner.motionOwnershipHeldBy("rsi"));
+        owner.releaseMotionOwnership("eki"); // 非所有者释放无效。
+        QVERIFY(owner.motionOwnershipHeldBy("rsi"));
+        owner.releaseMotionOwnership("rsi", "完成");
+        QVERIFY(owner.motionOwner().isEmpty());
+        QVERIFY(owner.acquireMotionOwnership("eki", "step"));
+        owner.releaseMotionOwnership("eki");
     }
+    void rsiControllerOwnershipPermitAndRevocation() {
+        const QString runtimeExe = QDir(QCoreApplication::applicationDirPath())
+                                       .filePath(QStringLiteral("sanding_rsi_runtime"));
+        if (!QFile::exists(runtimeExe))
+            QSKIP("未构建 sanding_rsi_runtime，跳过 RSI 控制器集成测试");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString configPath = dir.filePath(QStringLiteral("device.yaml"));
+        {
+            QFile config(configPath);
+            QVERIFY(config.open(QIODevice::WriteOnly));
+            config.write(R"(
+rsi:
+  enabled: true
+  profile_name: "sim-profile"
+  protocol_version: "v1"
+  bind_address: "127.0.0.1"
+  bind_port: 56230
+  peer_address: "127.0.0.1"
+  peer_port: 0
+  cycle_ms: 4
+  feedback_timeout_ms: 200
+  permit_timeout_ms: 2000
+  stop_confirm_timeout_ms: 2000
+  session_id: 9
+  correction_mode: "relative"
+  robot_model: "KR210-R2700-2"
+  profile_hash: "sim-hash"
+  limits:
+    axis:
+      - {min: -1000, max: 1000, max_velocity: 1000, max_acceleration: 5000, max_jerk: 0}
+      - {min: -1000, max: 1000, max_velocity: 1000, max_acceleration: 5000, max_jerk: 0}
+      - {min: -1000, max: 1000, max_velocity: 1000, max_acceleration: 5000, max_jerk: 0}
+      - {min: -1000, max: 1000, max_velocity: 1000, max_acceleration: 5000, max_jerk: 0}
+      - {min: -1000, max: 1000, max_velocity: 1000, max_acceleration: 5000, max_jerk: 0}
+      - {min: -1000, max: 1000, max_velocity: 1000, max_acceleration: 5000, max_jerk: 0}
+)");
+        }
+        auto writeTrajectory = [](const QString &path, double startPosition) {
+            QFile trajectory(path);
+            if (!trajectory.open(QIODevice::WriteOnly)) return false;
+            QJsonObject root;
+            root.insert(QStringLiteral("schema_version"), 1);
+            root.insert(QStringLiteral("robot_model"), QStringLiteral("KR210-R2700-2"));
+            QJsonArray names;
+            for (int i = 1; i <= 6; ++i) names.append(QStringLiteral("A%1").arg(i));
+            root.insert(QStringLiteral("joint_names"), names);
+            root.insert(QStringLiteral("time_unit"), QStringLiteral("s"));
+            root.insert(QStringLiteral("angle_unit"), QStringLiteral("deg"));
+            root.insert(QStringLiteral("limit_profile"), QStringLiteral("test"));
+            QJsonArray points;
+            for (double t : {0.0, 0.5, 1.0}) {
+                QJsonObject point;
+                point.insert(QStringLiteral("t"), t);
+                QJsonArray q, qd, qdd;
+                for (int i = 0; i < 6; ++i) { q.append(startPosition + t * 10.0); qd.append(10.0); qdd.append(0.0); }
+                point.insert(QStringLiteral("q"), q);
+                point.insert(QStringLiteral("qd"), qd);
+                point.insert(QStringLiteral("qdd"), qdd);
+                points.append(point);
+            }
+            root.insert(QStringLiteral("points"), points);
+            trajectory.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
+            trajectory.close();
+            return true;
+        };
+        const QString trajectoryPath = dir.filePath(QStringLiteral("trajectory.json"));
+        const QString trajectoryPath2 = dir.filePath(QStringLiteral("trajectory2.json"));
+        QVERIFY(writeTrajectory(trajectoryPath, 0.0));
+        QVERIFY(writeTrajectory(trajectoryPath2, 10.0));
+
+        MachineController machine;
+        SafetyController safety;
+        RsiTrajectoryController rsi(&machine, &safety);
+        QString error;
+        QVERIFY2(rsi.loadConfiguration(configPath, error), qPrintable(error));
+        rsi.setSimulatorEnabled(true);
+        rsi.setMode(QStringLiteral("rsi_trajectory"));
+        QTRY_VERIFY_WITH_TIMEOUT(rsi.runtimeState() == QStringLiteral("MONITOR"), 5000);
+        rsi.loadTrajectory(QUrl::fromLocalFile(trajectoryPath).toString());
+        QVERIFY(rsi.trajectoryLoaded());
+        QTRY_VERIFY_WITH_TIMEOUT(rsi.validationMessage().contains(QStringLiteral("运行进程已加载")), 3000);
+        rsi.prepareTrajectory();
+        QTRY_VERIFY_WITH_TIMEOUT(rsi.prepared(), 3000);
+        safety.updateRealInputs(true, true, false, true, 0.0, 20.0, true);
+        QSignalSpy completed(&rsi, &RsiTrajectoryController::trajectoryCompleted);
+        rsi.startTrajectory();
+        QTRY_VERIFY_WITH_TIMEOUT(rsi.running(), 2000);
+        // 运行期间持有唯一运动所有权，冲突协议请求被拒绝且不排队。
+        QVERIFY(safety.motionOwnershipHeldBy(QStringLiteral("rsi")));
+        QSignalSpy ownershipRejected(&safety, &SafetyController::motionOwnershipRejected);
+        QVERIFY(!safety.acquireMotionOwnership(QStringLiteral("eki"), QStringLiteral("step")));
+        QVERIFY(!ownershipRejected.isEmpty());
+        bool sawOwnershipDuringRun = false;
+        for (int i = 0; i < 400 && completed.count() == 0; ++i) {
+            if (rsi.running() && safety.motionOwnershipHeldBy(QStringLiteral("rsi")))
+                sawOwnershipDuringRun = true;
+            safety.updateRealInputs(true, true, false, true, 0.0, 20.0, true);
+            QTest::qWait(20);
+        }
+        QCOMPARE(completed.count(), 1);
+        QVERIFY(sawOwnershipDuringRun);
+        QTRY_VERIFY_WITH_TIMEOUT(safety.motionOwner().isEmpty(), 2000);
+        QVERIFY(!safety.realMotionAllowed());
+        QVERIFY(!rsi.running());
+
+        // 第二轮：运行中撤销真实许可/输入失效，跨进程请求停止并等待机器人停止确认，不报告完成。
+        rsi.resetFault();
+        QTRY_VERIFY_WITH_TIMEOUT(rsi.runtimeState() == QStringLiteral("LOADED"), 3000);
+        // 复位后仍需重新准备并加载从当前实际位置起算的轨迹（不自动续跑旧轨迹）。
+        rsi.loadTrajectory(QUrl::fromLocalFile(trajectoryPath2).toString());
+        QVERIFY(rsi.trajectoryLoaded());
+        QTRY_VERIFY_WITH_TIMEOUT(rsi.validationMessage().contains(QStringLiteral("运行进程已加载")), 3000);
+        rsi.prepareTrajectory();
+        QTRY_VERIFY_WITH_TIMEOUT(rsi.prepared(), 3000);
+        safety.updateRealInputs(true, true, false, true, 0.0, 20.0, true);
+        rsi.startTrajectory();
+        QTRY_VERIFY_WITH_TIMEOUT(rsi.running(), 2000);
+        safety.updateRealInputs(true, true, false, true, 0.0, 20.0, false);
+        QTRY_VERIFY_WITH_TIMEOUT(rsi.runtimeState() == QStringLiteral("STOPPED")
+                                     || rsi.runtimeState() == QStringLiteral("PENDING_STOP"), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(rsi.runtimeState() == QStringLiteral("STOPPED"), 3000);
+        QCOMPARE(completed.count(), 1); // 未自动完成或被当作完成。
+        QTRY_VERIFY_WITH_TIMEOUT(safety.motionOwner().isEmpty(), 2000);
+        rsi.setMode(QStringLiteral("demo"));
+    }
+
     void machineEkiConnectionAndEnable() {
         EkiSimulator simulator;
         QString error;
@@ -681,6 +852,101 @@ private slots:
         QVERIFY(!machine.feedbackValid());
         QVERIFY(errors.isEmpty());
     }
+    void machineEkiMotionOwnershipAndPermitGate() {
+        EkiSimulator simulator;
+        QString error;
+        QVERIFY(simulator.listen(0, error));
+        simulator.setSessionId(123);
+        simulator.setFeedbackIntervalMs(10);
+        simulator.setCompleteAfterTicks(20);
+        simulator.setJoints({1, -2, 3, -4, 5, -6});
+        simulator.setFlange(EkiFlange{100, 200, 300, 10, 20, 30, true});
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("device.yaml");
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(QStringLiteral(R"(robot:
+  ip: "127.0.0.1"
+  port: 54600
+  protocol: "eki"
+  heartbeat_ms: 100
+  eki:
+    enabled: true
+    profile_name: "test-profile"
+    protocol_version: "1"
+    host: "127.0.0.1"
+    port: %1
+    connect_timeout_ms: 1000
+    feedback_timeout_ms: 300
+    command_timeout_ms: 1000
+    max_message_bytes: 65536
+    session_id: 123
+    robot_model: "KR210-R2700-2"
+    profile_hash: "test-hash"
+)").arg(simulator.port()).toUtf8());
+        file.close();
+
+        MachineController machine;
+        SafetyController safety;
+        machine.setSafetyController(&safety);
+        machine.loadConfiguration(path);
+        machine.connectToRobot();
+        QTRY_VERIFY_WITH_TIMEOUT(machine.isEkiConnected(), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(machine.feedbackValid(), 3000);
+
+        auto stepCommand = [](const QString &id) {
+            EkiCommand command;
+            command.sessionId = 123;
+            command.id = id;
+            command.op = QStringLiteral("STEP");
+            command.deadlineMs = 1000;
+            command.params.insert(QStringLiteral("joint"), QStringLiteral("A1"));
+            command.params.insert(QStringLiteral("delta_deg"), QStringLiteral("1.0"));
+            command.params.insert(QStringLiteral("max_velocity_deg_s"), QStringLiteral("5.0"));
+            return command;
+        };
+        // 默认无新鲜真实输入/许可：EKI 步进被拒绝且不发送命令。
+        QVERIFY(!machine.sendEkiCommand(stepCommand(QStringLiteral("step-denied")), error));
+        QVERIFY(error.contains(QStringLiteral("许可")));
+        QCOMPARE(simulator.commandCount(QStringLiteral("step-denied")), 0);
+
+        safety.updateRealInputs(true, true, false, true, 0.0, 20.0, true);
+        QVERIFY(safety.grantRealMotionPermit(QStringLiteral("operator"), 1, QStringLiteral("test-hash"), 5000));
+        // RSI 持有所有权时 EKI 步进拒绝并说明所有者；STOP 不受所有权阻断。
+        QVERIFY(safety.acquireMotionOwnership(QStringLiteral("rsi"), QStringLiteral("trajectory")));
+        QVERIFY(!machine.sendEkiCommand(stepCommand(QStringLiteral("step-conflict")), error));
+        QVERIFY(error.contains(QStringLiteral("所有权")));
+        QCOMPARE(simulator.commandCount(QStringLiteral("step-conflict")), 0);
+        EkiCommand stop;
+        stop.sessionId = 123;
+        stop.id = QStringLiteral("stop-priority");
+        stop.op = QStringLiteral("STOP");
+        stop.deadlineMs = 1000;
+        QVERIFY2(machine.sendEkiCommand(stop, error), qPrintable(error));
+        QTRY_VERIFY_WITH_TIMEOUT(machine.ekiOperationState() == QStringLiteral("STOPPED"), 3000);
+        safety.releaseMotionOwnership(QStringLiteral("rsi"));
+
+        // EKI 获得唯一所有权后执行步进，期间其他协议申请被拒绝；许可撤销时跨协议请求停止并等待确认。
+        QVERIFY2(machine.sendEkiCommand(stepCommand(QStringLiteral("step-ok")), error), qPrintable(error));
+        QVERIFY(safety.motionOwnershipHeldBy(QStringLiteral("eki")));
+        QVERIFY(!safety.acquireMotionOwnership(QStringLiteral("rsi"), QStringLiteral("trajectory")));
+        safety.revokeRealMotionPermit(QStringLiteral("测试撤销"));
+        QTRY_VERIFY_WITH_TIMEOUT(safety.motionOwner().isEmpty(), 4000);
+        QTRY_COMPARE_WITH_TIMEOUT(machine.ekiOperationState(), QStringLiteral("STOPPED"), 4000);
+        QCOMPARE(simulator.commandCount(QStringLiteral("step-ok")), 1);
+        // 重新授权后可执行新操作，完成确认后才释放所有权。
+        safety.updateRealInputs(true, true, false, true, 0.0, 20.0, true);
+        QVERIFY(safety.grantRealMotionPermit(QStringLiteral("operator"), 1, QStringLiteral("test-hash"), 5000));
+        QVERIFY2(machine.sendEkiCommand(stepCommand(QStringLiteral("step-complete")), error), qPrintable(error));
+        QVERIFY(safety.motionOwnershipHeldBy(QStringLiteral("eki")));
+        QTRY_VERIFY_WITH_TIMEOUT(safety.motionOwner().isEmpty(), 4000);
+        QTRY_COMPARE_WITH_TIMEOUT(machine.ekiOperationState(), QStringLiteral("COMPLETED"), 4000);
+        QCOMPARE(simulator.commandCount(QStringLiteral("step-complete")), 1);
+        machine.disconnectRobot();
+        QTRY_VERIFY_WITH_TIMEOUT(machine.ekiState() == QStringLiteral("DISCONNECTED"), 3000);
+    }
+
     void machineEkiDisabledByDefault() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

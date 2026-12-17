@@ -3,6 +3,7 @@
  * @brief 机械臂控制器 — 连接/断开、使能/禁用实现
  */
 #include "sanding_ui/machine_controller.h"
+#include "sanding_ui/safety_controller.h"
 #include "sanding_ui/config_loader.h"
 #include "sanding_ui/eki_session.h"
 
@@ -318,6 +319,53 @@ namespace sanding_ui
         m_ekiPendingOps.insert(command.id, QStringLiteral("RESET"));
     }
 
+    void MachineController::setSafetyController(SafetyController *safety)
+    {
+        if (m_safety)
+            QObject::disconnect(m_safety, nullptr, this, nullptr);
+        m_safety = safety;
+        if (!m_safety)
+            return;
+        // 许可撤销/真实输入失效传播到 EKI：运行中的运动/工具操作请求停止，不自动续跑。
+        connect(m_safety, &SafetyController::realPermitChanged,
+                this, [this] { requestEkiSafetyStop(QStringLiteral("真实运动许可变化")); });
+        connect(m_safety, &SafetyController::realInputsChanged,
+                this, [this] { requestEkiSafetyStop(QStringLiteral("真实安全输入变化")); });
+    }
+
+    void MachineController::requestEkiSafetyStop(const QString &reason)
+    {
+        if (!m_safety || !m_eki || !isEkiConnected())
+            return;
+        if (!m_safety->motionOwnershipHeldBy(QStringLiteral("eki")))
+            return;
+        if (m_safety->realMotionAllowed())
+            return;
+        if (m_ekiSafetyStopPending)
+            return;
+        EkiCommand stop;
+        stop.version = m_ekiConfig.protocolVersion;
+        stop.sessionId = m_ekiConfig.sessionId;
+        stop.id = nextEkiOperationId();
+        stop.op = QStringLiteral("STOP");
+        stop.deadlineMs = m_ekiConfig.commandTimeoutMs;
+        QString error;
+        m_ekiSafetyStopPending = true;
+        m_ekiPendingOps.insert(stop.id, QStringLiteral("SAFETY_STOP"));
+        if (!m_eki->sendCommand(stop, error))
+        {
+            m_ekiSafetyStopPending = false;
+            m_ekiPendingOps.remove(stop.id);
+            m_ekiError = QStringLiteral("许可撤销后 EKI 停止发送失败：") + error;
+            emit ekiStateChanged();
+            emit robotError(QStringLiteral("EKI_STOP_SEND"), m_ekiError);
+            m_safety->releaseMotionOwnership(QStringLiteral("eki"), QStringLiteral("EKI 停止发送失败"));
+            return;
+        }
+        m_ekiError = QStringLiteral("真实运动许可已撤销（%1），已请求 EKI 停止，等待机器人确认").arg(reason);
+        emit ekiStateChanged();
+    }
+
     bool MachineController::sendEkiCommand(const EkiCommand &command, QString &error)
     {
         if (!m_eki || !isEkiConnected())
@@ -325,7 +373,43 @@ namespace sanding_ui
             error = QStringLiteral("EKI 未同步，禁止发送命令");
             return false;
         }
-        return m_eki->sendCommand(command, error);
+        const bool motionOp = command.op == QStringLiteral("STEP");
+        const bool toolOp = command.op == QStringLiteral("SET_TOOL");
+        if ((motionOp || toolOp) && m_safety)
+        {
+            // 双协议/任务/工具写入唯一所有权：冲突直接拒绝且不排队；STOP 不经过此路径。
+            if (!m_safety->realMotionAllowed())
+            {
+                QString reason;
+                m_safety->realInputsUnsafe(reason);
+                error = QStringLiteral("真实运动许可未通过：")
+                    + (reason.isEmpty() ? QStringLiteral("缺少新鲜真实输入或许可") : reason);
+                return false;
+            }
+            if (!m_safety->motionOwnershipHeldBy(QStringLiteral("eki")))
+            {
+                if (!m_safety->acquireMotionOwnership(QStringLiteral("eki"), command.op))
+                {
+                    error = QStringLiteral("运动操作所有权由 %1（%2）持有；冲突请求不排队")
+                                .arg(m_safety->motionOwner(), m_safety->motionOperation());
+                    return false;
+                }
+            }
+        }
+        if (!m_eki->sendCommand(command, error))
+        {
+            if ((motionOp || toolOp) && m_safety
+                && m_safety->motionOwnershipHeldBy(QStringLiteral("eki")))
+                m_safety->releaseMotionOwnership(QStringLiteral("eki"),
+                                                 QStringLiteral("EKI 命令发送失败"));
+            return false;
+        }
+        if ((motionOp || toolOp) && m_safety)
+        {
+            m_ekiSafetyStopPending = false;
+            m_ekiPendingOps.insert(command.id, command.op);
+        }
+        return true;
     }
 
     void MachineController::setupEkiConnections()
@@ -366,10 +450,37 @@ namespace sanding_ui
             const bool terminal = state == QStringLiteral("COMPLETED")
                 || state == QStringLiteral("STOPPED")
                 || state == QStringLiteral("REJECTED")
-                || state == QStringLiteral("FAULT");
+                || state == QStringLiteral("FAULT")
+                || state == QStringLiteral("UNKNOWN");
             if (!terminal)
                 return;
             m_ekiPendingOps.remove(id);
+            if (op == QStringLiteral("SAFETY_STOP"))
+            {
+                m_ekiSafetyStopPending = false;
+                if (m_safety)
+                    m_safety->releaseMotionOwnership(QStringLiteral("eki"),
+                                                     QStringLiteral("EKI 停止确认：") + state);
+                m_ekiError = state == QStringLiteral("STOPPED")
+                    ? QStringLiteral("EKI 已按停止请求停止")
+                    : QStringLiteral("EKI 停止未被确认（%1），状态未知").arg(state);
+                emit ekiStateChanged();
+                if (state != QStringLiteral("STOPPED"))
+                    emit robotError(QStringLiteral("EKI_STOP_UNCONFIRMED"), m_ekiError);
+                return;
+            }
+            if (op == QStringLiteral("STEP") || op == QStringLiteral("SET_TOOL"))
+            {
+                if (m_safety)
+                {
+                    m_safety->releaseMotionOwnership(
+                        QStringLiteral("eki"),
+                        QStringLiteral("EKI %1 %2").arg(op, state));
+                    if (state != QStringLiteral("COMPLETED"))
+                        m_safety->revokeRealMotionPermit(
+                            QStringLiteral("EKI %1 %2").arg(op, state));
+                }
+            }
             if (state == QStringLiteral("COMPLETED"))
             {
                 if (op == QStringLiteral("ENABLE"))
@@ -397,7 +508,21 @@ namespace sanding_ui
         });
         connect(m_eki.get(), &EkiSession::commandRejected, this,
                 [this](const QString &id, const QString &code, const QString &message) {
-            m_ekiPendingOps.remove(id);
+            const QString rejectedOp = m_ekiPendingOps.take(id);
+            if (rejectedOp == QStringLiteral("SAFETY_STOP"))
+            {
+                m_ekiSafetyStopPending = false;
+                if (m_safety)
+                    m_safety->releaseMotionOwnership(QStringLiteral("eki"),
+                                                     QStringLiteral("EKI 安全停止被拒绝"));
+            }
+            if ((rejectedOp == QStringLiteral("STEP") || rejectedOp == QStringLiteral("SET_TOOL"))
+                && m_safety)
+            {
+                m_safety->releaseMotionOwnership(QStringLiteral("eki"),
+                                                 QStringLiteral("EKI 命令被拒绝"));
+                m_safety->revokeRealMotionPermit(QStringLiteral("EKI 命令被拒绝"));
+            }
             m_ekiError = QStringLiteral("%1：%2").arg(code, message);
             emit ekiStateChanged();
             emit robotError(code, message);
@@ -442,6 +567,16 @@ namespace sanding_ui
             invalidateJointFeedback(QStringLiteral("EKI 会话已断开"));
         }
 
+        if (!m_connected)
+        {
+            m_ekiSafetyStopPending = false;
+            if (m_safety && m_safety->motionOwnershipHeldBy(QStringLiteral("eki")))
+            {
+                m_safety->revokeRealMotionPermit(QStringLiteral("EKI 会话断开或故障"));
+                m_safety->releaseMotionOwnership(QStringLiteral("eki"),
+                                                 QStringLiteral("EKI 会话断开或故障"));
+            }
+        }
         if (!m_connected && m_robotState != QStringLiteral("UNKNOWN"))
         {
             m_robotState = QStringLiteral("UNKNOWN");

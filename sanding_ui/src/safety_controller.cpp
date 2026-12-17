@@ -16,18 +16,19 @@ constexpr qint64 kMonitorIntervalMs = 500;
 } // namespace
 
 SafetyController::SafetyController(QObject *parent) : QObject(parent) {
+    m_clock.start();
     m_permitTimer.setSingleShot(true);
     connect(&m_permitTimer, &QTimer::timeout, this, [this] {
         clearPermit(QStringLiteral("PERMIT_EXPIRED"), QStringLiteral("真实运动许可已过期"), true);
     });
     m_monitorTimer.setTimerType(Qt::CoarseTimer);
     connect(&m_monitorTimer, &QTimer::timeout, this, [this] {
-        if (!m_realInputsFresh || m_realInputsReceivedAtMs <= 0)
+        if (!m_realInputsFresh || m_realInputsReceivedAtMs < 0)
             return;
         if (m_inputTimeoutMs > 0
-            && QDateTime::currentMSecsSinceEpoch() - m_realInputsReceivedAtMs > m_inputTimeoutMs) {
+            && m_clock.elapsed() - m_realInputsReceivedAtMs > m_inputTimeoutMs) {
             m_realInputsFresh = false;
-            m_realInputsReceivedAtMs = 0;
+            m_realInputsReceivedAtMs = -1;
             emit realInputsChanged();
             if (m_permitValid)
                 clearPermit(QStringLiteral("REAL_INPUT_STALE"),
@@ -73,6 +74,10 @@ void SafetyController::loadConfiguration(const QString &path) {
             QStringLiteral("SANDING_SAFETY_ESTOP_ALARM_CODE"), settings,
             QStringLiteral("device/safety/estopAlarmCode"), document,
             QStringLiteral("safety.estop_alarm_code"), QStringLiteral("E-ESTOP-001"));
+        m_permitMaxTtlMs = ConfigLoader::resolveInt(
+            QStringLiteral("SANDING_SAFETY_PERMIT_MAX_MS"), settings,
+            QStringLiteral("device/safety/permitMaxMs"), document,
+            QStringLiteral("safety.permit_max_ms"), m_permitMaxTtlMs, 100, 600000);
         m_monitorTimer.start(monitorMs);
     } else {
         m_monitorTimer.start(static_cast<int>(kMonitorIntervalMs));
@@ -425,22 +430,22 @@ void SafetyController::refreshState() {
 }
 
 bool SafetyController::hasFreshRealInputs() const {
-    if (!m_realInputsFresh || m_realInputsReceivedAtMs <= 0)
+    if (!m_realInputsFresh || m_realInputsReceivedAtMs < 0)
         return false;
     if (m_inputTimeoutMs > 0
-        && QDateTime::currentMSecsSinceEpoch() - m_realInputsReceivedAtMs > m_inputTimeoutMs)
+        && m_clock.elapsed() - m_realInputsReceivedAtMs > m_inputTimeoutMs)
         return false;
     return m_realDoorClosed && m_realEstopReleased && !m_realTeachModeActive
         && m_realCommunicationOk && m_realForceWithinLimit && !hasAnyAlarm();
 }
 
 bool SafetyController::realInputsUnsafe(QString &reason) const {
-    if (!m_realInputsFresh || m_realInputsReceivedAtMs <= 0) {
+    if (!m_realInputsFresh || m_realInputsReceivedAtMs < 0) {
         reason = QStringLiteral("真实安全输入来源不可用或过期");
         return true;
     }
     if (m_inputTimeoutMs > 0
-        && QDateTime::currentMSecsSinceEpoch() - m_realInputsReceivedAtMs > m_inputTimeoutMs) {
+        && m_clock.elapsed() - m_realInputsReceivedAtMs > m_inputTimeoutMs) {
         reason = QStringLiteral("真实安全输入已过期");
         return true;
     }
@@ -463,7 +468,7 @@ void SafetyController::updateRealInputs(bool door, bool estop, bool teach, bool 
     m_realForceWithinLimit = std::isfinite(force) && std::isfinite(maxForce)
         && maxForce > 0.0 && std::abs(force) <= maxForce;
     m_realInputsFresh = sourceFresh;
-    m_realInputsReceivedAtMs = sourceFresh ? QDateTime::currentMSecsSinceEpoch() : 0;
+    m_realInputsReceivedAtMs = sourceFresh ? m_clock.elapsed() : -1;
     emit realInputsChanged();
     if (m_permitValid && !hasFreshRealInputs()) {
         QString reason;
@@ -489,12 +494,44 @@ bool SafetyController::grantRealMotionPermit(const QString &source, quint64 sess
         emit realPermitRejected(QStringLiteral("PERMIT_INVALID"), QStringLiteral("许可未绑定会话或档案"));
         return false;
     }
+    if (ttlMs > m_permitMaxTtlMs) {
+        emit realPermitRejected(QStringLiteral("PERMIT_TTL_TOO_LONG"),
+                                QStringLiteral("许可期限超过短期上限 %1 ms").arg(m_permitMaxTtlMs));
+        return false;
+    }
     m_permitValid = true;
     m_permitSource = source;
     m_permitSessionId = sessionId;
     m_permitProfileHash = profileHash;
-    m_permitGrantedAtMs = QDateTime::currentMSecsSinceEpoch();
+    m_permitGrantedAtMs = m_clock.elapsed();
     m_permitExpiresAtMs = m_permitGrantedAtMs + ttlMs;
+    m_permitTimer.start(ttlMs);
+    emit realPermitChanged();
+    return true;
+}
+
+bool SafetyController::renewRealMotionPermit(const QString &source, quint64 sessionId,
+                                             const QString &profileHash, int ttlMs) {
+    QString reason;
+    // 真实输入失效/过期时不能续期；必须先让许可失效，禁止静默延长。
+    if (realInputsUnsafe(reason)) {
+        emit realPermitRejected(QStringLiteral("REAL_INPUT_UNSAFE"), reason);
+        return false;
+    }
+    if (!m_permitValid || m_clock.elapsed() >= m_permitExpiresAtMs) {
+        emit realPermitRejected(QStringLiteral("PERMIT_EXPIRED"), QStringLiteral("真实运动许可已过期"));
+        return false;
+    }
+    if (source != m_permitSource || sessionId != m_permitSessionId || profileHash != m_permitProfileHash) {
+        emit realPermitRejected(QStringLiteral("PERMIT_MISMATCH"),
+                                QStringLiteral("许可续期未绑定同一来源、会话与档案"));
+        return false;
+    }
+    if (ttlMs <= 0 || ttlMs > m_permitMaxTtlMs) {
+        emit realPermitRejected(QStringLiteral("PERMIT_INVALID"), QStringLiteral("许可续期期限非法"));
+        return false;
+    }
+    m_permitExpiresAtMs = m_clock.elapsed() + ttlMs;
     m_permitTimer.start(ttlMs);
     emit realPermitChanged();
     return true;
@@ -506,14 +543,47 @@ void SafetyController::revokeRealMotionPermit(const QString &reason) {
 }
 
 bool SafetyController::realMotionAllowed() const {
-    return m_permitValid && QDateTime::currentMSecsSinceEpoch() < m_permitExpiresAtMs
+    return m_permitValid && m_clock.elapsed() < m_permitExpiresAtMs
         && hasFreshRealInputs();
 }
 
 int SafetyController::permitRemainingMs() const {
     if (!m_permitValid) return 0;
-    const qint64 remaining = m_permitExpiresAtMs - QDateTime::currentMSecsSinceEpoch();
+    const qint64 remaining = m_permitExpiresAtMs - m_clock.elapsed();
     return remaining > 0 ? static_cast<int>(remaining) : 0;
+}
+
+bool SafetyController::acquireMotionOwnership(const QString &owner, const QString &operation) {
+    const QString o = owner.trimmed();
+    const QString op = operation.trimmed();
+    if (o.isEmpty() || op.isEmpty() || o == QStringLiteral("demo")) {
+        emit motionOwnershipRejected(QStringLiteral("OWNERSHIP_INVALID"),
+                                     QStringLiteral("运动所有权缺少有效所有者或操作"));
+        return false;
+    }
+    if (!m_motionOwner.isEmpty()) {
+        emit motionOwnershipRejected(QStringLiteral("OWNERSHIP_BUSY"),
+                                     QStringLiteral("运动操作所有权由 %1（%2）持有；冲突请求不排队，停止请求优先")
+                                         .arg(m_motionOwner, m_motionOperation));
+        return false;
+    }
+    m_motionOwner = o;
+    m_motionOperation = op;
+    emit motionOwnershipChanged();
+    return true;
+}
+
+void SafetyController::releaseMotionOwnership(const QString &owner, const QString &reason) {
+    Q_UNUSED(reason);
+    const QString o = owner.trimmed();
+    if (m_motionOwner.isEmpty() || m_motionOwner != o) return;
+    m_motionOwner.clear();
+    m_motionOperation.clear();
+    emit motionOwnershipChanged();
+}
+
+bool SafetyController::motionOwnershipHeldBy(const QString &owner) const {
+    return !m_motionOwner.isEmpty() && m_motionOwner == owner.trimmed();
 }
 
 void SafetyController::clearPermit(const QString &code, const QString &message, bool notifyRejected) {

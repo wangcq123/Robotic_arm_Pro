@@ -76,6 +76,7 @@ calibration:
 safety:
   input_timeout_ms: 1000        # 真实安全输入超过该时间未更新即视为过期
   monitor_interval_ms: 500      # 时效监视周期
+  permit_max_ms: 10000          # 短期真实运动许可上限；续期须仍绑定同一来源/会话/档案且输入新鲜
   communication_alarm_code: "E-ROBOT-001"
   force_alarm_code: "E-FORCE-003"
   estop_alarm_code: "E-ESTOP-001"

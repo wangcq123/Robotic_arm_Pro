@@ -320,3 +320,13 @@ V1.4.1：修复标定对话框首次打开时步骤面板塌缩/内容溢出，�
 - [x] 候选审核状态（接受/排除/截取）；异步识别、不定进度、取消与范围/类型/数据/标定失效，迟到结果不发布。
 - [x] 新增纯计算、控制器与三档布局回归；`ctest` 5/5（119 通过、2 跳过），`qmllint` 与 OpenSpec 校验通过。
 - [ ] P2.7 独立标注样件检出/误报/距离/连续性/修正量/耗时验收（阻塞：P0.1/P0.2 现场标注数据与工艺容差未登记）；真实正常锐边/夹具负样本误报未测量。
+
+
+## V1.15.15 双协议安全所有权与短期许可（2026-12-17）
+
+- [x] `SafetyController` 真实输入时效与许可期限改单调时钟；新增 `safety.permit_max_ms` 上限与 `renewRealMotionPermit`（同绑定且输入新鲜才可续期）。
+- [x] 新增唯一运动所有权（冲突拒绝不排队、停止优先），RSI 准备/启动检查并在结束/故障/断开/复位/退出释放，EKI `STEP`/`SET_TOOL` 同受许可与所有权门禁。
+- [x] RSI 控制器短期许可半周期续期、监听许可/输入变化跨进程 `revoke`；运行进程新增 `permit_renew`/`revoke`，IPC 断开运行中请求停止且不宣称已停止；复位后必须重新准备与新许可。
+- [x] EKI 许可撤销/输入失效自动发送 `STOP` 并等待操作终态确认；会话断开/故障撤销许可与所有权；`RsiSimulator` 重启清理停止标记。
+- [x] 新增 `runtimePermitRenewRevokeAndDisconnect`、`rsiControllerOwnershipPermitAndRevocation`、`machineEkiMotionOwnershipAndPermitGate` 与许可门禁扩展回归；`ctest` 5/5（122 通过、2 跳过）。
+- [ ] 停止永不确认注入与看门狗端到端测试、窗口失焦/页面离开停止 QML 接线、EKI 工具/负载读回事务与现场授权验收仍待实施。

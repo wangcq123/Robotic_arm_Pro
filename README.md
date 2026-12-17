@@ -351,6 +351,7 @@ CMake 会补充当前用户 `anaconda3/envs/qt515`、`miniconda3/envs/qt515` 的
 | 2026-12-14 | V1.15.12 | 打磨线 P1.8/P1.9：线宽/偏置/道数/所属面/法向侧别/方向属性与异步带宽沿表面校验（所属面、禁磨区、容差、有界可取消）；必填线宽缺失或带宽未通过仅保持草稿；新增纯计算/控制器/三档 QML 回归 |
 | 2026-12-16 | V1.15.13 | 打磨目标 P3.1–P3.7：显式质量规则集 plane_reference/surface_geometry（无参考面不计算覆盖率、要求覆盖阻断、不自动切换规则）；目标局部质量与批次确认/规划接收端复核；有界原子目标文件保存/恢复（不保存或恢复确认）；编辑/规则变化撤销确认，撤销/重做不恢复；新增纯计算/文件 IO/控制器/接收端回归 |
 | 2026-12-16 | V1.15.14 | 自动合模线/毛刺线 P2.1–P2.6：独立搜索范围/复用选面（不改写 ROI）、局部几何证据与有界追踪/分支拆分/缺口不架桥；候选审核（接受转草稿保留自动来源、排除、截取、手动编辑衔接）；异步取消/失效/不定进度；新增识别纯计算/控制器/布局回归 |
+| 2026-12-17 | V1.15.15 | 双协议安全所有权与短期许可：单调时效与许可上限/续期绑定；RSI 跨进程续期/撤销/IPC 断开停止/复位重新准备；EKI STEP/SET_TOOL 许可与所有权门禁及撤销自动 STOP；模拟器重启清理停止标记；新增 RSI/EKI/控制器回归 |
 
 ## V1.6 修复验证与运行
 
@@ -389,6 +390,15 @@ ctest --test-dir build/qt515-priority-fixes --output-on-failure
 - 回归：`tst_workflow.cpp` 新增 `calibrationSampleSourceAndLimits`，覆盖缺失位姿报错、
   显式演示来源、样本上限拒绝与位姿信号；离线采集用例改用显式演示入口。
   验证范围为软件离线，未接入真实相机与 KUKA。
+
+## 双协议安全所有权与短期许可（V1.15.15，2026-12-17）
+
+- 真实运动许可使用单调时钟判断时效；`device.yaml` 的 `safety.permit_max_ms`（默认 10000 ms）限制短期许可上限。真实输入停更超过 `input_timeout_ms` 自动锁定并撤销许可；演示来源、缺少会话/档案绑定或超长许可均拒绝。
+- 许可续期 `renewRealMotionPermit` 仅允许同一来源、会话与档案且真实安全输入仍新鲜时延长，失效输入不能续期。
+- 唯一运动操作所有权：RSI 启动与 EKI `STEP`/`SET_TOOL` 共用同一所有权；冲突请求被拒绝并说明当前所有者，不排队；停止请求优先且不受所有权阻断。
+- RSI：控制器按短期许可运行并用新鲜输入半周期续期；许可/输入变化或报警时向独立 `sanding_rsi_runtime` 发送跨进程 `revoke` 请求停止，以机器人停止确认后进入停止态；IPC 客户端断开时运行进程立即请求停止并保持 `PendingStop`；复位后回到 `LOADED` 需重新准备与新许可，不自动续跑。
+- EKI：`MachineController` 关联 `SafetyController` 后 `STEP`/`SET_TOOL` 要求真实许可与唯一所有权；许可撤销/输入失效自动发送 `STOP` 并等待操作终态确认，停止/完成/拒绝/断开释放所有权。
+- 回归：`tst_rsi::runtimePermitRenewRevokeAndDisconnect`（许可续期绑定、跨进程撤销、复位不自动续跑、IPC 断开停止）、`tst_workflow::rsiControllerOwnershipPermitAndRevocation`（所有权、短期许可、撤销停止）、`machineEkiMotionOwnershipAndPermitGate`（EKI 许可/所有权门禁与撤销 STOP）以及 `rsiRealMotionPermitGating` 扩展。仍为离线 loopback，未替代现场机器人端工程与真实运动验收。
 
 ## 在线与离线结构光点云处理（V1.14）
 

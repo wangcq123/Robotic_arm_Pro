@@ -18,6 +18,7 @@
 namespace sanding_ui {
 
 class EkiSession;
+class SafetyController;
 
 /**
  * @brief 机械臂控制器类
@@ -94,6 +95,8 @@ public:
     void setPort(int port);
     /** @brief 从 device.yaml 的 robot 段加载连接参数（空路径按统一顺序查找） */
     void loadConfiguration(const QString &path = QString());
+    /** @brief 关联安全联锁：EKI 运动/工具写入须真实许可与唯一运动所有权（未关联时保持旧测试路径） */
+    void setSafetyController(SafetyController *safety);
 
 public slots:
 /** @brief 建立与KUKA控制器的以太网连接，启动心跳 */
@@ -162,6 +165,7 @@ private:
 
     // ── EKI 后端 ────────────────────────────────
     void setupEkiConnections();
+    void requestEkiSafetyStop(const QString &reason);
     void updateEkiState(const QString &state);
     QString nextEkiOperationId();
     EkiConfig m_ekiConfig;
@@ -170,7 +174,9 @@ private:
     QString m_ekiError;
     QVariantMap m_ekiCapabilities;
     QString m_ekiOperationState;
-    QHash<QString, QString> m_ekiPendingOps; ///< 操作 ID -> ENABLE/DISABLE/RESET
+    QHash<QString, QString> m_ekiPendingOps; ///< 操作 ID -> ENABLE/DISABLE/RESET/STEP/SET_TOOL
+    SafetyController *m_safety = nullptr;
+    bool m_ekiSafetyStopPending = false;
     quint64 m_ekiOperationSeq = 0;
 };
 

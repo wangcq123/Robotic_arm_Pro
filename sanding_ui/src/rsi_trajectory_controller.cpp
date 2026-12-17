@@ -28,6 +28,15 @@ namespace sanding_ui
         connect(m_client, &RsiRuntimeClient::responseReceived, this, &RsiTrajectoryController::onResponse);
         connect(m_client, &RsiRuntimeClient::eventReceived, this, &RsiTrajectoryController::onEvent);
         connect(m_client, &RsiRuntimeClient::clientError, this, &RsiTrajectoryController::onClientError);
+        m_permitRenewTimer.setSingleShot(false);
+        connect(&m_permitRenewTimer, &QTimer::timeout, this, &RsiTrajectoryController::onPermitRenewTick);
+        if (m_safety)
+        {
+            connect(m_safety, &SafetyController::realPermitChanged,
+                    this, &RsiTrajectoryController::onSafetyPermitChanged);
+            connect(m_safety, &SafetyController::realInputsChanged,
+                    this, &RsiTrajectoryController::onSafetyPermitChanged);
+        }
 
         const QString path = RsiConfigLoader::defaultDeviceConfigPath();
         if (!path.isEmpty())
@@ -43,6 +52,18 @@ namespace sanding_ui
 
     RsiTrajectoryController::~RsiTrajectoryController()
     {
+        m_permitRenewTimer.stop();
+        if (m_runtimeState == QStringLiteral("RUNNING")
+            || m_runtimeState == QStringLiteral("PENDING_STOP"))
+        {
+            // 退出前请求停止；机器人端需以停止确认/看门狗处理，不能仅以进程退出冒充已停止。
+            sendCommand(QStringLiteral("stop"));
+        }
+        if (m_safety)
+        {
+            m_safety->revokeRealMotionPermit(QStringLiteral("RSI 控制器退出"));
+            releaseMotionOwnership(QStringLiteral("RSI 控制器退出"));
+        }
         if (m_client)
             m_client->stopServer();
     }
@@ -104,6 +125,8 @@ namespace sanding_ui
     {
         if (!m_client)
             return;
+        m_permitRenewTimer.stop();
+        releaseMotionOwnership(QStringLiteral("RSI 运行进程停止"));
         m_client->stopServer();
         m_runtimeStarted = false;
         m_runtimeState = QStringLiteral("IDLE");
@@ -237,6 +260,14 @@ namespace sanding_ui
             reject(QStringLiteral("NO_RUNTIME"), QStringLiteral("RSI 运行进程未连接"));
             return;
         }
+        if (m_safety && !m_safety->motionOwner().isEmpty()
+            && !m_safety->motionOwnershipHeldBy(QStringLiteral("rsi")))
+        {
+            reject(QStringLiteral("MOTION_OWNERSHIP"),
+                   QStringLiteral("运动操作所有权由 %1（%2）持有；冲突请求不排队")
+                       .arg(m_safety->motionOwner(), m_safety->motionOperation()));
+            return;
+        }
         if (m_machine && m_machine->feedbackValid()
             && m_machine->feedbackSource() != QStringLiteral("rsi-simulator"))
         {
@@ -286,29 +317,109 @@ namespace sanding_ui
             reject(QStringLiteral("NO_SAFETY"), QStringLiteral("缺少安全联锁"));
             return;
         }
+        if (!m_safety->motionOwnershipHeldBy(QStringLiteral("rsi")))
+        {
+            if (!m_safety->acquireMotionOwnership(QStringLiteral("rsi"),
+                                                  QStringLiteral("trajectory")))
+            {
+                reject(QStringLiteral("MOTION_OWNERSHIP"),
+                       QStringLiteral("运动操作所有权由 %1（%2）持有；冲突请求不排队")
+                           .arg(m_safety->motionOwner(), m_safety->motionOperation()));
+                return;
+            }
+        }
         if (!m_safety->realMotionAllowed())
         {
             const bool granted = m_safety->grantRealMotionPermit(
                 m_permitSource, m_config.sessionId, m_config.profileHash, permitTtlMs());
             if (!granted)
             {
+                releaseMotionOwnership(QStringLiteral("真实运动许可未通过"));
                 reject(QStringLiteral("PERMIT_DENIED"), QStringLiteral("真实运动许可未通过"));
                 return;
             }
         }
+        // 标记本控制器已发起真实运动授权；仅从此状态响应许可撤销（避免准备阶段被误撤销）。
+        m_motionAuthorized = true;
         const QJsonObject permit{
             {QStringLiteral("source"), m_permitSource},
             {QStringLiteral("session_id"), static_cast<double>(m_config.sessionId)},
             {QStringLiteral("expires_in_ms"), permitTtlMs()},
             {QStringLiteral("profile_hash"), m_config.profileHash}};
-        sendCommand(QStringLiteral("start"), QJsonObject{{QStringLiteral("permit"), permit}});
+        if (!sendCommand(QStringLiteral("start"), QJsonObject{{QStringLiteral("permit"), permit}}))
+        {
+            m_permitRenewTimer.stop();
+            m_safety->revokeRealMotionPermit(QStringLiteral("启动 IPC 发送失败"));
+            releaseMotionOwnership(QStringLiteral("启动 IPC 发送失败"));
+            return;
+        }
     }
 
     int RsiTrajectoryController::permitTtlMs() const
     {
-        // 许可有效期须覆盖轨迹时长，避免执行中自触发过期；仍不构成安全认证。
-        const int durationMs = static_cast<int>(m_trajectory.duration() * 1000.0) + 2000;
-        return qMax(m_config.permitTimeoutMs, durationMs);
+        // 短期操作许可：不得以轨迹时长替代新鲜许可续期；运行中由续期定时器按新鲜输入续期。
+        const int configured = m_config.permitTimeoutMs;
+        const int maxTtl = m_safety ? m_safety->maxRealPermitTtlMs() : configured;
+        return qBound(50, configured, qMax(100, maxTtl));
+    }
+
+    void RsiTrajectoryController::releaseMotionOwnership(const QString &reason)
+    {
+        m_motionAuthorized = false;
+        if (m_safety && m_safety->motionOwnershipHeldBy(QStringLiteral("rsi")))
+            m_safety->releaseMotionOwnership(QStringLiteral("rsi"), reason);
+    }
+
+    void RsiTrajectoryController::onSafetyPermitChanged()
+    {
+        if (!m_safety || !m_motionAuthorized) return;
+        if (m_runtimeState != QStringLiteral("RUNNING")
+            && m_runtimeState != QStringLiteral("PENDING_STOP")
+            && m_runtimeState != QStringLiteral("PREPARED"))
+            return;
+        if (m_safety->realMotionAllowed()) return;
+        // 许可撤销/真实输入过期/报警立即跨进程撤销：请求运行进程停止，不在此处声称已停止。
+        m_permitRenewTimer.stop();
+        sendCommand(QStringLiteral("revoke"),
+                    QJsonObject{{QStringLiteral("reason"), QStringLiteral("真实运动许可已撤销或真实输入失效")}});
+        m_errorMessage = QStringLiteral("真实运动许可已撤销或失效，已请求停止；需等待机器人停止确认");
+        emit statusChanged();
+    }
+
+    void RsiTrajectoryController::onPermitRenewTick()
+    {
+        if (!m_safety)
+        {
+            m_permitRenewTimer.stop();
+            return;
+        }
+        if (m_runtimeState != QStringLiteral("RUNNING")
+            && m_runtimeState != QStringLiteral("PENDING_STOP"))
+        {
+            m_permitRenewTimer.stop();
+            return;
+        }
+        const int ttl = permitTtlMs();
+        if (!m_safety->renewRealMotionPermit(m_permitSource, m_config.sessionId,
+                                             m_config.profileHash, ttl))
+        {
+            m_permitRenewTimer.stop();
+            sendCommand(QStringLiteral("revoke"),
+                        QJsonObject{{QStringLiteral("reason"), QStringLiteral("许可续期失败")}});
+            m_errorMessage = QStringLiteral("真实运动许可续期失败，已请求停止");
+            emit statusChanged();
+            return;
+        }
+        const QJsonObject renew{
+            {QStringLiteral("source"), m_permitSource},
+            {QStringLiteral("session_id"), static_cast<double>(m_config.sessionId)},
+            {QStringLiteral("profile_hash"), m_config.profileHash},
+            {QStringLiteral("expires_in_ms"), ttl}};
+        if (!sendCommand(QStringLiteral("permit_renew"), renew))
+        {
+            m_permitRenewTimer.stop();
+            m_safety->revokeRealMotionPermit(QStringLiteral("许可续期 IPC 发送失败"));
+        }
     }
 
     void RsiTrajectoryController::pauseTrajectory()
@@ -319,14 +430,20 @@ namespace sanding_ui
 
     void RsiTrajectoryController::stopTrajectory()
     {
-        if (m_runtimeState == QStringLiteral("RUNNING"))
+        // 停止请求优先，不经运动所有权拒绝；PendingStop 时允许重复请求（幂等）。
+        if (m_runtimeState == QStringLiteral("RUNNING")
+            || m_runtimeState == QStringLiteral("PENDING_STOP"))
             sendCommand(QStringLiteral("stop"));
     }
 
     void RsiTrajectoryController::resetFault()
     {
+        m_permitRenewTimer.stop();
         if (m_safety)
+        {
             m_safety->revokeRealMotionPermit(QStringLiteral("故障复位"));
+            releaseMotionOwnership(QStringLiteral("故障复位"));
+        }
         m_errorMessage.clear();
         sendCommand(QStringLiteral("reset"));
         emit statusChanged();
@@ -353,6 +470,8 @@ namespace sanding_ui
 
     void RsiTrajectoryController::onClientDisconnected()
     {
+        m_permitRenewTimer.stop();
+        releaseMotionOwnership(QStringLiteral("运行进程连接断开"));
         m_runtimeState = QStringLiteral("DISCONNECTED");
         m_sessionState = QStringLiteral("IDLE");
         m_prepared = false;
@@ -375,8 +494,13 @@ namespace sanding_ui
         {
             if (command == QStringLiteral("start") || command == QStringLiteral("prepare"))
                 m_prepared = false;
-            if (command == QStringLiteral("start") && m_safety)
-                m_safety->revokeRealMotionPermit(QStringLiteral("启动被拒绝"));
+            if (command == QStringLiteral("start"))
+            {
+                m_permitRenewTimer.stop();
+                if (m_safety)
+                    m_safety->revokeRealMotionPermit(QStringLiteral("启动被拒绝"));
+                releaseMotionOwnership(QStringLiteral("启动被拒绝"));
+            }
             reject(code, data.value(QStringLiteral("message")).toString(QStringLiteral("命令被拒绝")));
             return;
         }
@@ -392,6 +516,7 @@ namespace sanding_ui
         {
             m_prepared = true;
             m_errorMessage.clear();
+            m_permitRenewTimer.start(qMax(50, permitTtlMs() / 2));
         }
         else if (command == QStringLiteral("pause") || command == QStringLiteral("stop"))
         {
@@ -400,8 +525,12 @@ namespace sanding_ui
         else if (command == QStringLiteral("reset"))
         {
             m_errorMessage.clear();
+            m_permitRenewTimer.stop();
             if (m_safety)
+            {
                 m_safety->revokeRealMotionPermit(QStringLiteral("故障复位"));
+                releaseMotionOwnership(QStringLiteral("故障复位"));
+            }
         }
         if (data.contains(QStringLiteral("state")))
             applyStatus(data);
@@ -420,8 +549,12 @@ namespace sanding_ui
         {
             const QString code = data.value(QStringLiteral("code")).toString();
             const QString message = data.value(QStringLiteral("message")).toString();
+            m_permitRenewTimer.stop();
             if (m_safety)
+            {
                 m_safety->revokeRealMotionPermit(message);
+                releaseMotionOwnership(QStringLiteral("RSI 故障"));
+            }
             if (m_machine)
                 m_machine->invalidateJointFeedback(message);
             setError(code, message);
@@ -432,8 +565,12 @@ namespace sanding_ui
             m_progressPercent = 100.0;
             m_runtimeState = QStringLiteral("COMPLETED");
             m_prepared = false;
+            m_permitRenewTimer.stop();
             if (m_safety)
+            {
                 m_safety->revokeRealMotionPermit(QStringLiteral("轨迹完成"));
+                releaseMotionOwnership(QStringLiteral("轨迹完成"));
+            }
             QVariantMap result;
             result.insert(QStringLiteral("mode"), m_simulator ? QStringLiteral("simulator")
                                                              : QStringLiteral("rsi_trajectory"));
@@ -457,6 +594,28 @@ namespace sanding_ui
         m_prepared = data.value(QStringLiteral("prepared")).toBool(m_prepared);
         m_progressPercent = data.value(QStringLiteral("progress")).toDouble(m_progressPercent);
         m_stopConfirmed = data.value(QStringLiteral("stop_confirmed")).toBool(m_stopConfirmed);
+        const bool terminal = m_runtimeState == QStringLiteral("STOPPED")
+            || m_runtimeState == QStringLiteral("PAUSED")
+            || m_runtimeState == QStringLiteral("COMPLETED")
+            || m_runtimeState == QStringLiteral("FAULT");
+        if (terminal)
+        {
+            m_permitRenewTimer.stop();
+            if (m_safety)
+            {
+                m_safety->revokeRealMotionPermit(QStringLiteral("RSI 状态：") + m_runtimeState);
+                releaseMotionOwnership(QStringLiteral("RSI 状态：") + m_runtimeState);
+            }
+        }
+        else if (m_runtimeState == QStringLiteral("IDLE")
+                 || m_runtimeState == QStringLiteral("LOADED")
+                 || m_runtimeState == QStringLiteral("MONITOR")
+                 || m_runtimeState == QStringLiteral("DISCONNECTED"))
+        {
+            // 非运行中间态：若仍持有所有权则释放；不把 PREPARED 视为已停止，避免启动握手竞态。
+            m_permitRenewTimer.stop();
+            releaseMotionOwnership(QStringLiteral("RSI 状态：") + m_runtimeState);
+        }
         if (m_config.profileName.isEmpty())
             m_config.profileName = data.value(QStringLiteral("profile")).toString();
 
