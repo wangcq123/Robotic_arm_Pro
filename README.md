@@ -359,6 +359,7 @@ CMake 会补充当前用户 `anaconda3/envs/qt515`、`miniconda3/envs/qt515` 的
 | 2026-12-17 | V1.16 | 打磨工艺路径生成（roadmap V1.16）：新增纯离线 `grinding_path_planner`（路径契约/批次复核/工具参数定位/面边界凹边孔洞孤岛/往复扫描/弧长重采样/线偏置多道/禁磨全段+足迹/四类段与过渡参数/曲面贴合与法向/局部正交姿态/去重指标与覆盖/有界保存恢复/锁定顺序优化）；`PlanningController` 异步路径、同源摘要/版本失效、仅预览恢复、彩色叠加预览与 QML 路径面板；新增 `tst_grinding_path` 与控制器回归，`ctest` 6/6（146 通过、2 跳过）；`openspec` 主规格合并并归档 change；不含基座姿态/关节/碰撞/真实下发，`hardwareValidated=false` |
 | 2026-12-17 | V1.17 | 工件定位与工具姿态（roadmap V1.17）：新增 `grinding_tool_poses` 纯离线模块（`RigidPose` 方向/单位/正交校验、双安装坐标链正反变换与基准点误差、标定来源缺失/时间失配/四点法缺姿态不零旋转补齐、工具几何倾角/偏置/磨损补偿与反算接触点及姿态跳变段号、显式约定控制柜姿态往返实际旋转误差与奇异边界/连续四元数、工件移动残差/基座版本监测与历史复用拒绝）；`PlanningController` 异步工具位姿/同源置信/过期结果丢弃/工件定位与标定失效；Workflow 撤销下游确认；新增 `tst_grinding_tool_poses` 7 项与控制器回归，`ctest` 7/7（153 通过、2 跳过）；主规格合并并归档；不含多视角/CAD 配准/真实下发，`hardwareValidated=false` |
 | 2026-12-17 | V1.18 | KR210 连续运动学（roadmap V1.18）：新增 `kr210_kinematics` 纯离线模块（冻结 DH 模型档案缺项阻断/有界原子文件、各连杆/法兰/工具正解与位置/旋转残差分别报告、数值几何雅可比多组逆解及轴序/构型/回代误差/限位/奇异标记、连续路径按起始构型跨段筛选、不可达/软限位/奇异/腕部跳变/不连续标记首个异常段且不输出截断路径、模型/工具/路径/起始快照摘要与交接拒绝重算依赖）；`PlanningController` 异步关节路径、档案/起始构型/取消/失效/交接检查；新增 `tst_kr210_kinematics` 7 项与控制器回归，`ctest` 8/8（160 通过、2 跳过）；主规格合并归档；不含避障/定时/真实下发，`hardwareValidated=false` |
+| 2026-12-17 | V1.19 | 碰撞检测与空行程避障（roadmap V1.19）：新增 `grinding_collision_check` 纯离线模块（版本化场景/机器人几何与网格合法性校验缺项列出、未知空间不通过；保守细分插值全段碰撞与自碰、盒/球/胶囊/网格最小间距证据/对象对/段号/违规区间；授权工具接触与主轴外壳/越界异常干涉；空行程绕行点搜索保持接触轨迹并重验连续性与全段碰撞；环境变更/预算/无解/取消拒绝且禁止直连端点回退）；新增 `tst_grinding_collision` 7 项，`ctest` 9/9（167 通过、2 跳过）；主规格合并归档；不含现场安全距离认证/真实下发，`hardwareValidated=false` |
 
 ## V1.6 修复验证与运行
 
@@ -423,6 +424,15 @@ ctest --test-dir build/qt515-priority-fixes --output-on-failure
 - 仅在机器人操作 `COMPLETED` 且周期读回与请求一致（≤1e-3）时更新 `toolFrame/toolLoad/toolVersion` 并标记 `VERIFIED`。机器人拒绝、指令超时、读回不一致/缺失或会话断开统一进入 `UNKNOWN`：保持旧值不冒充生效，阻止新的工具写入以及 RSI/EKI 运动准备；`acknowledgeToolReadback()` 仅能用当前有效周期读回显式恢复（无有效读回时拒绝）。
 - 设备标定页 TCP“应用”在 EKI 已同步时改走工具事务，未接受则报错且不本地假成功；离线未连接保持原演示骨架并标注演示。控制标签显示工具事务状态、工具版本与未知告警。
 - 回归：`tst_eki::protocolToolReadbackValidation`（读回编解码/缺字段/重复/越界）与 `tst_workflow::machineEkiToolTransactionReadbackAndUnknownLock`（确认读回生效、读回不符/机器人拒绝/反馈中断超时转未知、未知阻断 EKI/RSI 运动准备、显式恢复）；`ctest` 5/5（127 通过、2 跳过）。仍为离线 loopback，真实 EKI 机器人端工具槽位/读回与现场验收待确认。
+
+## 碰撞检测与空行程避障（V1.19，2026-12-17）
+
+- 新增 `include/sanding_ui/grinding_collision_check.h`、`sanding_ui/src/grinding_collision_check.cpp`（纯离线几何，不发送机器人指令）：
+  - `CollisionScene` 冻结单位 `mm`/坐标系 `base`/几何版本、机器人连杆/基座/工具有效面/主轴外壳几何及夹具/工件/支架/环境对象（Box/Sphere/Capsule/Mesh）；缺夹具、缺工件、单位/坐标系/版本/机器人几何缺失、重复对象、网格损坏/越界/退化逐项列出并拒绝，未知空间不会标记通过。
+  - `checkMotionCollisions` 按关节变化与 `sampleStepDeg` 保守细分相邻航点并正解，计算机器人连杆/工具/主轴与场景对象及自碰最小间距；记录 `objectA/objectB/code/segmentIndex/pathIndexStart/pathIndexEnd/minimumClearanceMm` 与全局最小间距证据并阻断。
+  - 授权工艺接触：仅 `tool_effective` 与目标工件在两端均为匹配 `contact` 段且存在显式授权规则且穿透不超容差时允许；主轴外壳碰工件报 `SPINDLE_INTERFERENCE`，越界/非接触/目标不符报 `UNAUTHORIZED_TOOL_CONTACT`。
+  - `avoidMotionCollisions` 全段预检后仅重规划非接触空行程，通过关节空间候选绕行点全段碰撞复核并插入必要 `isVia` 点，保持接触航点顺序/关节/段映射不变，复核关节连续性与正解回代及全段碰撞；接触段碰撞拒绝改道；环境摘要变化、取消、超预算、无解/无绕行空间均拒绝且 `waypoints` 为空、禁止直连端点回退。
+- 验证：`tests/tst_grinding_collision.cpp` 7 项通过；`ctest` 9/9（167 通过、2 跳过），`qmllint` 通过。限制：当前为纯离线模块接口，尚未接入控制流程/界面；真实场景网格与安全距离认证、V1.20 定时预检/真实下发/现场验收待后续，`hardwareValidated=false`。
 
 ## KR210 连续运动学（V1.18，2026-12-17）
 

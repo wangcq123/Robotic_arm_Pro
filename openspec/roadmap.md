@@ -1,6 +1,6 @@
 # 免示教打磨开发计划 V1.16–V1.23
 
-2026-12-17 · 规划基线 V1.15.19 · V1.16–V1.18 已实施、主规格合并并归档（离线软件验证，不含真实下发/现场验收）；V1.19–V1.23 待开发。版本表示建议顺序，未承诺工期。
+2026-12-17 · 规划基线 V1.15.19 · V1.16–V1.19 已实施、主规格合并并归档（离线软件验证，不含真实下发/现场验收）；V1.20–V1.23 待开发。版本表示建议顺序，未承诺工期。
 
 ## 里程碑与交接
 
@@ -11,7 +11,7 @@
 |[V1.16 打磨工艺路径生成（已实施归档）](../specs/grinding-process-path/spec.md)|工件局部接触路径|已归档（离线验证，`hardwareValidated=false`）|[grinding-process-path](../specs/grinding-process-path/spec.md)|
 |[V1.17 工件定位与工具姿态（已实施归档）](../specs/grinding-tool-poses/spec.md)|基座系 TCP 与法兰位姿序列|已归档（离线验证，`hardwareValidated=false`）|[grinding-tool-poses](../specs/grinding-tool-poses/spec.md)|
 |[V1.18 机械臂连续运动学（已实施归档）](../specs/kr210-joint-path/spec.md)|未定时六轴路径|已归档（离线验证，`hardwareValidated=false`）|[kr210-joint-path](../specs/kr210-joint-path/spec.md)|
-|[V1.19 碰撞检测与空行程避障](changes/validate-grinding-collisions/proposal.md)|经几何复核的关节路径|[任务清单](changes/validate-grinding-collisions/tasks.md)|[grinding-collision-check](changes/validate-grinding-collisions/specs/grinding-collision-check/spec.md)|
+|[V1.19 碰撞检测与空行程避障（已实施归档）](../specs/grinding-collision-check/spec.md)|经几何复核的关节路径|已归档（离线验证，`hardwareValidated=false`；待控制器接入）|[grinding-collision-check](../specs/grinding-collision-check/spec.md)|
 |[V1.20 轨迹定时与三维预检](changes/simulate-timed-grinding-trajectories/proposal.md)|带时间戳的离线预检包|[任务清单](changes/simulate-timed-grinding-trajectories/tasks.md)|[timed-grinding-preview](changes/simulate-timed-grinding-trajectories/specs/timed-grinding-preview/spec.md)|
 |[V1.21 机器人非接触联调与验收](changes/qualify-kuka-noncontact-integration/proposal.md)|限定档案的非接触验收记录|[任务清单](changes/qualify-kuka-noncontact-integration/tasks.md)|[kuka-noncontact-qualification](changes/qualify-kuka-noncontact-integration/specs/kuka-noncontact-qualification/spec.md)|
 |[V1.22 力控、主轴与任务执行](changes/integrate-force-spindle-execution/proposal.md)|可追溯的实际加工记录|[任务清单](changes/integrate-force-spindle-execution/tasks.md)|[grinding-execution-loop](changes/integrate-force-spindle-execution/specs/grinding-execution-loop/spec.md)|
