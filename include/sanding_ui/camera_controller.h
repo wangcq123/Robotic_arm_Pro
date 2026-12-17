@@ -111,6 +111,8 @@ namespace sanding_ui
         void setInspectionPreview(const QString &mode, std::shared_ptr<const BackendPointCloud> raw,
                                   std::shared_ptr<const BackendPointCloud> processed);
         void setPointCloudOverlay(std::vector<std::array<double, 6>> lines);
+        /** @brief 分色叠加线：每条为 x1,y1,z1,x2,y2,z2,r,g,b（0..1），用于路径分型/法向/问题显示。 */
+        void setPointCloudColoredOverlay(std::vector<std::array<double, 9>> lines);
         Q_INVOKABLE void setPointCloudViewport(int width, int height);
         Q_INVOKABLE void selectPointCloudRoi(double x1, double y1, double x2, double y2);
         /** @brief 在最近发布的渲染帧上拾取可见点；坐标为该帧图像内容矩形内的归一化值。 */
@@ -241,7 +243,7 @@ namespace sanding_ui
             double yaw, double pitch, double zoom, qreal pointSize, bool interactive,
             quint64 epoch, const std::shared_ptr<std::atomic_bool> &cancel,
             std::shared_ptr<const BackendPointCloud> fit, std::shared_ptr<const BackendPointCloud> compare,
-            std::shared_ptr<const std::vector<std::array<double, 6>>> overlay, double panX, double panY, QSize viewport,
+            std::shared_ptr<const std::vector<std::array<double, 9>>> overlay, double panX, double panY, QSize viewport,
             double pickDepthToleranceMm, int maxPickPixels);
         void loadPointCloudPreviewConfiguration();
         void renderPointCloudPreview();
@@ -275,7 +277,7 @@ namespace sanding_ui
         bool m_roiRunning = false;
         double m_pointCloudZoom = 1.0, m_pointCloudPanX = 0, m_pointCloudPanY = 0;
         std::shared_ptr<const BackendPointCloud> m_compareCloud;
-        std::shared_ptr<const std::vector<std::array<double, 6>>> m_overlay;
+        std::shared_ptr<const std::vector<std::array<double, 9>>> m_overlay;
         qreal m_pointCloudPointSize = 2.0;
         QString m_deviceName;
         QString m_pendingLoadName;     ///< 加载点云时待显示的文件名

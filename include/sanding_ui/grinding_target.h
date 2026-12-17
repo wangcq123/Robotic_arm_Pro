@@ -105,6 +105,7 @@ struct GrindingTarget {
     GrindingTargetState state = GrindingTargetState::Draft;
     bool enabled = true;
     int order = 0;
+    bool orderLocked = false; ///< 多目标顺序优化时锁定相对次序。
     GeometryContext context;
     QString selectionMode; // rect / polygon / seed / manual / auto
     QString source;        // manual / auto

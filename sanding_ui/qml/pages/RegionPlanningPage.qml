@@ -96,6 +96,8 @@ Item {
     FilePickerDialog { id: outputDialog; dialogTitle: "导出处理结果（source 坐标，mm）"; nameFilters: ["*.ply", "*.pcd"]; selectExisting: false; onFileAccepted: PerceptionController.saveProcessedPointCloud(fileUrl) }
     FilePickerDialog { id: targetSaveDialog; dialogTitle: "保存打磨目标（不含确认批次）"; nameFilters: ["*.json"]; selectExisting: false; onFileAccepted: PlanningController.saveTargetFile(fileUrl) }
     FilePickerDialog { id: targetLoadDialog; dialogTitle: "恢复打磨目标（不恢复确认）"; nameFilters: ["*.json"]; onFileAccepted: PlanningController.loadTargetFile(fileUrl) }
+    FilePickerDialog { id: pathSaveDialog; dialogTitle: "保存离线工艺路径（不含确认/运动许可）"; nameFilters: ["*.json"]; selectExisting: false; onFileAccepted: PlanningController.savePathPlanFile(fileUrl) }
+    FilePickerDialog { id: pathLoadDialog; dialogTitle: "恢复离线路径预览（同源校验）"; nameFilters: ["*.json"]; onFileAccepted: PlanningController.loadPathPlanFile(fileUrl) }
 
     ColumnLayout {
         anchors.fill: parent
@@ -807,6 +809,76 @@ ScrollView {
                                                 }
                                             }
                                         }
+                                    }
+                                }
+                                ColumnLayout {
+                                    objectName: "regionPathPanel"
+                                    Layout.fillWidth: true
+                                    spacing: Theme.space4 * UiMetrics.uiScale
+                                    PanelSectionHeader { title: "离线工艺路径（V1.16）" }
+                                    RowLayout {
+                                        Layout.fillWidth: true; spacing: Theme.space4 * UiMetrics.uiScale
+                                        ActionButton { objectName: "regionPathGenerate"; Layout.fillWidth: true; implicitWidth: 0; text: PlanningController.pathPlanBusy ? "路径规划中…" : "生成工艺路径"; primary: true; enabled: PlanningController.planningInputValid && PlanningController.targetsConfirmed && !PlanningController.pathPlanBusy; onClicked: WorkflowController.generateTrajectory() }
+                                        ActionButton { objectName: "regionPathCancel"; Layout.fillWidth: true; implicitWidth: 0; text: "取消"; enabled: PlanningController.pathPlanBusy; onClicked: PlanningController.cancelPathPlanning() }
+                                    }
+                                    RowLayout {
+                                        Layout.fillWidth: true; spacing: Theme.space4 * UiMetrics.uiScale
+                                        ActionButton { objectName: "regionPathSave"; Layout.fillWidth: true; implicitWidth: 0; text: "保存路径"; enabled: PlanningController.pathPlanAvailable && !PlanningController.pathPlanBusy; onClicked: pathSaveDialog.open() }
+                                        ActionButton { objectName: "regionPathLoad"; Layout.fillWidth: true; implicitWidth: 0; text: "恢复预览"; enabled: !PlanningController.pathPlanBusy; onClicked: pathLoadDialog.open() }
+                                    }
+                                    RowLayout {
+                                        Layout.fillWidth: true; spacing: Theme.space4 * UiMetrics.uiScale
+                                        ActionButton { objectName: "regionPathOptimize"; Layout.fillWidth: true; implicitWidth: 0; text: "优化目标顺序"; enabled: PlanningController.targetsConfirmed && !PlanningController.pathPlanBusy; onClicked: PlanningController.optimizeTargetOrder() }
+                                        ActionButton { objectName: "regionPathApplyOrder"; Layout.fillWidth: true; implicitWidth: 0; text: "采纳顺序"; enabled: PlanningController.targetOrderSuggestion.changed === true && !PlanningController.pathPlanBusy; onClicked: PlanningController.applyTargetOrderSuggestion() }
+                                    }
+                                    Text {
+                                        objectName: "regionPathStatus"
+                                        Layout.fillWidth: true; Layout.minimumWidth: 0; wrapMode: Text.Wrap
+                                        text: PlanningController.pathPlanStatus !== "" ? PlanningController.pathPlanStatus : "尚无离线路径结果"
+                                        color: PlanningController.pathPlanHandoffAllowed ? Theme.statusNormal : (PlanningController.pathPlanMode === "none" ? Theme.textSecondary : Theme.statusWarning)
+                                        font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale
+                                    }
+                                    Text {
+                                        objectName: "regionPathMetrics"
+                                        Layout.fillWidth: true; Layout.minimumWidth: 0; wrapMode: Text.Wrap
+                                        visible: PlanningController.pathPlanAvailable
+                                        text: "道距 " + Number(PlanningController.pathPlanMetrics.nominalSpacingMm).toFixed(1) + " mm"
+                                              + " · 接触 " + Number(PlanningController.pathPlanMetrics.contactLengthMm).toFixed(1) + " mm"
+                                              + " · 覆盖=" + (PlanningController.pathPlanMetrics.faceCoverageKnown === true
+                                                    ? (Number(PlanningController.pathPlanMetrics.faceCoverage) * 100).toFixed(1) + "%"
+                                                    : (PlanningController.pathPlanMetrics.lineCoverageKnown === true
+                                                        ? (Number(PlanningController.pathPlanMetrics.lineCoverage) * 100).toFixed(1) + "%（弧长）" : "未知"))
+                                              + " · 边缘残余 " + (PlanningController.pathPlanMetrics.edgeResidualWidthMm >= 0 ? Number(PlanningController.pathPlanMetrics.edgeResidualWidthMm).toFixed(2) + " mm" : "未知")
+                                              + " · 曲面偏差 " + Number(PlanningController.pathPlanMetrics.maxSurfaceDeviationMm).toFixed(2) + " mm"
+                                              + " · 工时=" + (PlanningController.pathTimeKnown ? PlanningController.estimatedTimeSec.toFixed(0) + " s" : "未知（离线未定时）")
+                                        color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale
+                                    }
+                                    Text {
+                                        objectName: "regionPathIssueSummary"
+                                        Layout.fillWidth: true; Layout.minimumWidth: 0; wrapMode: Text.Wrap
+                                        visible: PlanningController.pathPlanIssues.length > 0
+                                        text: {
+                                            var list = PlanningController.pathPlanIssues
+                                            var names = []
+                                            for (var i = 0; i < Math.min(list.length, 4); ++i) names.push(list[i].code + "：" + list[i].message)
+                                            return "问题 " + list.length + " 项 · " + names.join("；") + (list.length > 4 ? " …" : "")
+                                        }
+                                        color: Theme.statusWarning; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale
+                                    }
+                                    Text {
+                                        Layout.fillWidth: true; Layout.minimumWidth: 0; wrapMode: Text.Wrap
+                                        visible: PlanningController.targetOrderSuggestion.ok === true
+                                        text: "顺序建议：" + (PlanningController.targetOrderSuggestion.originalOrder || []).join(" → ")
+                                              + " ⇒ " + (PlanningController.targetOrderSuggestion.suggestedOrder || []).join(" → ")
+                                              + " · 转场 " + Number(PlanningController.targetOrderSuggestion.originalTransitionMm).toFixed(1)
+                                              + " → " + Number(PlanningController.targetOrderSuggestion.suggestedTransitionMm).toFixed(1)
+                                              + " mm（节省 " + Number(PlanningController.targetOrderSuggestion.savingMm).toFixed(1) + " mm）"
+                                        color: Theme.textSecondary; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale
+                                    }
+                                    Text {
+                                        Layout.fillWidth: true; Layout.minimumWidth: 0; wrapMode: Text.Wrap
+                                        text: "路径仅在工作件局部坐标生成，不含基座姿态、关节可达性、碰撞避障或机器人下发；hardwareValidated=false。"
+                                        color: Theme.textDisabled; font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale
                                     }
                                 }
                             }

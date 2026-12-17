@@ -84,10 +84,32 @@ namespace sanding_ui
         m_trajectoryPending = false;
         m_done[3] = m_planning->trajectoryPoints() > 0;
         setMessage(m_done[3] ? "演示轨迹已生成，请进入仿真预检。" : "轨迹为空，请重新生成。"); });
-        connect(planning, &PlanningController::planningError, this, [this](const QString &, const QString &)
+        connect(planning, &PlanningController::planningError, this, [this](const QString &code, const QString &message)
                 {
         invalidateFrom(3);
-        setMessage("轨迹生成失败，请重试。"); });
+        setMessage(QStringLiteral("轨迹生成失败（%1）：%2").arg(code, message)); });
+        connect(planning, &PlanningController::pathPlanningFinished, this, [this](bool ok, const QString &code, const QString &message)
+                {
+        if (!m_trajectoryPending) { if (!ok) emit stateChanged(); return; }
+        m_trajectoryPending = false;
+        if (ok) {
+            m_done[3] = m_planning->trajectoryPoints() > 0;
+            setMessage(m_done[3] ? QStringLiteral("离线工艺路径已生成（不含关节/运动许可），请进入仿真预检。")
+                                 : QStringLiteral("路径为空，请重新生成。"));
+        } else {
+            // 保留当前路径结果用于离线预览/问题定位，但撤销步骤 3 及后续确认。
+            m_execution->setDemoPrepared(false);
+            for (int i = 3; i < 7; ++i) m_done[i] = false;
+            setMessage(QStringLiteral("离线路径未通过（%1）：%2").arg(code, message));
+            emit stateChanged();
+        } });
+        connect(planning, &PlanningController::pathPlanRestoredForPreview, this, [this]
+                {
+        m_trajectoryPending = false;
+        m_execution->setDemoPrepared(false);
+        for (int i = 3; i < 7; ++i) m_done[i] = false;
+        setMessage(QStringLiteral("已恢复同源离线路径预览；仅用于离线查看，不恢复下游确认或运动许可。"));
+        emit stateChanged(); });
         // 目标编辑、质量规则变化或批次确认/失效都会撤销区域交接及后续演示确认。
         connect(planning, &PlanningController::targetsChanged, this, [this]
                 {
@@ -345,6 +367,15 @@ namespace sanding_ui
     {
         if (!requireStep(4) || m_planning->trajectoryPoints() <= 0)
             return;
+        if (m_planning->pathPlanMode() == QStringLiteral("offline_restored")) {
+            setMessage(QStringLiteral("恢复的离线路径仅用于预览，不能确认预检；请重新生成工艺路径。"));
+            return;
+        }
+        if (m_planning->pathPlanMode() != QStringLiteral("demo") &&
+            !m_planning->pathPlanHandoffAllowed()) {
+            setMessage(QStringLiteral("离线路径存在阻断项或尚未通过校验，不能确认预检。"));
+            return;
+        }
         m_execution->setDemoPrepared(true);
         m_done[4] = true;
         setMessage("演示预览已确认；真实碰撞检测未接入，仅可启动执行演示。");

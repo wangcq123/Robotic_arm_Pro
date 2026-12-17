@@ -29,12 +29,14 @@ Item {
             spacing: 8 * UiMetrics.uiScale
             MetricCard { label: "轨迹点数"; value: PlanningController.trajectoryPoints.toString(); unit: "" }
             MetricCard { label: "路径长度"; value: PlanningController.pathLengthM.toFixed(1); unit: "m" }
-            MetricCard { label: "预计时间"; value: PlanningController.estimatedTimeSec.toFixed(0); unit: "s" }
+            MetricCard { label: "预计时间"; value: PlanningController.pathTimeKnown ? PlanningController.estimatedTimeSec.toFixed(0) : "--"; unit: PlanningController.pathTimeKnown ? "s" : "" }
         }
 
         Text {
             Layout.fillWidth: true
-            text: "当前仅提供演示轨迹统计，尚未接入碰撞检测和运动仿真；打磨面/线几何与确认批次不转换为 TCP 路径。"
+            text: PlanningController.pathPlanMode === "planned"
+                  ? "当前为离线工件局部工艺路径预览（未定时不显示固定工时）；不含基座姿态、关节可达性、碰撞避障或真实下发。"
+                  : "当前仅提供演示轨迹统计，尚未接入碰撞检测和运动仿真；打磨面/线几何与确认批次不转换为 TCP 路径。"
             color: Theme.statusWarning
             wrapMode: Text.Wrap
             font.pixelSize: Theme.fontSizeSmall * UiMetrics.uiScale

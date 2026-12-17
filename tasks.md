@@ -369,3 +369,13 @@ V1.4.1：修复标定对话框首次打开时步骤面板塌缩/内容溢出，�
 - [x] 结果状态分离：`saved/deviceConfirmed/resultSource/resultStatus` 与导出 JSON 分离计算/保存/局部应用/设备确认/现场验收/来源，`fieldAccepted` 与 `hardwareValidated` 恒 false；EKI 设备确认要求工具事务 VERIFIED 且工具/负载一致；QML 显示分离状态。
 - [x] 新增 `calibrationTraceabilityPairingAndStatus` 与 EKI 工具版本一致性/设备确认回归；`ctest` 5/5（128 通过、2 跳过），qmllint/OpenSpec 校验通过。
 - [ ] 真实设备来源配对、现场验收独立记录流程与现场验收仍待实施。
+
+
+## V1.16 打磨工艺路径生成（roadmap V1.16，2026-12-17）
+
+- [x] 新增纯离线 `grinding_path_planner` 契约与算法：路径段/计划校验与序列化、批次逐项复核、工具参数字段定位与配方引用、面边界外轮廓/内孔/凹边/孤岛与缺口报告、指定方向/起点往复扫描与允许域换向、名义道距与边缘残余、开/闭线弧长重采样、线偏置多道/越界/退化自交拒绝、全段禁磨与工具足迹违规区间、四类段与过渡参数阻断、曲面贴合偏差/稀疏带/法向突变不跨空补线、局部正交姿态与退化定位、去重覆盖率/弧长覆盖与未知工时、有界原子保存/同源恢复校验、锁定顺序转场优化。
+- [x] `PlanningController` 接入异步离线路径规划、请求号/取消丢弃过期结果、目标/参数/输入变化与切流撤销下游确认、路径工具/扫描方向/起点接口、保存/恢复仅离线预览、顺序优化采纳重验、分色叠加预览（`CameraController::setPointCloudColoredOverlay`）；`WorkflowController` 按路径可交接状态推进并阻止恢复预览确认。
+- [x] QML 目标页离线路径面板（生成/取消、保存/恢复、顺序优化/采纳、状态/指标/问题/建议/边界说明）；轨迹仿真页未定时显示 `--`；配置 `build/config/device.yaml` 新增 `sanding.effective_width_mm/edge_margin_mm/path_passes/path_*`。
+- [x] 测试：新增 `tst_grinding_path` 17 项与 `tst_workflow::grindingPathPlanningControllerFlow`；`ctest` 6/6（146 通过、2 跳过）；`qmllint`、`openspec validate --all --strict` 通过。
+- [x] 文档同步并合并主规格 `openspec/specs/grinding-process-path/spec.md`、归档 change。
+- [ ] 后续阶段：V1.17 工件定位/工具姿态、V1.18 KR210 连续运动学、V1.19 碰撞避障、V1.20 定时预检、V1.21–V1.23 现场相关与非接触/接触验收（roadmap 独立 change）。

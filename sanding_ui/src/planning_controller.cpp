@@ -19,8 +19,25 @@
 #include <unordered_set>
 
 #include <cmath>
+#include <limits>
 
 namespace sanding_ui {
+
+namespace {
+using PathVec3 = std::array<double, 3>;
+bool pathFinite3(const PathVec3 &p) {
+    return std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]);
+}
+PathVec3 pathAdd(const PathVec3 &a, const PathVec3 &b) {
+    return {{a[0] + b[0], a[1] + b[1], a[2] + b[2]}};
+}
+PathVec3 pathSub(const PathVec3 &a, const PathVec3 &b) {
+    return {{a[0] - b[0], a[1] - b[1], a[2] - b[2]}};
+}
+PathVec3 pathMul(const PathVec3 &a, double s) {
+    return {{a[0] * s, a[1] * s, a[2] * s}};
+}
+} // namespace
 
 QString PlanningController::toolName(SelectionTool tool) {
     switch (tool) {
@@ -2575,6 +2592,21 @@ PlanningController::PlanningController(QObject *parent) : QObject(parent)
             this, &PlanningController::handleLineBandFinished);
     connect(&m_featureWatcher, &QFutureWatcher<std::shared_ptr<FeatureLineResult>>::finished,
             this, &PlanningController::handleFeatureRecognitionFinished);
+    connect(&m_pathWatcher, &QFutureWatcher<GrindingPathPlan>::finished,
+            this, &PlanningController::handlePathPlanningFinished);
+    // 目标/批次、规划输入或工艺参数变化均使当前离线路径结果与下游确认失效。
+    connect(this, &PlanningController::targetsChanged, this, [this] {
+        invalidatePathPlan(QStringLiteral("目标或确认批次已变化"));
+    });
+    connect(this, &PlanningController::planningInputChanged, this, [this] {
+        invalidatePathPlan(QStringLiteral("规划输入已变化"));
+    });
+    for (auto signal : {&PlanningController::pathTypeChanged, &PlanningController::toolDiameterChanged,
+                        &PlanningController::overlapRatioChanged, &PlanningController::pathSpacingChanged,
+                        &PlanningController::targetForceChanged, &PlanningController::maxForceChanged,
+                        &PlanningController::sandingSpeedChanged, &PlanningController::spindleSpeedChanged,
+                        &PlanningController::toolTiltAngleChanged, &PlanningController::normalOffsetChanged})
+        connect(this, signal, this, [this] { invalidatePathPlan(QStringLiteral("工艺参数已变化")); });
     loadConfiguration();
 }
 
@@ -2797,6 +2829,87 @@ void PlanningController::loadConfiguration(const QString &path)
         QStringLiteral("selection/featureMaxPoints"), uiDocument,
         QStringLiteral("featureMaxPoints"), m_featureMaxPoints,
         m_featureMinSupportPoints, kMaxFeaturePoints);
+    // V1.16 路径规划工具/过渡/曲面校验参数（离线，不含设备限值）。
+    {
+        ConfigDocument pathDocument = document;
+        const auto read = [&](const QString &env, const QString &qs, const QString &key,
+                              double fallback, double minV, double maxV) {
+            return ConfigLoader::resolveDouble(env, settings, qs, pathDocument,
+                                               QStringLiteral("sanding.") + key, fallback, minV, maxV);
+        };
+        const auto readIntCfg = [&](const QString &env, const QString &qs, const QString &key,
+                                    int fallback, int minV, int maxV) {
+            return ConfigLoader::resolveInt(env, settings, qs, pathDocument,
+                                            QStringLiteral("sanding.") + key, fallback, minV, maxV);
+        };
+        m_pathTool.toolDiameterMm = m_toolDiameter;
+        m_pathTool.overlapRatio = qBound(0.0, m_overlapRatio / 100.0, 0.999);
+        m_pathTool.effectiveWidthMm = read(QStringLiteral("SANDING_PATH_EFFECTIVE_WIDTH_MM"),
+                                           QStringLiteral("path/effectiveWidthMm"),
+                                           QStringLiteral("effective_width_mm"),
+                                           m_pathTool.effectiveWidthMm, 0.01, 1000.0);
+        m_pathTool.edgeMarginMm = read(QStringLiteral("SANDING_PATH_EDGE_MARGIN_MM"),
+                                       QStringLiteral("path/edgeMarginMm"),
+                                       QStringLiteral("edge_margin_mm"),
+                                       m_pathTool.edgeMarginMm, 0.0, 500.0);
+        m_pathTool.passes = readIntCfg(QStringLiteral("SANDING_PATH_PASSES"),
+                                       QStringLiteral("path/passes"),
+                                       QStringLiteral("path_passes"),
+                                       m_pathTool.passes, 1, kMaxLinePasses);
+        m_pathTool.recipeId = ConfigLoader::resolveString(
+            QStringLiteral("SANDING_PATH_RECIPE_ID"), settings,
+            QStringLiteral("path/recipeId"), pathDocument,
+            QStringLiteral("sanding.path_recipe_id"), m_pathTool.recipeId);
+        m_pathTool.recipeVersion = ConfigLoader::resolveString(
+            QStringLiteral("SANDING_PATH_RECIPE_VERSION"), settings,
+            QStringLiteral("path/recipeVersion"), pathDocument,
+            QStringLiteral("sanding.path_recipe_version"), m_pathTool.recipeVersion);
+        m_pathTransition.approachMm = read(QStringLiteral("SANDING_PATH_APPROACH_MM"),
+                                          QStringLiteral("path/approachMm"),
+                                          QStringLiteral("path_approach_mm"),
+                                          m_pathTransition.approachMm, 0.01, 5000.0);
+        m_pathTransition.retractMm = read(QStringLiteral("SANDING_PATH_RETRACT_MM"),
+                                         QStringLiteral("path/retractMm"),
+                                         QStringLiteral("path_retract_mm"),
+                                         m_pathTransition.retractMm, 0.01, 5000.0);
+        m_pathTransition.clearanceMm = read(QStringLiteral("SANDING_PATH_CLEARANCE_MM"),
+                                           QStringLiteral("path/clearanceMm"),
+                                           QStringLiteral("path_clearance_mm"),
+                                           m_pathTransition.clearanceMm, 0.01, 5000.0);
+        m_pathBoundaryCellMm = read(QStringLiteral("SANDING_PATH_BOUNDARY_CELL_MM"),
+                                    QStringLiteral("path/boundaryCellMm"),
+                                    QStringLiteral("path_boundary_cell_mm"),
+                                    m_pathBoundaryCellMm, 0.05, 50.0);
+        m_pathLineResampleStepMm = read(QStringLiteral("SANDING_PATH_RESAMPLE_STEP_MM"),
+                                        QStringLiteral("path/resampleStepMm"),
+                                        QStringLiteral("path_resample_step_mm"),
+                                        m_pathLineResampleStepMm, 0.05, 100.0);
+        m_pathSurfaceToleranceMm = read(QStringLiteral("SANDING_PATH_SURFACE_TOLERANCE_MM"),
+                                        QStringLiteral("path/surfaceToleranceMm"),
+                                        QStringLiteral("path_surface_tolerance_mm"),
+                                        m_pathSurfaceToleranceMm, 0.001, 100.0);
+        m_pathNormalNeighborRadiusMm = read(QStringLiteral("SANDING_PATH_NORMAL_RADIUS_MM"),
+                                            QStringLiteral("path/normalNeighborRadiusMm"),
+                                            QStringLiteral("path_normal_neighbor_radius_mm"),
+                                            m_pathNormalNeighborRadiusMm, 0.01, 100.0);
+        m_pathMaxNormalAngleDeg = read(QStringLiteral("SANDING_PATH_MAX_NORMAL_ANGLE_DEG"),
+                                       QStringLiteral("path/maxNormalAngleDeg"),
+                                       QStringLiteral("path_max_normal_angle_deg"),
+                                       m_pathMaxNormalAngleDeg, 0.0, 180.0);
+        m_pathMinNeighbors = readIntCfg(QStringLiteral("SANDING_PATH_MIN_NEIGHBORS"),
+                                        QStringLiteral("path/minNeighbors"),
+                                        QStringLiteral("path_min_neighbors"),
+                                        m_pathMinNeighbors, 1, 64);
+        m_pathSnapToleranceMm = read(QStringLiteral("SANDING_PATH_SNAP_TOLERANCE_MM"),
+                                     QStringLiteral("path/snapToleranceMm"),
+                                     QStringLiteral("path_snap_tolerance_mm"),
+                                     m_pathSnapToleranceMm, 0.001, 100.0);
+        m_pathMaxChecks = readIntCfg(QStringLiteral("SANDING_PATH_MAX_CHECKS"),
+                                     QStringLiteral("path/maxChecks"),
+                                     QStringLiteral("path_max_checks"),
+                                     int(std::min<qint64>(m_pathMaxChecks, std::numeric_limits<int>::max())),
+                                     1000, std::numeric_limits<int>::max());
+    }
 
     emit pathTypeChanged();
     emit toolDiameterChanged();
@@ -2948,30 +3061,634 @@ void PlanningController::setNormalOffset(double o)
     if (m_normalOffset != o) { m_normalOffset = o; emit normalOffsetChanged(); }
 }
 
-/** @brief 生成打磨轨迹，计算轨迹点数、路径长度和预计时间（演示） */
-void PlanningController::generateTrajectory() {
-    if(!planningInputValid()) {
-        emit planningError("STALE_PLANNING_INPUT","规划输入无效，请重新执行质量检查并确认");return;
-    }
-    // 存在启用目标时必须持有仍有效且已确认的批次；演示轨迹数值不代表真实面/线 TCP 路径。
-    bool hasEnabledTarget=false;
-    for(const auto &target:m_targets)if(target.enabled){hasEnabledTarget=true;break;}
-    if(hasEnabledTarget){
-        QString reason;
-        if(!acceptedBundleValid(reason)){
-            emit planningError("TARGET_BATCH_REQUIRED",reason.isEmpty()?QStringLiteral("打磨目标尚未确认或已失效，不能生成演示轨迹"):reason);
-            return;
+// ── V1.16 离线打磨工艺路径生成、预览、保存恢复与顺序优化 ──────────────────
+
+PathPlanningRequest PlanningController::buildPathRequest() const
+{
+    PathPlanningRequest req;
+    req.tool = m_pathTool;
+    req.tool.toolDiameterMm = m_toolDiameter;
+    req.tool.overlapRatio = m_overlapRatio / 100.0;
+    req.transition = m_pathTransition;
+    req.hasStartPoint = m_pathHasStartPoint;
+    req.startPoint = m_pathStartPoint;
+    req.hasScanDirection = m_pathHasScanDirection;
+    req.scanDirection = m_pathScanDirection;
+    req.boundaryCellMm = m_pathBoundaryCellMm;
+    req.lineResampleStepMm = m_pathLineResampleStepMm;
+    req.lineOffsetSpacingMm = m_pathLineOffsetSpacingMm;
+    req.surfaceToleranceMm = m_pathSurfaceToleranceMm;
+    req.normalNeighborRadiusMm = m_pathNormalNeighborRadiusMm;
+    req.maxNormalAngleDeg = m_pathMaxNormalAngleDeg;
+    req.minNeighbors = m_pathMinNeighbors;
+    req.snapToleranceMm = m_pathSnapToleranceMm;
+    req.maxChecks = m_pathMaxChecks;
+    GeometryContext context;
+    if (m_confirmedBundle) context = m_confirmedBundle->context;
+    else if (const auto cloud = currentProcessedCloud()) context = buildGeometryContext(*cloud);
+    for (const TargetBox &box : m_exclusionBoxes)
+    {
+        TargetBox wp;
+        wp.min = {{1e300, 1e300, 1e300}};
+        wp.max = {{-1e300, -1e300, -1e300}};
+        bool any = false;
+        for (int mask = 0; mask < 8; ++mask)
+        {
+            const PathVec3 src{{mask & 1 ? box.max[0] : box.min[0],
+                            mask & 2 ? box.max[1] : box.min[1],
+                            mask & 4 ? box.max[2] : box.min[2]}};
+            const PathVec3 p = grindingTransformPoint(context, src);
+            if (!pathFinite3(p)) continue;
+            any = true;
+            for (int a = 0; a < 3; ++a)
+            {
+                wp.min[size_t(a)] = std::min(wp.min[size_t(a)], p[size_t(a)]);
+                wp.max[size_t(a)] = std::max(wp.max[size_t(a)], p[size_t(a)]);
+            }
         }
+        if (any) req.exclusions.push_back(wp);
     }
-    m_trajectoryPoints = 1200; m_pathLengthM = 12.6; m_estimatedTimeSec = 522.0;
-    emit trajectoryPointsChanged(); emit pathLengthMChanged(); emit estimatedTimeSecChanged();
-    emit trajectoryGenerated();
+    return req;
 }
 
-/** @brief 清除轨迹 */
-void PlanningController::clearTrajectory() {
-    m_trajectoryPoints = 0; m_pathLengthM = 0.0; m_estimatedTimeSec = 0.0;
-    emit trajectoryPointsChanged(); emit pathLengthMChanged(); emit estimatedTimeSecChanged();
+QVariantMap PlanningController::pathPlan() const
+{
+    if (!m_hasPathPlan) return {};
+    return m_pathPlan.toVariant();
+}
+
+QVariantList PlanningController::pathPlanIssues() const
+{
+    QVariantList list;
+    if (!m_hasPathPlan) return list;
+    for (const auto &problem : m_pathPlan.problems) list.push_back(problem.toVariant());
+    return list;
+}
+
+QVariantMap PlanningController::pathPlanMetrics() const
+{
+    if (m_hasPathPlan) return m_pathPlan.metrics.toVariant();
+    return QVariantMap{{QStringLiteral("nominalSpacingMm"), m_pathTool.spacingMm()},
+                       {QStringLiteral("coverageKnown"), false},
+                       {QStringLiteral("timeKnown"), false},
+                       {QStringLiteral("estimatedTimeSec"), -1.0}};
+}
+
+bool PlanningController::pathTimeKnown() const
+{
+    if (m_hasPathPlan) return m_pathPlan.metrics.timeKnown;
+    return m_pathPlanMode == QStringLiteral("demo");
+}
+
+void PlanningController::setPathEffectiveWidthMm(double widthMm)
+{
+    PathToolParameters candidate = m_pathTool;
+    candidate.effectiveWidthMm = widthMm;
+    QVariantList issues;
+    if (!candidate.validate(&issues))
+    {
+        const QString message = issues.isEmpty() ? QStringLiteral("有效宽度非法")
+                                                  : issues.first().toMap().value("message").toString();
+        emit planningError(QStringLiteral("PATH_PARAM_WIDTH"), message);
+        return;
+    }
+    if (std::abs(m_pathTool.effectiveWidthMm - widthMm) < 1e-9) return;
+    m_pathTool.effectiveWidthMm = widthMm;
+    invalidatePathPlan(QStringLiteral("路径有效宽度已变化"));
+    emit pathPlanChanged();
+}
+
+void PlanningController::setPathEdgeMarginMm(double marginMm)
+{
+    PathToolParameters candidate = m_pathTool;
+    candidate.edgeMarginMm = marginMm;
+    QVariantList issues;
+    if (!candidate.validate(&issues))
+    {
+        const QString message = issues.isEmpty() ? QStringLiteral("边距非法")
+                                                  : issues.first().toMap().value("message").toString();
+        emit planningError(QStringLiteral("PATH_PARAM_MARGIN"), message);
+        return;
+    }
+    if (std::abs(m_pathTool.edgeMarginMm - marginMm) < 1e-9) return;
+    m_pathTool.edgeMarginMm = marginMm;
+    invalidatePathPlan(QStringLiteral("路径边距已变化"));
+    emit pathPlanChanged();
+}
+
+void PlanningController::setPathPasses(int passes)
+{
+    PathToolParameters candidate = m_pathTool;
+    candidate.passes = passes;
+    QVariantList issues;
+    if (!candidate.validate(&issues))
+    {
+        emit planningError(QStringLiteral("PATH_PARAM_PASSES"), QStringLiteral("路径道数非法"));
+        return;
+    }
+    if (m_pathTool.passes == passes) return;
+    m_pathTool.passes = passes;
+    invalidatePathPlan(QStringLiteral("路径道数已变化"));
+    emit pathPlanChanged();
+}
+
+bool PlanningController::setPathScanDirection(double x, double y, double z)
+{
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) ||
+        std::sqrt(x * x + y * y + z * z) < 1e-9)
+    {
+        emit selectionError(QStringLiteral("PATH_DIRECTION_INVALID"), QStringLiteral("路径扫描方向不能为零向量或非有限值"));
+        return false;
+    }
+    m_pathHasScanDirection = true;
+    m_pathScanDirection = {{x, y, z}};
+    invalidatePathPlan(QStringLiteral("路径扫描方向已变化"));
+    emit pathPlanChanged();
+    return true;
+}
+
+void PlanningController::clearPathScanDirection()
+{
+    m_pathHasScanDirection = false;
+    invalidatePathPlan(QStringLiteral("路径扫描方向已清除"));
+    emit pathPlanChanged();
+}
+
+bool PlanningController::setPathStartPoint(double x, double y, double z)
+{
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
+    {
+        emit selectionError(QStringLiteral("PATH_START_INVALID"), QStringLiteral("路径起点必须为有限值"));
+        return false;
+    }
+    m_pathHasStartPoint = true;
+    m_pathStartPoint = {{x, y, z}};
+    invalidatePathPlan(QStringLiteral("路径起点已变化"));
+    emit pathPlanChanged();
+    return true;
+}
+
+void PlanningController::clearPathStartPoint()
+{
+    m_pathHasStartPoint = false;
+    invalidatePathPlan(QStringLiteral("路径起点已清除"));
+    emit pathPlanChanged();
+}
+
+void PlanningController::updatePathPreviewOverlay()
+{
+    if (!m_camera) return;
+    if (!m_hasPathPlan || m_pathPlan.segments.empty())
+    {
+        m_camera->setPointCloudColoredOverlay({});
+        return;
+    }
+    const GeometryContext &context = m_pathPlan.context;
+    const auto toSourcePoint = [&](const PathVec3 &p) { return grindingTransformPoint(context, p, true); };
+    const auto toSourceDir = [&](const PathVec3 &d) { return grindingTransformDirection(context, d, true); };
+    std::vector<std::array<double, 9>> lines;
+    const size_t maxLines = 40000;
+    const auto pushLine = [&](const PathVec3 &a, const PathVec3 &b, double r, double g, double bl) {
+        if (lines.size() >= maxLines) return;
+        const PathVec3 sa = toSourcePoint(a), sb = toSourcePoint(b);
+        if (!pathFinite3(sa) || !pathFinite3(sb)) return;
+        lines.push_back({{sa[0], sa[1], sa[2], sb[0], sb[1], sb[2], r, g, bl}});
+    };
+    for (const auto &seg : m_pathPlan.segments)
+    {
+        double r = 0.20, g = 0.85, bl = 0.55; // contact：绿色
+        if (seg.type == PathSegmentType::Approach || seg.type == PathSegmentType::Retract)
+        { r = 0.95; g = 0.72; bl = 0.25; } // 进退刀：黄色
+        else if (seg.type == PathSegmentType::Transition)
+        {
+            if (seg.needsObstacleAvoidance) { r = 0.68; g = 0.45; bl = 1.0; } // 待避障转场：紫色
+            else { r = 0.95; g = 0.55; bl = 0.20; } // 域内换向：橙色
+        }
+        if (seg.hasProblem) { r = 1.0; g = 0.30; bl = 0.30; } // 问题段：红色
+        for (size_t i = 0; i + 1 < seg.points.size(); ++i)
+            pushLine(seg.points[i], seg.points[i + 1], r, g, bl);
+        if (seg.type == PathSegmentType::Contact && !seg.hasProblem)
+        {
+            const size_t stride = std::max<size_t>(1, seg.points.size() / 24);
+            for (size_t i = 0; i < seg.points.size(); i += stride)
+            {
+                if (i >= seg.normals.size()) break;
+                const PathVec3 n = toSourceDir(pathMul(seg.normals[i], 5.0));
+                if (!pathFinite3(n)) continue;
+                pushLine(seg.points[i], pathAdd(seg.points[i], n), 0.25, 0.62, 1.0); // 法向：蓝色
+            }
+        }
+    }
+    for (const auto &problem : m_pathPlan.problems)
+    {
+        const PathVec3 p = problem.position;
+        const PathVec3 sx = grindingTransformDirection(context, PathVec3{{2.0, 0, 0}}, true);
+        const PathVec3 sy = grindingTransformDirection(context, PathVec3{{0, 2.0, 0}}, true);
+        const PathVec3 sz = grindingTransformDirection(context, PathVec3{{0, 0, 2.0}}, true);
+        pushLine(pathSub(p, sx), pathAdd(p, sx), 1.0, 0.25, 0.25);
+        pushLine(pathSub(p, sy), pathAdd(p, sy), 1.0, 0.25, 0.25);
+        pushLine(pathSub(p, sz), pathAdd(p, sz), 1.0, 0.25, 0.25);
+    }
+    m_camera->setPointCloudColoredOverlay(std::move(lines));
+}
+
+void PlanningController::invalidatePathPlan(const QString &reason)
+{
+    ++m_pathRequestId;
+    if (m_pathCancel) m_pathCancel->store(true);
+    m_pathCancel.reset();
+    const bool hadPath = m_hasPathPlan || m_pathPlanBusy || !m_pathPlanStatus.isEmpty() ||
+                         m_pathPlanMode != QStringLiteral("none") || m_trajectoryPoints != 0;
+    m_pathPlanBusy = false;
+    m_pathPlan = GrindingPathPlan{};
+    m_hasPathPlan = false;
+    m_pathPlanMode = QStringLiteral("none");
+    m_pathPlanStatus = reason;
+    m_targetOrderSuggestion.clear();
+    if (m_trajectoryPoints != 0 || std::abs(m_pathLengthM) > 1e-12 || std::abs(m_estimatedTimeSec) > 1e-12)
+    {
+        m_trajectoryPoints = 0;
+        m_pathLengthM = 0.0;
+        m_estimatedTimeSec = 0.0;
+        emit trajectoryPointsChanged();
+        emit pathLengthMChanged();
+        emit estimatedTimeSecChanged();
+    }
+    if (hadPath)
+    {
+        updatePathPreviewOverlay();
+        emit pathPlanChanged();
+    }
+}
+
+void PlanningController::cancelPathPlanning()
+{
+    if (!m_pathPlanBusy) return;
+    if (m_pathCancel) m_pathCancel->store(true);
+    m_pathPlanStatus = QStringLiteral("正在取消离线路径规划…");
+    emit pathPlanChanged();
+}
+
+bool PlanningController::optimizeTargetOrder()
+{
+    QString reason;
+    if (!acceptedBundleValid(reason))
+    {
+        emit selectionError(QStringLiteral("TARGET_BATCH_REQUIRED"),
+                            reason.isEmpty() ? QStringLiteral("请先确认有效目标批次再优化顺序") : reason);
+        return false;
+    }
+    const auto cloud = currentProcessedCloud();
+    const PathOrderSuggestion suggestion = sanding_ui::optimizeTargetOrder(*m_confirmedBundle, cloud.get());
+    if (!suggestion.ok)
+    {
+        emit selectionError(QStringLiteral("PATH_ORDER_OPTIMIZE_FAILED"), suggestion.error);
+        return false;
+    }
+    m_targetOrderSuggestion = suggestion.toVariant();
+    m_hint = suggestion.changed
+        ? QStringLiteral("顺序建议：转场 %1 → %2 mm（节省 %3 mm），采纳后重新验证全部过渡")
+              .arg(suggestion.originalTransitionMm, 0, 'f', 1)
+              .arg(suggestion.suggestedTransitionMm, 0, 'f', 1)
+              .arg(suggestion.savingMm, 0, 'f', 1)
+        : QStringLiteral("当前顺序已为约束下最短转场（%1 mm）").arg(suggestion.originalTransitionMm, 0, 'f', 1);
+    emit pathPlanChanged();
+    return true;
+}
+
+bool PlanningController::applyTargetOrderSuggestion()
+{
+    if (m_targetOrderSuggestion.isEmpty() && !optimizeTargetOrder()) return false;
+    const QStringList order = m_targetOrderSuggestion.value(QStringLiteral("suggestedOrder")).toStringList();
+    if (order.isEmpty())
+    {
+        emit selectionError(QStringLiteral("PATH_ORDER_SUGGESTION_EMPTY"), QStringLiteral("没有可采纳的顺序建议"));
+        return false;
+    }
+    if (m_pathPlanBusy)
+    {
+        emit selectionError(QStringLiteral("PATH_BUSY"), QStringLiteral("路径规划进行中，暂不能调整目标顺序"));
+        return false;
+    }
+    std::vector<GrindingTarget> reordered;
+    reordered.reserve(m_targets.size());
+    for (const QString &id : order)
+    {
+        const int index = targetIndex(id);
+        if (index < 0) continue;
+        reordered.push_back(m_targets[size_t(index)]);
+    }
+    for (const auto &target : m_targets)
+        if (std::find_if(order.begin(), order.end(), [&](const QString &id) { return id == target.id; }) == order.end())
+            reordered.push_back(target);
+    if (reordered.size() != m_targets.size())
+    {
+        emit selectionError(QStringLiteral("PATH_ORDER_STALE"), QStringLiteral("顺序建议与当前目标不一致，请重新优化"));
+        return false;
+    }
+    if (m_undo.size() >= 50) m_undo.erase(m_undo.begin());
+    m_undo.push_back(m_targets);
+    m_redo.clear();
+    m_targets = std::move(reordered);
+    for (size_t i = 0; i < m_targets.size(); ++i) m_targets[i].order = int(i);
+    if (m_confirmedBundle)
+    {
+        ConfirmedTargetBundle updated = *m_confirmedBundle;
+        updated.targets.clear();
+        for (const auto &live : m_targets)
+        {
+            if (!live.enabled) continue;
+            for (const auto &confirmed : m_confirmedBundle->targets)
+                if (confirmed.id == live.id)
+                {
+                    GrindingTarget copy = confirmed;
+                    copy.order = live.order;
+                    copy.orderLocked = live.orderLocked;
+                    updated.targets.push_back(copy);
+                    break;
+                }
+        }
+        m_confirmedBundle = std::make_shared<const ConfirmedTargetBundle>(updated);
+    }
+    m_targetOrderSuggestion.clear();
+    m_hint = QStringLiteral("已采纳目标顺序建议，正在重新验证全部过渡与曲面约束");
+    emit targetsChanged();
+    if (planningInputValid())
+        generateTrajectory();
+    return true;
+}
+
+bool PlanningController::setTargetOrderLocked(const QString &id, bool locked)
+{
+    const int index = targetIndex(id);
+    if (index < 0) return false;
+    if (m_targets[size_t(index)].orderLocked == locked) return true;
+    pushTargetHistory();
+    m_targets[size_t(index)].orderLocked = locked;
+    m_hint = locked ? QStringLiteral("已锁定目标顺序：%1").arg(m_targets[size_t(index)].name)
+                    : QStringLiteral("已解除目标顺序锁定：%1").arg(m_targets[size_t(index)].name);
+    emit targetsChanged();
+    return true;
+}
+
+bool PlanningController::savePathPlanFile(const QString &fileUrl)
+{
+    if (!m_hasPathPlan || !m_pathPlan.ok)
+    {
+        emit planningError(QStringLiteral("PATH_SAVE_EMPTY"), QStringLiteral("尚无可保存的有效离线路径结果"));
+        return false;
+    }
+    const QUrl url(fileUrl);
+    if (!url.isLocalFile() || url.toLocalFile().isEmpty())
+    {
+        emit planningError(QStringLiteral("PATH_FILE_PATH"), QStringLiteral("请选择本地路径 JSON 文件"));
+        return false;
+    }
+    QString error;
+    if (!saveGrindingPathFile(url.toLocalFile(), m_pathPlan, error))
+    {
+        emit planningError(QStringLiteral("PATH_FILE_SAVE_FAILED"), QStringLiteral("路径保存失败：") + error);
+        return false;
+    }
+    m_pathPlanStatus = QStringLiteral("离线路径已保存：%1 段（不包含确认与运动许可）")
+                           .arg(int(m_pathPlan.segments.size()));
+    emit pathPlanChanged();
+    return true;
+}
+
+bool PlanningController::loadPathPlanFile(const QString &fileUrl)
+{
+    if (m_pathPlanBusy)
+    {
+        emit planningError(QStringLiteral("PATH_BUSY"), QStringLiteral("路径规划进行中，暂不能恢复路径文件"));
+        return false;
+    }
+    const QUrl url(fileUrl);
+    if (!url.isLocalFile() || url.toLocalFile().isEmpty())
+    {
+        emit planningError(QStringLiteral("PATH_FILE_PATH"), QStringLiteral("请选择本地路径 JSON 文件"));
+        return false;
+    }
+    GrindingPathPlan loaded;
+    QString error;
+    if (!loadGrindingPathFile(url.toLocalFile(), loaded, error))
+    {
+        emit planningError(QStringLiteral("PATH_FILE_REJECTED"), QStringLiteral("路径文件被拒绝：") + error);
+        return false;
+    }
+    QString reason;
+    if (!acceptedBundleValid(reason) || !m_confirmedBundle)
+    {
+        emit planningError(QStringLiteral("PATH_FILE_BATCH_MISMATCH"),
+                           QStringLiteral("当前没有仍有效的确认批次，拒绝替换：") +
+                               (reason.isEmpty() ? QStringLiteral("确认批次缺失") : reason));
+        return false;
+    }
+    const ConfirmedTargetBundle &currentBundle = *m_confirmedBundle;
+    const QString currentDigest = grindingTargetBundleDigest(currentBundle);
+    const auto cloud = currentProcessedCloud();
+    if (!cloud || loaded.batchDigest != currentDigest ||
+        loaded.context.geometryDigest != currentBundle.context.geometryDigest ||
+        loaded.context.inputRevision != currentBundle.context.inputRevision ||
+        loaded.context.parametersRevision != currentBundle.context.parametersRevision ||
+        loaded.context.calibrationRevision != currentBundle.context.calibrationRevision ||
+        loaded.context.geometryRevision != currentBundle.context.geometryRevision ||
+        loaded.context.taskId != currentBundle.context.taskId ||
+        loaded.context.pose != currentBundle.context.pose)
+    {
+        emit planningError(QStringLiteral("PATH_FILE_BATCH_MISMATCH"),
+                           QStringLiteral("路径文件与当前批次/点云/标定版本不一致，拒绝替换当前数据"));
+        return false;
+    }
+    loaded.restoredForPreviewOnly = true;
+    loaded.handoffAllowed = false;
+    loaded.mode = QStringLiteral("offline_restored_preview");
+    loaded.status = QStringLiteral("RESTORED_PREVIEW");
+    ++m_pathRequestId;
+    if (m_pathCancel) m_pathCancel->store(true);
+    m_pathCancel.reset();
+    m_pathPlan = std::move(loaded);
+    m_hasPathPlan = true;
+    m_pathPlanBusy = false;
+    m_pathPlanMode = QStringLiteral("offline_restored");
+    m_pathPlanStatus = QStringLiteral("已恢复离线预览（同源校验通过；不恢复确认批次、下游确认或运动许可）");
+    m_trajectoryPoints = m_pathPlan.metrics.totalPoints;
+    m_pathLengthM = m_pathPlan.metrics.totalLengthMm / 1000.0;
+    m_estimatedTimeSec = 0.0;
+    updatePathPreviewOverlay();
+    emit trajectoryPointsChanged();
+    emit pathLengthMChanged();
+    emit estimatedTimeSecChanged();
+    emit pathPlanChanged();
+    emit pathPlanRestoredForPreview();
+    return true;
+}
+
+void PlanningController::handlePathPlanningFinished()
+{
+    const GrindingPathPlan result = m_pathWatcher.result();
+    if (m_pathActiveRequestId != m_pathRequestId)
+        return;
+    m_pathPlanBusy = false;
+    m_pathCancel.reset();
+    m_pathPlan = result;
+    m_hasPathPlan = true;
+    m_targetOrderSuggestion.clear();
+    if (result.ok && result.handoffAllowed)
+    {
+        m_pathPlanMode = QStringLiteral("planned");
+        m_pathPlanStatus = result.summary;
+        m_trajectoryPoints = result.metrics.totalPoints;
+        m_pathLengthM = result.metrics.totalLengthMm / 1000.0;
+        m_estimatedTimeSec = result.metrics.timeKnown ? result.metrics.estimatedTimeSec : 0.0;
+        updatePathPreviewOverlay();
+        emit trajectoryPointsChanged();
+        emit pathLengthMChanged();
+        emit estimatedTimeSecChanged();
+        emit pathPlanChanged();
+        emit pathPlanningFinished(true, QString(), result.summary);
+        emit trajectoryGenerated();
+        return;
+    }
+    m_pathPlanMode = result.ok ? QStringLiteral("blocked") : QStringLiteral("failed");
+    const QString code = result.ok
+        ? (result.problems.empty() ? QStringLiteral("PATH_BLOCKED") : result.problems.front().code)
+        : (result.status.isEmpty() ? QStringLiteral("PATH_FAILED") : result.status);
+    const QString message = result.ok
+        ? (result.problems.empty() ? QStringLiteral("路径存在阻断项，不可交接") : result.problems.front().message)
+        : (result.error.isEmpty() ? QStringLiteral("离线路径规划失败") : result.error);
+    m_pathPlanStatus = result.ok ? QStringLiteral("路径存在阻断项，不可交接：") + message : message;
+    if (result.ok)
+    {
+        m_trajectoryPoints = result.metrics.totalPoints;
+        m_pathLengthM = result.metrics.totalLengthMm / 1000.0;
+    }
+    else
+    {
+        m_trajectoryPoints = 0;
+        m_pathLengthM = 0.0;
+    }
+    m_estimatedTimeSec = 0.0;
+    updatePathPreviewOverlay();
+    emit trajectoryPointsChanged();
+    emit pathLengthMChanged();
+    emit estimatedTimeSecChanged();
+    emit pathPlanChanged();
+    emit pathPlanningFinished(false, code, message);
+}
+
+/** @brief 生成打磨轨迹：存在启用目标时执行离线工艺路径规划；无目标时保留明确演示入口。 */
+void PlanningController::generateTrajectory()
+{
+    if (!planningInputValid())
+    {
+        emit planningError(QStringLiteral("STALE_PLANNING_INPUT"),
+                           QStringLiteral("规划输入无效，请重新执行质量检查并确认"));
+        return;
+    }
+    bool hasEnabledTarget = false;
+    for (const auto &target : m_targets)
+        if (target.enabled) { hasEnabledTarget = true; break; }
+    if (!hasEnabledTarget)
+    {
+        // 独立演示入口：无确认目标时仍保留旧演示数值，但不与真实路径结果混用。
+        ++m_pathRequestId;
+        if (m_pathCancel) m_pathCancel->store(true);
+        m_pathCancel.reset();
+        m_pathPlanBusy = false;
+        m_hasPathPlan = false;
+        m_pathPlan = GrindingPathPlan{};
+        m_pathPlanMode = QStringLiteral("demo");
+        m_pathPlanStatus = QStringLiteral("无确认目标：使用独立演示轨迹数值（非真实路径）");
+        m_trajectoryPoints = 1200;
+        m_pathLengthM = 12.6;
+        m_estimatedTimeSec = 522.0;
+        updatePathPreviewOverlay();
+        emit pathPlanChanged();
+        emit trajectoryPointsChanged();
+        emit pathLengthMChanged();
+        emit estimatedTimeSecChanged();
+        emit trajectoryGenerated();
+        return;
+    }
+    QString reason;
+    if (!acceptedBundleValid(reason))
+    {
+        emit planningError(QStringLiteral("TARGET_BATCH_REQUIRED"),
+                           reason.isEmpty() ? QStringLiteral("打磨目标尚未确认或已失效，不能生成工艺路径")
+                                            : reason);
+        return;
+    }
+    if (m_pathPlanBusy)
+    {
+        emit planningError(QStringLiteral("PATH_BUSY"), QStringLiteral("离线路径规划进行中，请等待或取消"));
+        return;
+    }
+    const PathPlanningRequest request = buildPathRequest();
+    QVariantList requestIssues;
+    if (!request.validate(&requestIssues))
+    {
+        const QVariantMap first = requestIssues.isEmpty() ? QVariantMap() : requestIssues.first().toMap();
+        const QString field = first.value(QStringLiteral("field")).toString();
+        const QString message = first.value(QStringLiteral("message")).toString();
+        m_pathPlanStatus = QStringLiteral("路径参数非法（%1）：%2").arg(field, message);
+        m_pathPlanMode = QStringLiteral("invalid");
+        m_hasPathPlan = false;
+        emit pathPlanChanged();
+        emit planningError(QStringLiteral("PATH_PARAM_INVALID"),
+                           QStringLiteral("字段 %1：%2").arg(field, message));
+        return;
+    }
+    const auto cloud = currentProcessedCloud();
+    if (!cloud)
+    {
+        emit planningError(QStringLiteral("TARGET_CONTEXT_INVALID"), QStringLiteral("缺少当前处理点云，无法生成路径"));
+        return;
+    }
+    if (m_pathCancel) m_pathCancel->store(true);
+    auto cancel = std::make_shared<std::atomic_bool>(false);
+    m_pathCancel = cancel;
+    m_pathPlanBusy = true;
+    m_pathPlanStatus = QStringLiteral("离线工艺路径规划中…");
+    m_pathPlanMode = QStringLiteral("planning");
+    m_hasPathPlan = false;
+    m_pathPlan = GrindingPathPlan{};
+    m_targetOrderSuggestion.clear();
+    m_trajectoryPoints = 0;
+    m_pathLengthM = 0.0;
+    m_estimatedTimeSec = 0.0;
+    updatePathPreviewOverlay();
+    const quint64 activeRequestId = ++m_pathRequestId;
+    m_pathActiveRequestId = activeRequestId;
+    const auto bundle = m_confirmedBundle;
+    emit pathPlanChanged();
+    m_pathWatcher.setFuture(QtConcurrent::run([bundle, cloud, request, cancel]() {
+        return planGrindingPath(*bundle, *cloud, request, 0, cancel);
+    }));
+}
+
+/** @brief 清除轨迹及离线路径结果/预览（撤销过期结果）。 */
+void PlanningController::clearTrajectory()
+{
+    ++m_pathRequestId;
+    if (m_pathCancel) m_pathCancel->store(true);
+    m_pathCancel.reset();
+    const bool had = m_pathPlanBusy || m_hasPathPlan || m_trajectoryPoints != 0 ||
+                     m_pathPlanMode != QStringLiteral("none") || !m_pathPlanStatus.isEmpty();
+    m_pathPlanBusy = false;
+    m_hasPathPlan = false;
+    m_pathPlan = GrindingPathPlan{};
+    m_pathPlanMode = QStringLiteral("none");
+    m_pathPlanStatus.clear();
+    m_targetOrderSuggestion.clear();
+    m_trajectoryPoints = 0;
+    m_pathLengthM = 0.0;
+    m_estimatedTimeSec = 0.0;
+    if (had) updatePathPreviewOverlay();
+    emit trajectoryPointsChanged();
+    emit pathLengthMChanged();
+    emit estimatedTimeSecChanged();
+    if (had) emit pathPlanChanged();
 }
 
 } // namespace sanding_ui

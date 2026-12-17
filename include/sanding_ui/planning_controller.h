@@ -16,6 +16,7 @@
 #include <memory>
 #include <vector>
 #include "sanding_ui/grinding_target.h"
+#include "sanding_ui/grinding_path_planner.h"
 
 namespace sanding_ui {
 class PerceptionController;
@@ -90,6 +91,20 @@ class PlanningController : public QObject
     Q_PROPERTY(bool roiSelectionAvailable READ roiSelectionAvailable NOTIFY selectionAvailabilityChanged)
     Q_PROPERTY(bool faceSelectionAvailable READ faceSelectionAvailable NOTIFY selectionAvailabilityChanged)
     Q_PROPERTY(bool lineSelectionAvailable READ lineSelectionAvailable NOTIFY selectionAvailabilityChanged)
+    // ── V1.16 离线打磨工艺路径生成/预览/保存/顺序优化 ──
+    Q_PROPERTY(QVariantMap pathPlan READ pathPlan NOTIFY pathPlanChanged)
+    Q_PROPERTY(bool pathPlanBusy READ pathPlanBusy NOTIFY pathPlanChanged)
+    Q_PROPERTY(bool pathPlanAvailable READ pathPlanAvailable NOTIFY pathPlanChanged)
+    Q_PROPERTY(QString pathPlanStatus READ pathPlanStatus NOTIFY pathPlanChanged)
+    Q_PROPERTY(QString pathPlanMode READ pathPlanMode NOTIFY pathPlanChanged)
+    Q_PROPERTY(QVariantList pathPlanIssues READ pathPlanIssues NOTIFY pathPlanChanged)
+    Q_PROPERTY(QVariantMap pathPlanMetrics READ pathPlanMetrics NOTIFY pathPlanChanged)
+    Q_PROPERTY(bool pathPlanHandoffAllowed READ pathPlanHandoffAllowed NOTIFY pathPlanChanged)
+    Q_PROPERTY(bool pathTimeKnown READ pathTimeKnown NOTIFY pathPlanChanged)
+    Q_PROPERTY(double pathEffectiveWidthMm READ pathEffectiveWidthMm WRITE setPathEffectiveWidthMm NOTIFY pathPlanChanged)
+    Q_PROPERTY(double pathEdgeMarginMm READ pathEdgeMarginMm WRITE setPathEdgeMarginMm NOTIFY pathPlanChanged)
+    Q_PROPERTY(int pathPasses READ pathPasses WRITE setPathPasses NOTIFY pathPlanChanged)
+    Q_PROPERTY(QVariantMap targetOrderSuggestion READ targetOrderSuggestion NOTIFY pathPlanChanged)
 public:
     void setPerceptionController(PerceptionController *perception);
     void setCameraController(CameraController *camera);
@@ -208,6 +223,33 @@ public:
     Q_INVOKABLE void undoTargets();
     Q_INVOKABLE void redoTargets();
     Q_INVOKABLE void clearTargets();
+    // ── V1.16 路径结果/预览/保存恢复/顺序优化 ──
+    QVariantMap pathPlan() const;
+    bool pathPlanBusy() const { return m_pathPlanBusy; }
+    bool pathPlanAvailable() const { return m_hasPathPlan; }
+    QString pathPlanStatus() const { return m_pathPlanStatus; }
+    QString pathPlanMode() const { return m_pathPlanMode; }
+    QVariantList pathPlanIssues() const;
+    QVariantMap pathPlanMetrics() const;
+    bool pathPlanHandoffAllowed() const { return m_hasPathPlan && m_pathPlan.handoffAllowed; }
+    bool pathTimeKnown() const;
+    double pathEffectiveWidthMm() const { return m_pathTool.effectiveWidthMm; }
+    double pathEdgeMarginMm() const { return m_pathTool.edgeMarginMm; }
+    int pathPasses() const { return m_pathTool.passes; }
+    void setPathEffectiveWidthMm(double widthMm);
+    void setPathEdgeMarginMm(double marginMm);
+    void setPathPasses(int passes);
+    QVariantMap targetOrderSuggestion() const { return m_targetOrderSuggestion; }
+    Q_INVOKABLE void cancelPathPlanning();
+    Q_INVOKABLE bool savePathPlanFile(const QString &fileUrl);
+    Q_INVOKABLE bool loadPathPlanFile(const QString &fileUrl);
+    Q_INVOKABLE bool optimizeTargetOrder();
+    Q_INVOKABLE bool applyTargetOrderSuggestion();
+    Q_INVOKABLE bool setTargetOrderLocked(const QString &id, bool locked);
+    Q_INVOKABLE bool setPathScanDirection(double x, double y, double z);
+    Q_INVOKABLE void clearPathScanDirection();
+    Q_INVOKABLE bool setPathStartPoint(double x, double y, double z);
+    Q_INVOKABLE void clearPathStartPoint();
     explicit PlanningController(QObject *parent = nullptr);
 
 /** @brief 获取路径类型 */
@@ -288,6 +330,9 @@ signals:
     void pathLengthMChanged();
     void trajectoryGenerated();
     void planningError(const QString &code, const QString &message);
+    void pathPlanChanged();
+    void pathPlanningFinished(bool ok, const QString &code, const QString &message);
+    void pathPlanRestoredForPreview();
 
 private:
     enum class SelectionTool { Browse, Roi, FaceRect, FacePolygon, FaceSeed, LineManual };
@@ -317,6 +362,10 @@ private:
     QString targetIssue(const GrindingTarget &target) const;
     bool validateBundleForCurrent(const ConfirmedTargetBundle &bundle, QString &reason) const;
     void syncRuleAndConfirmation();
+    void handlePathPlanningFinished();
+    void invalidatePathPlan(const QString &reason);
+    void updatePathPreviewOverlay();
+    PathPlanningRequest buildPathRequest() const;
     std::shared_ptr<const BackendPointCloud> currentProcessedCloud() const;
     GeometryContext currentGeometryContext() const;
     bool lineTargetMissingAttributes(const GrindingTarget &target, QString &missing) const;
@@ -387,6 +436,32 @@ private:
     QString m_lineDraftCandidateId;
     std::shared_ptr<const ConfirmedTargetBundle> m_confirmedBundle;
     QString m_confirmInvalidReason;
+    // V1.16 路径规划运行态（离线，不含运动许可）
+    PathToolParameters m_pathTool;
+    PathTransitionParameters m_pathTransition;
+    double m_pathBoundaryCellMm = 1.0;
+    double m_pathLineResampleStepMm = 1.0;
+    double m_pathLineOffsetSpacingMm = -1.0;
+    double m_pathSurfaceToleranceMm = 2.0;
+    double m_pathNormalNeighborRadiusMm = 3.0;
+    double m_pathMaxNormalAngleDeg = 45.0;
+    double m_pathSnapToleranceMm = 2.0;
+    int m_pathMinNeighbors = 3;
+    qint64 m_pathMaxChecks = 50000000;
+    bool m_pathHasStartPoint = false;
+    std::array<double, 3> m_pathStartPoint{{0, 0, 0}};
+    bool m_pathHasScanDirection = false;
+    std::array<double, 3> m_pathScanDirection{{1, 0, 0}};
+    GrindingPathPlan m_pathPlan;
+    bool m_hasPathPlan = false;
+    bool m_pathPlanBusy = false;
+    QString m_pathPlanStatus;
+    QString m_pathPlanMode = QStringLiteral("none");
+    QVariantMap m_targetOrderSuggestion;
+    quint64 m_pathRequestId = 0;
+    quint64 m_pathActiveRequestId = 0;
+    std::shared_ptr<std::atomic_bool> m_pathCancel;
+    QFutureWatcher<GrindingPathPlan> m_pathWatcher;
     quint64 m_selectionRevision = 1;
     QString m_ruleFingerprint;
     qint64 m_targetFileMaxBytes = kDefaultTargetFileMaxBytes;

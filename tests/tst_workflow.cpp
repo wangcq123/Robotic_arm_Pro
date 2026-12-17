@@ -2326,6 +2326,154 @@ alarms:
         QCOMPARE(planning.selectionTool(), QStringLiteral("browse"));
         QCOMPARE(planning.selectionPointCount(), 0);
     }
+    void grindingPathPlanningControllerFlow() {
+        BackendPointCloud surface;
+        for (int y = 0; y < 100; ++y) for (int x = 0; x < 100; ++x)
+            surface.xyz.insert(surface.xyz.end(), {float(x) * 0.5f, float(y) * 0.5f, 0.0f});
+        surface.width = surface.validCount = 10000; surface.height = 1;
+        QString error; const QString path = temp.filePath("path_surface.ply");
+        QVERIFY(PointCloudIO::save(path, surface, error));
+        CameraController camera([](const QString &) { return std::unique_ptr<ICameraBackend>(); }, {"rvc"});
+        PerceptionController perception; perception.setCameraController(&camera);
+        PlanningController planning; planning.setPerceptionController(&perception); planning.setCameraController(&camera);
+        camera.loadPointCloud(path); QTRY_VERIFY(!camera.busy());
+        QVERIFY(perception.setParameters({{"voxelMm", 0.05}, {"radiusMm", 0.3}, {"minNeighbors", 0},
+                                          {"largestCluster", true}}));
+        QVERIFY(perception.setStageParameters(0, {{"sourceConfirmed", true}, {"sourceFrame", "offline_path"}}));
+        QVERIFY(perception.setStageParameters(2, {{"statisticalEnabled", false}}));
+        QVERIFY(perception.setStageParameters(3, {{"fixtureConfirmed", true}}));
+        QVERIFY(perception.setStageParameters(4, {{"normalK", 16}, {"normalRadiusMm", 5.0}}));
+        QVERIFY(perception.setStageParameters(5, {{"referenceDefined", true}, {"referenceMinX", 0}, {"referenceMaxX", 50},
+            {"referenceMinY", 0}, {"referenceMaxY", 50}, {"referenceZ", 0}, {"referenceCellMm", 5},
+            {"toleranceMm", 0.5}, {"minCoverage", 0.5}, {"minNormalRatio", 0.0}, {"maxResidualMm", 1.0}}));
+        perception.startStage(0, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!perception.busy(), 20000);
+        QVERIFY2(perception.canConfirmPlanning(), qPrintable(perception.statusMessage()));
+        perception.showInspectionPreview("processed", false, false, false, false, 1);
+        camera.setPointCloudPointSize(6);
+        camera.setPointCloudViewport(640, 480);
+        QTRY_VERIFY_WITH_TIMEOUT(!camera.pointCloudPreviewBusy(), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(camera.pointCloudFrameId() > 0, 5000);
+
+        QVERIFY(planning.beginSelectionTool("faceRect"));
+        QVERIFY(planning.submitRectangleSelection(0.25, 0.25, 0.75, 0.75, camera.pointCloudFrameId()));
+        QTRY_VERIFY_WITH_TIMEOUT(planning.faceComponentCount() > 0, 10000);
+        QVERIFY(planning.commitFaceDraftAsTargets());
+        const QString pathFaceId = planning.selectedTargetId();
+        QVERIFY(planning.beginSelectionTool("line"));
+        QVERIFY(planning.addLinePoint(0.35, 0.5, camera.pointCloudFrameId()));
+        QTRY_COMPARE_WITH_TIMEOUT(planning.selectionPointCount(), 1, 5000);
+        QVERIFY(planning.addLinePoint(0.65, 0.5, camera.pointCloudFrameId()));
+        QTRY_COMPARE_WITH_TIMEOUT(planning.selectionPointCount(), 2, 5000);
+        QVERIFY(planning.finishSelectionTool());
+        QTRY_VERIFY_WITH_TIMEOUT(!planning.lineFitBusy(), 10000);
+        QVERIFY(planning.lineFitValid());
+        QVERIFY(planning.commitLineDraftAsTarget());
+        const QString lineId = planning.selectedTargetId();
+        QVERIFY(planning.setTargetLineWidth(lineId, 4.0));
+        QVERIFY(planning.setTargetBelongsToFace(lineId, pathFaceId));
+        QVERIFY(planning.validateTargetLineBand(lineId));
+        QTRY_VERIFY_WITH_TIMEOUT(!planning.lineBandBusy(), 10000);
+        QVERIFY(planning.confirmTargets());
+        QVERIFY(perception.confirmPlanningInput());
+        QVERIFY(planning.acceptPlanningInput());
+        QVERIFY(planning.planningInputValid());
+        planning.setPathEffectiveWidthMm(10.0);
+        planning.setPathEdgeMarginMm(0.0);
+        planning.setPathPasses(1);
+        QVERIFY(planning.setPathScanDirection(1, 0, 0));
+
+        // 工艺路径异步生成：必须有真实指标与同源批次摘要，未定时不报固定工时。
+        QSignalSpy finished(&planning, &PlanningController::pathPlanningFinished);
+        QSignalSpy generated(&planning, &PlanningController::trajectoryGenerated);
+        QSignalSpy restored(&planning, &PlanningController::pathPlanRestoredForPreview);
+        planning.generateTrajectory();
+        QTRY_VERIFY_WITH_TIMEOUT(!planning.pathPlanBusy(), 15000);
+        QVERIFY2(planning.pathPlanHandoffAllowed(), qPrintable(planning.pathPlanStatus()));
+        QCOMPARE(planning.pathPlanMode(), QStringLiteral("planned"));
+        QVERIFY(planning.pathPlanAvailable());
+        QVERIFY(planning.trajectoryPoints() > 0);
+        QVERIFY(planning.pathLengthM() > 0.0);
+        QVERIFY(!planning.pathTimeKnown());
+        QCOMPARE(planning.estimatedTimeSec(), 0.0);
+        QVERIFY(finished.count() >= 1);
+        QCOMPARE(finished.last().at(0).toBool(), true);
+        QVERIFY(generated.count() >= 1);
+        const QVariantMap planMap = planning.pathPlan();
+        QVERIFY(!planMap.value("batchDigest").toString().isEmpty());
+        QVERIFY(!planMap.value("hardwareValidated").toBool());
+        const QVariantList segments = planMap.value("segments").toList();
+        QVERIFY(segments.size() >= 4);
+        for (const QVariant &item : segments) {
+            const QVariantMap seg = item.toMap();
+            QCOMPARE(seg.value("coordinateFrame").toString(), QStringLiteral("workpiece"));
+            QVERIFY(!seg.value("batchDigest").toString().isEmpty());
+            QVERIFY(seg.value("points").toList().size() >= 2);
+            QVERIFY(seg.value("normals").toList().size() == seg.value("points").toList().size());
+            QVERIFY(seg.value("tangents").toList().size() == seg.value("points").toList().size());
+            QVERIFY(!seg.value("processRef").toString().isEmpty());
+            QVERIFY(!seg.value("version").toString().isEmpty());
+        }
+        const QVariantMap metrics = planning.pathPlanMetrics();
+        QVERIFY(metrics.value("coverageKnown").toBool());
+        QVERIFY(metrics.value("nominalSpacingMm").toDouble() > 0.0);
+        QVERIFY(!metrics.value("timeKnown").toBool());
+        QVERIFY(metrics.value("contactLengthMm").toDouble() > 0.0);
+        QVERIFY(planning.pathPlanIssues().isEmpty());
+        const QVariantMap planSnapshot = planning.pathPlan();
+        camera.rotatePointCloud(12, 5);
+        camera.panPointCloud(0.2, -0.1);
+        camera.setPointCloudView("iso");
+        QTRY_VERIFY_WITH_TIMEOUT(!camera.pointCloudPreviewBusy(), 10000);
+        QCOMPARE(planning.pathPlan().value("batchDigest").toString(),
+                 planSnapshot.value("batchDigest").toString());
+        QCOMPARE(planning.pathPlan().value("segments").toList().size(),
+                 planSnapshot.value("segments").toList().size());
+        QCOMPARE(planning.pathPlan().value("summary").toString(),
+                 planSnapshot.value("summary").toString());
+
+        // 保存并恢复同源文件：仅恢复离线预览，不恢复交接许可。
+        const QString pathFile = temp.filePath("planned_path.json");
+        QVERIFY(planning.savePathPlanFile(QUrl::fromLocalFile(pathFile).toString()));
+        planning.clearTrajectory();
+        QVERIFY(!planning.pathPlanAvailable());
+        QCOMPARE(planning.trajectoryPoints(), 0);
+        QVERIFY(planning.loadPathPlanFile(QUrl::fromLocalFile(pathFile).toString()));
+        QVERIFY(planning.pathPlanAvailable());
+        QCOMPARE(planning.pathPlanMode(), QStringLiteral("offline_restored"));
+        QVERIFY(!planning.pathPlanHandoffAllowed());
+        QVERIFY(planning.pathPlan().value("restoredForPreviewOnly").toBool());
+        QVERIFY(restored.count() >= 1);
+        // 目标编辑使恢复预览失效，旧结果不能覆盖新版本。
+        const QString faceId = planning.targets().first().toMap().value("id").toString();
+        QVERIFY(!faceId.isEmpty());
+        QVERIFY(planning.setTargetDirectionReversed(lineId, true));
+        QVERIFY(!planning.pathPlanAvailable());
+        QCOMPARE(planning.trajectoryPoints(), 0);
+        // 批次失效后，同源路径文件也必须被拒绝，不覆盖当前数据。
+        QVERIFY(!planning.loadPathPlanFile(QUrl::fromLocalFile(pathFile).toString()));
+        QVERIFY(!planning.pathPlanAvailable());
+        QVERIFY(!planning.targetsConfirmed());
+        QVERIFY(planning.confirmTargets());
+        QVERIFY(planning.optimizeTargetOrder());
+        QVERIFY(planning.targetOrderSuggestion().value("ok").toBool());
+        QVERIFY(planning.acceptPlanningInput());
+        QVERIFY(planning.applyTargetOrderSuggestion());
+        QTRY_VERIFY_WITH_TIMEOUT(!planning.pathPlanBusy(), 15000);
+        QVERIFY(planning.pathPlanHandoffAllowed());
+
+        // 规划进行中编辑目标：旧异步结果不得覆盖新版本。
+        planning.generateTrajectory();
+        QVERIFY(planning.pathPlanBusy());
+        QVERIFY(planning.setTargetDirectionReversed(lineId, false));
+        QVERIFY(!planning.pathPlanAvailable());
+        QCOMPARE(planning.trajectoryPoints(), 0);
+        QTest::qWait(250);
+        QVERIFY(!planning.pathPlanBusy());
+        QVERIFY(!planning.pathPlanAvailable());
+        QCOMPARE(planning.trajectoryPoints(), 0);
+    }
+
     void grindingTargetConfirmRuleAndHandoff() {
         BackendPointCloud surface;
         for (int y = 0; y < 100; ++y) for (int x = 0; x < 100; ++x)
@@ -3497,6 +3645,8 @@ curveRefreshHz: 30
                         QVERIFY(QMetaObject::invokeMethod(targetTab,"clicked"));
                         QCOMPARE(regionPage->property("rightTab").toInt(),2);
                         auto *targetPanel=window->findChild<QQuickItem *>("regionTargetPanel");QVERIFY(targetPanel&&targetPanel->isVisible());
+                        auto *pathPanel=window->findChild<QQuickItem *>("regionPathPanel");QVERIFY(pathPanel);
+                        auto *pathGenerate=window->findChild<QQuickItem *>("regionPathGenerate");QVERIFY(pathGenerate);
                         auto *commitFace=window->findChild<QQuickItem *>("regionCommitFace");QVERIFY(commitFace&&commitFace->isEnabled());
                         QVERIFY(QMetaObject::invokeMethod(commitFace,"clicked"));
                         QTRY_VERIFY(planning.targetCount()>0);

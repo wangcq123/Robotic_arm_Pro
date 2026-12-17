@@ -356,6 +356,7 @@ CMake 会补充当前用户 `anaconda3/envs/qt515`、`miniconda3/envs/qt515` 的
 | 2026-12-17 | V1.15.17 | 手动单轴步进与能力驱动控制：`robot.manual_control` 参数；RSI `stepJoint` 短轨迹校验/双击拒绝；EKI `requestEkiStep`/`requestEkiStop`/`ekiMotionBusy`；EKI 使能/禁用/复位按能力矩阵门禁与 QML 按钮；新增 RSI/EKI 步进与能力回归，`ctest` 5/5（125 通过、2 跳过） |
 | 2026-12-17 | V1.15.18 | EKI 工具/负载事务与读回：反馈 `<Tool>` 读回契约与模拟器；工具确认且读回一致后生效；拒绝/超时/读回不符/断连锁 UNKNOWN 并阻止运动准备，显式读回恢复；标定应用在 EKI 连接时走事务；新增协议/事务回归，`ctest` 5/5（127 通过、2 跳过） |
 | 2026-12-17 | V1.15.19 | 标定真实法兰来源/手眼配对与结果状态分离：法兰来源/会话/年龄追溯与过期拒绝，真实样本记录设备/工具/坐标版本/时间，手眼双方时间/设备/工具/坐标版本不匹配拒绝，手动/演示来源明示；`resultStatus` 与导出分离计算/保存/局部应用/设备确认/现场验收/来源且 `hardwareValidated=false` 恒定，EKI 设备确认要求工具事务 VERIFIED 且一致；QML 显示分离状态；新增回归，`ctest` 5/5（128 通过、2 跳过） |
+| 2026-12-17 | V1.16 | 打磨工艺路径生成（roadmap V1.16）：新增纯离线 `grinding_path_planner`（路径契约/批次复核/工具参数定位/面边界凹边孔洞孤岛/往复扫描/弧长重采样/线偏置多道/禁磨全段+足迹/四类段与过渡参数/曲面贴合与法向/局部正交姿态/去重指标与覆盖/有界保存恢复/锁定顺序优化）；`PlanningController` 异步路径、同源摘要/版本失效、仅预览恢复、彩色叠加预览与 QML 路径面板；新增 `tst_grinding_path` 与控制器回归，`ctest` 6/6（146 通过、2 跳过）；`openspec` 主规格合并并归档 change；不含基座姿态/关节/碰撞/真实下发，`hardwareValidated=false` |
 
 ## V1.6 修复验证与运行
 
@@ -420,6 +421,18 @@ ctest --test-dir build/qt515-priority-fixes --output-on-failure
 - 仅在机器人操作 `COMPLETED` 且周期读回与请求一致（≤1e-3）时更新 `toolFrame/toolLoad/toolVersion` 并标记 `VERIFIED`。机器人拒绝、指令超时、读回不一致/缺失或会话断开统一进入 `UNKNOWN`：保持旧值不冒充生效，阻止新的工具写入以及 RSI/EKI 运动准备；`acknowledgeToolReadback()` 仅能用当前有效周期读回显式恢复（无有效读回时拒绝）。
 - 设备标定页 TCP“应用”在 EKI 已同步时改走工具事务，未接受则报错且不本地假成功；离线未连接保持原演示骨架并标注演示。控制标签显示工具事务状态、工具版本与未知告警。
 - 回归：`tst_eki::protocolToolReadbackValidation`（读回编解码/缺字段/重复/越界）与 `tst_workflow::machineEkiToolTransactionReadbackAndUnknownLock`（确认读回生效、读回不符/机器人拒绝/反馈中断超时转未知、未知阻断 EKI/RSI 运动准备、显式恢复）；`ctest` 5/5（127 通过、2 跳过）。仍为离线 loopback，真实 EKI 机器人端工具槽位/读回与现场验收待确认。
+
+## 打磨工艺路径生成（V1.16，2026-12-17）
+
+- 新增 `include/sanding_ui/grinding_path_planner.h` / `sanding_ui/src/grinding_path_planner.cpp`：纯离线几何/契约计算，统一工件坐标系毫米，不依赖相机 SDK、QML 或设备通信，不生成基座位姿、关节路径或运动许可。
+- 路径契约：`GrindingPathPlan`/`GrindingPathSegment` 每段含批次摘要、目标、段号、类型（`approach/contact/retract/transition`）、`workpiece` 坐标系、毫米点列、单位法向/切向、接触局部正交 X/Y/Z 轴、`processRef=recipeId@version` 与版本；`validate()` 拒绝非有限值、非单位向量、非正交姿态、越界/畸形段和批次摘要不一致。
+- 批次与工具参数：`reviewTargetBatchForPathPlanning` 逐项阻断空/失效/未确认/演示/未审核自动候选/缺少所属面或带宽的批次；`PathToolParameters` 校验工具直径、有效宽度、边距、道数、重叠率 `[0,1)` 与配方版本，并定位字段；名义道距 = 有效宽度 ×（1-重叠率）。
+- 几何能力：面加工域网格提取外轮廓/内孔/凹边/孤岛（各自编号，不能闭合报 `BOUNDARY_GAP`）；按指定方向/起点生成交替往复扫描，换向段检查允许域；弧长重采样保留开线端点/尾段与闭线接缝连续无零长段；线目标按所属面局部法向偏置多道并记录方向/实际偏移，越界、退化或自交拒绝整批；禁磨区对全段及工具足迹做盒相交并记录违规区间；进退刀/转场显式分型，目标间/域外转场标记待避障，缺少有效过渡参数阻断；曲面接触点检查最近偏差/邻点下限/局部法向夹角，报告最大偏差与缺失位置并拆分去除跨空补线；切向退化定位失败点。
+- 指标与预览：按段累计点数/接触与空行长度；覆盖面覆盖率按工具有效足迹并集与目标面积去重计算（另报线有效弧长覆盖），分母无效标未知；未定时 `timeKnown=false`、`estimatedTimeSec=-1`，界面显示未知而非固定工时。`CameraController::setPointCloudColoredOverlay` 支持分色叠加：接触绿、进退刀黄、域内换向橙、待避障转场紫、问题段/问题位置红、法向蓝；旋转/平移/缩放不改变路径摘要。
+- 保存/恢复与顺序：`saveGrindingPathFile/loadGrindingPathFile` 有界原子读写并完整契约校验；控制器恢复要求当前确认批次与批次摘要/点云/标定/任务版本一致，否则拒绝且不替换当前数据；同源恢复只恢复离线预览并 `handoffAllowed=false`。`GrindingTarget.orderLocked` 支持锁定相对次序，`optimizeTargetOrder` 比较转场长度差，采纳后更新顺序并重新生成校验全部过渡。
+- 控制器与配置：`PlanningController` 新增 `generateTrajectory` 真实路径异步分支（无启用目标时保留明确 `demo` 模式）、`pathPlan/pathPlanStatus/pathPlanMode/pathPlanMetrics/pathPlanIssues/pathTimeKnown`、路径工具/边距/道数属性、取消、保存/恢复、顺序优化/采纳、锁定与扫描方向/起点接口；目标/参数/输入变化与切流调用递增请求号、取消并丢弃旧结果；`WorkflowController` 仅在本阶段路径可交接时推进，恢复预览与阻断结果不确认预检。`build/config/device.yaml` 新增 `sanding.effective_width_mm/edge_margin_mm/path_passes/path_recipe_id/path_recipe_version/path_approach_mm/path_retract_mm/path_clearance_mm/path_boundary_cell_mm/path_resample_step_mm/path_surface_tolerance_mm/path_normal_neighbor_radius_mm/path_max_normal_angle_deg/path_min_neighbors/path_snap_tolerance_mm/path_max_checks`，经 ConfigLoader/QSettings/环境变量覆盖与范围校验。
+- 界面：区域规划页“目标”标签新增离线路径面板（生成/取消、保存/恢复、顺序优化/采纳、状态、指标、问题摘要、顺序建议与离线边界提示）；轨迹仿真页在未定时显示 `--`。离线路径面板纳入三档布局回归。
+- 验证：新增 `tests/tst_grinding_path.cpp`（17 项纯离线回归：契约、批次、参数、边界、往复/起点、道距/残差、重采样、线偏置/自交、禁磨/足迹、四类段/过渡参数、稀疏带/法向突变、曲面贴合、局部帧、保存/篡改、锁定顺序、验收集/取消/预算）及 `tst_workflow::grindingPathPlanningControllerFlow`（异步生成/预览摘要稳定/保存恢复仅预览/跨版本拒绝/顺序采纳重验/规划中编辑丢弃旧结果）；`ctest` 6/6（146 通过、2 跳过），`qmllint` 与 `openspec validate --all --strict` 通过。限制：不含基座位姿、关节可达性/碰撞避障、轨迹定时、真实机器人下发与现场验收，`hardwareValidated=false`。
 
 ## 标定真实法兰来源、手眼配对与结果状态分离（V1.15.19，2026-12-17）
 

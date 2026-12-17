@@ -63,6 +63,23 @@ sanding:
   sanding_speed_mm_s: 80.0
   tool_tilt_deg: 5.0
   normal_offset_mm: 0.0
+  # V1.16 离线打磨工艺路径生成（工件局部接触路径，不含关节/运动许可）
+  effective_width_mm: 10.0       # 有效打磨宽度；名义道距 = 有效宽度 × (1 - overlap_ratio)
+  edge_margin_mm: 0.0            # 路径中心距加工域边界最小边距
+  path_passes: 1                 # 工艺道数
+  path_recipe_id: "path-default"
+  path_recipe_version: "grinding-path-recipe-v1"
+  path_approach_mm: 5.0          # 进刀沿法向距离
+  path_retract_mm: 5.0           # 退刀沿法向距离
+  path_clearance_mm: 10.0        # 转场安全间隙参数（缺失/非正阻断交接）
+  path_boundary_cell_mm: 1.0     # 边界/覆盖估计网格边长
+  path_resample_step_mm: 1.0     # 线弧长重采样步长
+  path_surface_tolerance_mm: 2.0 # 曲面支持贴合容差
+  path_normal_neighbor_radius_mm: 3.0
+  path_max_normal_angle_deg: 45.0
+  path_min_neighbors: 3
+  path_snap_tolerance_mm: 2.0
+  path_max_checks: 50000000
 calibration:
   tcp:
     min_samples: 4

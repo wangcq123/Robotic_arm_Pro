@@ -537,7 +537,14 @@ namespace sanding_ui
     }
     void CameraController::setPointCloudOverlay(std::vector<std::array<double,6>> lines) {
         if (lines.size() > 20000) lines.resize(20000);
-        m_overlay = std::make_shared<const std::vector<std::array<double,6>>>(std::move(lines)); renderPointCloudPreview();
+        std::vector<std::array<double,9>> colored;
+        colored.reserve(lines.size());
+        for (const auto &l : lines) colored.push_back({{l[0],l[1],l[2],l[3],l[4],l[5],245.0/255.0,185.0/255.0,70.0/255.0}});
+        setPointCloudColoredOverlay(std::move(colored));
+    }
+    void CameraController::setPointCloudColoredOverlay(std::vector<std::array<double,9>> lines) {
+        if (lines.size() > 40000) lines.resize(40000);
+        m_overlay = std::make_shared<const std::vector<std::array<double,9>>>(std::move(lines)); renderPointCloudPreview();
     }
     void CameraController::panPointCloud(double dx, double dy) {
         if (!m_pointCloudView || !std::isfinite(dx) || !std::isfinite(dy)) return;
@@ -1225,7 +1232,7 @@ namespace sanding_ui
         int cacheLimit, int drawLimit, double yaw, double pitch, double zoom, qreal pointSize,
         bool interactive, quint64 epoch, const std::shared_ptr<std::atomic_bool> &cancel,
         std::shared_ptr<const BackendPointCloud> fit, std::shared_ptr<const BackendPointCloud> compare,
-        std::shared_ptr<const std::vector<std::array<double,6>>> overlay, double panX, double panY, QSize viewport,
+        std::shared_ptr<const std::vector<std::array<double,9>>> overlay, double panX, double panY, QSize viewport,
         double pickDepthToleranceMm, int maxPickPixels)
     {
         auto result = std::make_shared<PreviewResult>();
@@ -1344,8 +1351,7 @@ namespace sanding_ui
             {
                 QPainter painter(&image);
                 if(compare){painter.setPen(QColor(130,145,155,110));const size_t stride=std::max<size_t>(1,(compare->xyz.size()/3+drawLimit-1)/drawLimit);for(size_t i=0;i<compare->xyz.size()/3;i+=stride){if((i&1023)==0)checkCancelled();const auto *p=compare->xyz.data()+i*3;if(std::isfinite(p[0])&&std::isfinite(p[1])&&std::isfinite(p[2]))painter.drawPoint(screen(p[0],p[1],p[2]));}}
-                painter.setPen(QColor(245,185,70));
-                if(overlay)for(size_t i=0;i<overlay->size();++i){if((i&255)==0)checkCancelled();const auto &l=overlay->at(i);painter.drawLine(screen(l[0],l[1],l[2]),screen(l[3],l[4],l[5]));}
+                if(overlay)for(size_t i=0;i<overlay->size();++i){if((i&255)==0)checkCancelled();const auto &l=overlay->at(i);painter.setPen(QColor::fromRgbF(qBound(0.0,l[6],1.0),qBound(0.0,l[7],1.0),qBound(0.0,l[8],1.0)));painter.drawLine(screen(l[0],l[1],l[2]),screen(l[3],l[4],l[5]));}
             }
             checkCancelled();
             QByteArray png; QBuffer buffer(&png); buffer.open(QIODevice::WriteOnly);

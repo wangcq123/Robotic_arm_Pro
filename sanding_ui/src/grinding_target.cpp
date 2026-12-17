@@ -327,6 +327,7 @@ QVariantMap GrindingTarget::toVariant() const {
     map.insert(QStringLiteral("state"), grindingTargetStateName(state));
     map.insert(QStringLiteral("enabled"), enabled);
     map.insert(QStringLiteral("order"), order);
+    map.insert(QStringLiteral("orderLocked"), orderLocked);
     map.insert(QStringLiteral("context"), context.toVariant());
     map.insert(QStringLiteral("selectionMode"), selectionMode);
     map.insert(QStringLiteral("source"), source);
@@ -389,6 +390,7 @@ bool GrindingTarget::fromVariant(const QVariantMap &value, GrindingTarget &targe
     parsed.enabled = value.value(QStringLiteral("enabled"), true).toBool();
     bool ok = false;
     parsed.order = variantInt(value, QStringLiteral("order"), 0, ok);
+    parsed.orderLocked = value.value(QStringLiteral("orderLocked"), false).toBool();
     if (!ok) { error = QStringLiteral("目标顺序非法"); return false; }
     if (!GeometryContext::fromVariant(value.value(QStringLiteral("context")).toMap(), parsed.context, error))
         return false;

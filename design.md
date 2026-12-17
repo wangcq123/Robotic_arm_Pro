@@ -361,6 +361,7 @@ Qt 查找修复（V1.2.1）：在 find_package 前清除 `Qt5<组件>_DIR` 缓�
 | 2026-12-17 | V1.15.17 | 双协议单轴步进与能力驱动控制：`robot.manual_control` 参数；RSI `stepJoint` 单轴短轨迹/软限位/速度校验/双击拒绝；EKI `requestEkiStep`/`ekiMotionBusy`/`requestEkiStop`；EKI 使能/禁用/复位按机器人能力矩阵门禁与 QML 停止/EKI 复位按钮；新增 RSI/EKI 步进与能力回归，`ctest` 5/5（125 通过、2 跳过） |
 | 2026-12-17 | V1.15.18 | EKI 工具/负载事务与读回：反馈 `<Tool>` 读回契约与模拟器应用/覆盖；`requestToolTransaction` 仅确认且读回一致后生效，失败/超时/读回不符/断连锁 UNKNOWN 并阻止 RSI/EKI 运动准备，显式读回恢复；标定应用在 EKI 连接时走事务；新增协议与事务回归，`ctest` 5/5（127 通过、2 跳过） |
 | 2026-12-17 | V1.15.19 | 标定真实法兰来源/手眼配对与结果状态分离：法兰来源/会话/年龄追溯与过期拒绝，真实样本记录设备/工具/坐标版本/时间，手眼时间偏差及设备/工具/坐标版本不匹配拒绝，手动/演示来源明示；`resultStatus`/导出分离计算/保存/局部应用/设备确认/现场验收/来源且 `hardwareValidated=false` 恒定，EKI 确认需工具事务 VERIFIED 且一致；QML 结果卡显示分离状态；新增来源/配对/状态回归，`ctest` 5/5（128 通过、2 跳过） |
+| 2026-12-17 | V1.16 | 打磨工艺路径生成：新增 `grinding_path_planner` 纯离线模块与 `tst_grinding_path`；`PlanningController` 异步分支（无目标明确 demo）、请求号/取消丢弃旧结果、路径工具/扫描方向/起点配置、彩色叠加预览、保存/恢复仅预览、锁定顺序优化；`WorkflowController` 阻断恢复预览与不可交接路径；QML 路径面板/未知工时；主规格合并归档；`ctest` 6/6（146 通过、2 跳过） |
 
 ## V1.6 联锁与数据可信度
 
@@ -407,6 +408,17 @@ Qt 查找修复（V1.2.1）：在 find_package 前清除 `Qt5<组件>_DIR` 缓�
 - 标定追溯、配对与状态分离（V1.15.19）：`MachineController` 记录法兰来源/会话/单调年龄并在 `flangePose` 暴露；`CalibrationController::addSample` 拒绝关节/合成/手动/演示来源与过期反馈（`calibration.hand_eye.flange_max_age_ms`），真实样本记录设备、会话、工具版本、坐标版本、采集时间与法兰年龄；手眼配对校验目标时间戳与容差（`calibration.hand_eye.pair_max_skew_ms`）及会话内设备/工具/坐标版本一致性，`setTargetPoseMeta` 设置相机来源/会话/坐标版本，手动/演示样本显式标记来源。`resultStatus`、`saved`、`deviceConfirmed`、`resultSource` 分别表达计算/保存/局部应用/设备确认/现场验收/来源；导出 JSON 记录来源并保持 `fieldAccepted=false`、`hardwareValidated=false`；TCP 设备确认仅当结果已应用、EKI 工具事务 `VERIFIED` 且工具位姿/负载一致；QML 结果卡显示分离状态。新增 `calibrationTraceabilityPairingAndStatus` 与 EKI 事务工具版本一致性回归。
 
 未完成：现场 RSI 版本/修正语义/安全输入来源核实、机器人端工程、目标机时序与真实运动试验（P0/P5/P6）；真实设备配对与现场验收记录/阶段 6 现场验收仍待实施。
+
+## 打磨工艺路径生成（V1.16，2026-12-17）
+
+输入为已确认的目标批次（`ConfirmedTargetBundle`）与非空处理点云；输出为工件局部坐标（`workpiece`，mm）的离线接触路径及显式 `approach/contact/retract/transition` 段，不含基座位姿、KR210 关节逆解/可达性、碰撞避障或机器人下发，`hardwareValidated=false`。
+
+- **纯离线模块**：`grinding_path_planner` 提供契约与算法。批次复核逐项列出阻断原因（空/失效/未确认/演示/未审核候选/线缺面或带宽/上下文不一致）；工具参数（工具直径、有效宽度、边距、道数、重叠率 `[0,1)`、配方 ID/版本）非法时定位字段，合法值随 `processRef=recipeId@version` 写入每段。
+- **几何流水线**：面目标投影到工件拟合平面网格，连通分量 + 有向边追踪提取外轮廓/内孔/孤岛（独立编号，未闭合报 `BOUNDARY_GAP`）；按指定方向/起点以名义道距 = 有效宽度 ×(1-重叠率) 生成交替往复扫描，换向段检查允许域；线目标弧长重采样（开线保留端点/尾段、闭线接缝连续无零长段）后沿所属面局部法向偏置多道，记录道次/方向/实际偏移，越界、退化或自交拒绝整批；全段及工具足迹与禁磨盒相交记录 `FORBIDDEN_ZONE` 与样本区间；进退刀与转场显式分型，目标间/域外转场标记待避障，过渡参数非法阻断；接触点通过有界空间索引检查最近支持偏差、邻点下限与局部 PCA 法向夹角，报告 `SURFACE_GAP/SURFACE_SPARSE/NORMAL_DISCONTINUITY` 最大偏差与位置并拆分去除不支持点（不跨空补线）；局部正交参考系 Z=法向、X=去法向分量前进方向、Y=Z×X，切向退化定位失败点。
+- **指标与预览**：按段累计点数/接触与空行长度；面覆盖率按有效足迹并集覆盖网格单元/目标面积去重统计，线另报有效弧长覆盖，分母无效保持未知；未定时 `timeKnown=false`、`estimatedTimeSec=-1`，界面不显示固定工时。`CameraController::setPointCloudColoredOverlay` 支持分色叠加（接触/进退/换向/待避障/问题/法向），旋转缩放平移只重投影，不改变路径摘要。
+- **控制器与线程**：`PlanningController::generateTrajectory` 在存在启用目标时要求 `acceptedBundleValid`，构建 `PathPlanningRequest`（配置 `sanding.effective_width_mm/edge_margin_mm/path_passes/path_*` 经 ConfigLoader 范围校验），使用 `QtConcurrent::run` + `QFutureWatcher<GrindingPathPlan>` 提交；请求号+取消令牌保证目标/输入/参数变化或清空时旧结果丢弃；成功且 `handoffAllowed` 才发布指标并推进工作流，问题结果保留用于预览/定位但不交接；无启用目标保留明确 `demo` 数值。保存/恢复需当前确认批次仍有效且批次摘要/点云/标定/任务版本一致，恢复标记 `restoredForPreviewOnly=true`、`handoffAllowed=false` 仅离线预览，不恢复确认/运动许可；`WorkflowController` 拒绝确认恢复预览或存在阻断项的路径。
+- **顺序优化与配置**：`GrindingTarget.orderLocked` 持久化锁定约束；`optimizeTargetOrder` 在锁定相对次序下比较转场长度，控制器采纳后更新目标与确认批次顺序并重新生成校验全部过渡。`device.yaml` 新增路径工具/过渡/网格/贴合/预算参数，保持离线默认安全。
+- **验证**：`tests/tst_grinding_path.cpp` 17 项纯离线回归与 `tst_workflow::grindingPathPlanningControllerFlow`（异步生成、预览摘要稳定、保存恢复仅预览、跨版本拒绝、顺序采纳重验、规划中编辑丢弃旧结果）；`ctest` 6/6（146 通过、2 跳过），`qmllint` 通过。未决项：基座系姿态与关节逆解（V1.17/V1.18）、碰撞避障（V1.19）、定时与三维预检（V1.20）、真实机器人非接触/接触加工与现场验收（V1.21+）仍待后续阶段。
 
 ## 结构光点云处理（V1.14，2026-11-05）
 

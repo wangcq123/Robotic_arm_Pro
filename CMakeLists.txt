@@ -86,6 +86,7 @@ set(UI_HEADERS
     ${UI_INCLUDE_DIR}/sanding_ui/perception_controller.h
     ${UI_INCLUDE_DIR}/sanding_ui/point_cloud_processing.h
     ${UI_INCLUDE_DIR}/sanding_ui/grinding_target.h
+    ${UI_INCLUDE_DIR}/sanding_ui/grinding_path_planner.h
     ${UI_INCLUDE_DIR}/sanding_ui/planning_controller.h
     ${UI_INCLUDE_DIR}/sanding_ui/force_controller.h
     ${UI_INCLUDE_DIR}/sanding_ui/execution_controller.h
@@ -115,6 +116,7 @@ set(UI_SOURCES
     ${UI_SOURCE_DIR}/src/perception_inspection.cpp
     ${UI_SOURCE_DIR}/src/point_cloud_processing.cpp
     ${UI_SOURCE_DIR}/src/grinding_target.cpp
+    ${UI_SOURCE_DIR}/src/grinding_path_planner.cpp
     ${UI_SOURCE_DIR}/src/point_cloud_inspection.cpp
     ${UI_SOURCE_DIR}/src/point_cloud_io.cpp
     ${UI_SOURCE_DIR}/src/planning_controller.cpp
@@ -302,6 +304,19 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME grinding_target COMMAND tst_grinding_target)
     set_tests_properties(grinding_target PROPERTIES TIMEOUT 120)
+
+    # 打磨工艺路径纯离线规划回归，不依赖相机/UI/SDK。
+    add_executable(tst_grinding_path tests/tst_grinding_path.cpp
+        ${UI_SOURCE_DIR}/src/grinding_target.cpp
+        ${UI_SOURCE_DIR}/src/grinding_path_planner.cpp)
+    target_include_directories(tst_grinding_path PRIVATE ${UI_INCLUDE_DIR})
+    target_link_libraries(tst_grinding_path PRIVATE Qt5::Core Qt5::Test)
+    if(EXISTS "${QT_RUNTIME_LIBRARY_DIR}/libstdc++.so.6")
+        target_link_libraries(tst_grinding_path PRIVATE "${QT_RUNTIME_LIBRARY_DIR}/libstdc++.so.6")
+        target_link_options(tst_grinding_path PRIVATE "-Wl,--disable-new-dtags")
+    endif()
+    add_test(NAME grinding_path COMMAND tst_grinding_path)
+    set_tests_properties(grinding_path PROPERTIES TIMEOUT 120)
 
     # 不依赖相机 SDK 的 RSI 离线回归测试。
     add_executable(tst_rsi tests/tst_rsi.cpp)

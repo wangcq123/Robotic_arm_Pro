@@ -1,6 +1,6 @@
 # 免示教打磨开发计划 V1.16–V1.23
 
-2026-12-17 · 规划基线 V1.15.19 · 八项变更均待开发。版本表示建议顺序，未承诺工期。此次仅新增提案、设计、任务和规格增量，不变更主规格或运行行为。
+2026-12-17 · 规划基线 V1.15.19 · V1.16 已实施、主规格合并并归档（离线软件验证，不含基座姿态/关节/避障/真实下发）；V1.17–V1.23 待开发。版本表示建议顺序，未承诺工期。
 
 ## 里程碑与交接
 
@@ -8,7 +8,7 @@
 
 |阶段|交付物|任务|行为规格|
 |---|---|---|---|
-|[V1.16 打磨工艺路径生成](changes/implement-grinding-process-path-planning/proposal.md)|工件局部接触路径|[任务清单](changes/implement-grinding-process-path-planning/tasks.md)|[grinding-process-path](changes/implement-grinding-process-path-planning/specs/grinding-process-path/spec.md)|
+|[V1.16 打磨工艺路径生成（已实施归档）](../specs/grinding-process-path/spec.md)|工件局部接触路径|已归档（离线验证，`hardwareValidated=false`）|[grinding-process-path](../specs/grinding-process-path/spec.md)|
 |[V1.17 工件定位与工具姿态](changes/establish-grinding-tool-poses/proposal.md)|基座系 TCP 与法兰位姿序列|[任务清单](changes/establish-grinding-tool-poses/tasks.md)|[grinding-tool-poses](changes/establish-grinding-tool-poses/specs/grinding-tool-poses/spec.md)|
 |[V1.18 机械臂连续运动学](changes/solve-kr210-joint-paths/proposal.md)|未定时六轴路径|[任务清单](changes/solve-kr210-joint-paths/tasks.md)|[kr210-joint-path](changes/solve-kr210-joint-paths/specs/kr210-joint-path/spec.md)|
 |[V1.19 碰撞检测与空行程避障](changes/validate-grinding-collisions/proposal.md)|经几何复核的关节路径|[任务清单](changes/validate-grinding-collisions/tasks.md)|[grinding-collision-check](changes/validate-grinding-collisions/specs/grinding-collision-check/spec.md)|
