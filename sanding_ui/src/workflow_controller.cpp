@@ -103,6 +103,13 @@ namespace sanding_ui
             setMessage(QStringLiteral("离线路径未通过（%1）：%2").arg(code, message));
             emit stateChanged();
         } });
+        connect(planning, &PlanningController::workpiecePoseInvalidated, this, [this](const QString &reason)
+                {
+        m_trajectoryPending = false;
+        m_execution->setDemoPrepared(false);
+        for (int i = 3; i < 7; ++i) m_done[i] = false;
+        setMessage(QStringLiteral("工件定位/基座版本变化，已撤销工具位姿及下游确认，需重新定位：") + reason);
+        emit stateChanged(); });
         connect(planning, &PlanningController::pathPlanRestoredForPreview, this, [this]
                 {
         m_trajectoryPending = false;

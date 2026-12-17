@@ -80,6 +80,18 @@ sanding:
   path_min_neighbors: 3
   path_snap_tolerance_mm: 2.0
   path_max_checks: 50000000
+  # V1.17 工件定位与工具姿态（基座系离线 TCP/法兰序列，不下发机器人）
+  tool_pose_tilt_deg: 5.0          # 工具相对接触法向倾角
+  tool_pose_offset_mm: 50.0        # 工具偏置（接触点到 TCP）
+  tool_pose_wear_mm: 0.0           # 磨损补偿
+  tool_pose_wear_version: "wear-v1"
+  tool_pose_recipe_id: "tool-pose-default"
+  tool_pose_recipe_version: "tool-pose-recipe-v1"
+  tool_pose_max_contact_error_mm: 0.5
+  tool_pose_max_jump_deg: 20.0
+  tool_pose_angular_convention: "KUKA_ABC_ZYX"
+  tool_pose_max_roundtrip_error_deg: 0.01
+  workpiece_max_residual_mm: 0.5   # 夹具定位残差阈值，越限需重新定位
 calibration:
   tcp:
     min_samples: 4

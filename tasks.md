@@ -379,3 +379,12 @@ V1.4.1：修复标定对话框首次打开时步骤面板塌缩/内容溢出，�
 - [x] 测试：新增 `tst_grinding_path` 17 项与 `tst_workflow::grindingPathPlanningControllerFlow`；`ctest` 6/6（146 通过、2 跳过）；`qmllint`、`openspec validate --all --strict` 通过。
 - [x] 文档同步并合并主规格 `openspec/specs/grinding-process-path/spec.md`、归档 change。
 - [ ] 后续阶段：V1.17 工件定位/工具姿态、V1.18 KR210 连续运动学、V1.19 碰撞避障、V1.20 定时预检、V1.21–V1.23 现场相关与非接触/接触验收（roadmap 独立 change）。
+
+
+## V1.17 工件定位与工具姿态（roadmap V1.17，2026-12-17）
+
+- [x] 新增 `grinding_tool_poses` 纯离线模块：`RigidPose` 方向/单位/正交校验、双安装坐标链正反变换与独立基准点误差、标定来源（手眼/法兰/相机/夹具/TCP）缺失与时间失配/四点法缺姿态不零旋转补齐、工具几何倾角/偏置/磨损版本补偿与反算接触点误差/姿态跳变段号、控制柜角显式约定往返实际旋转误差/奇异边界/四元数连续、工件移动残差/基座版本监测与历史复用拒绝。
+- [x] `PlanningController` 接入异步工具位姿生成：路径摘要/工件定位/基座版本绑定、请求号+取消丢弃旧结果、路径/标定/定位变化撤销结果、工件定位监测与残差越限/基座版本变化要求重新定位；`WorkflowController` 接收 `workpiecePoseInvalidated` 撤销步骤 3+ 下游确认；`build/config/device.yaml` 新增 `sanding.tool_pose_*` 与 `workpiece_max_residual_mm`。
+- [x] 测试：新增 `tst_grinding_tool_poses` 7 项与 `tst_workflow::grindingPathPlanningControllerFlow` V1.17 段（残差/基座版本失效、工具位姿生成与复用、标定变化、计算中丢弃旧结果）；`ctest` 7/7（153 通过、2 跳过），`qmllint` 通过。
+- [x] 文档同步并合并主规格 `openspec/specs/grinding-tool-poses/spec.md`、归档 change。
+- [ ] 后续阶段：V1.18 KR210 连续运动学、V1.19 碰撞避障、V1.20 轨迹定时三维预检、V1.21–V1.23 现场相关/力控主轴执行/质检追溯；自动多视角与通用 CAD 配准保持独立后续议题。

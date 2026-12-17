@@ -362,6 +362,7 @@ Qt 查找修复（V1.2.1）：在 find_package 前清除 `Qt5<组件>_DIR` 缓�
 | 2026-12-17 | V1.15.18 | EKI 工具/负载事务与读回：反馈 `<Tool>` 读回契约与模拟器应用/覆盖；`requestToolTransaction` 仅确认且读回一致后生效，失败/超时/读回不符/断连锁 UNKNOWN 并阻止 RSI/EKI 运动准备，显式读回恢复；标定应用在 EKI 连接时走事务；新增协议与事务回归，`ctest` 5/5（127 通过、2 跳过） |
 | 2026-12-17 | V1.15.19 | 标定真实法兰来源/手眼配对与结果状态分离：法兰来源/会话/年龄追溯与过期拒绝，真实样本记录设备/工具/坐标版本/时间，手眼时间偏差及设备/工具/坐标版本不匹配拒绝，手动/演示来源明示；`resultStatus`/导出分离计算/保存/局部应用/设备确认/现场验收/来源且 `hardwareValidated=false` 恒定，EKI 确认需工具事务 VERIFIED 且一致；QML 结果卡显示分离状态；新增来源/配对/状态回归，`ctest` 5/5（128 通过、2 跳过） |
 | 2026-12-17 | V1.16 | 打磨工艺路径生成：新增 `grinding_path_planner` 纯离线模块与 `tst_grinding_path`；`PlanningController` 异步分支（无目标明确 demo）、请求号/取消丢弃旧结果、路径工具/扫描方向/起点配置、彩色叠加预览、保存/恢复仅预览、锁定顺序优化；`WorkflowController` 阻断恢复预览与不可交接路径；QML 路径面板/未知工时；主规格合并归档；`ctest` 6/6（146 通过、2 跳过） |
+| 2026-12-17 | V1.17 | 工件定位与工具姿态（roadmap V1.17）：新增 `grinding_tool_poses` 纯离线模块（`RigidPose` 方向/单位/正交校验、双安装坐标链正反变换与基准点误差、标定来源缺失/时间失配/四点法缺姿态不零旋转补齐、工具几何倾角/偏置/磨损补偿与反算接触点及姿态跳变段号、显式约定控制柜姿态往返实际旋转误差与奇异边界/连续四元数、工件移动残差/基座版本监测与历史复用拒绝）；`PlanningController` 异步工具位姿/同源置信/过期结果丢弃/工件定位与标定失效；Workflow 撤销下游确认；新增 `tst_grinding_tool_poses` 7 项与控制器回归，`ctest` 7/7（153 通过、2 跳过）；主规格合并并归档；不含多视角/CAD 配准/真实下发，`hardwareValidated=false` |
 
 ## V1.6 联锁与数据可信度
 
@@ -419,6 +420,11 @@ Qt 查找修复（V1.2.1）：在 find_package 前清除 `Qt5<组件>_DIR` 缓�
 - **控制器与线程**：`PlanningController::generateTrajectory` 在存在启用目标时要求 `acceptedBundleValid`，构建 `PathPlanningRequest`（配置 `sanding.effective_width_mm/edge_margin_mm/path_passes/path_*` 经 ConfigLoader 范围校验），使用 `QtConcurrent::run` + `QFutureWatcher<GrindingPathPlan>` 提交；请求号+取消令牌保证目标/输入/参数变化或清空时旧结果丢弃；成功且 `handoffAllowed` 才发布指标并推进工作流，问题结果保留用于预览/定位但不交接；无启用目标保留明确 `demo` 数值。保存/恢复需当前确认批次仍有效且批次摘要/点云/标定/任务版本一致，恢复标记 `restoredForPreviewOnly=true`、`handoffAllowed=false` 仅离线预览，不恢复确认/运动许可；`WorkflowController` 拒绝确认恢复预览或存在阻断项的路径。
 - **顺序优化与配置**：`GrindingTarget.orderLocked` 持久化锁定约束；`optimizeTargetOrder` 在锁定相对次序下比较转场长度，控制器采纳后更新目标与确认批次顺序并重新生成校验全部过渡。`device.yaml` 新增路径工具/过渡/网格/贴合/预算参数，保持离线默认安全。
 - **验证**：`tests/tst_grinding_path.cpp` 17 项纯离线回归与 `tst_workflow::grindingPathPlanningControllerFlow`（异步生成、预览摘要稳定、保存恢复仅预览、跨版本拒绝、顺序采纳重验、规划中编辑丢弃旧结果）；`ctest` 6/6（146 通过、2 跳过），`qmllint` 通过。未决项：基座系姿态与关节逆解（V1.17/V1.18）、碰撞避障（V1.19）、定时与三维预检（V1.20）、真实机器人非接触/接触加工与现场验收（V1.21+）仍待后续阶段。
+
+## 工件定位与工具姿态（V1.17，2026-12-17）
+
+- 纯离线模块 `grinding_tool_poses`：所有变换以 `RigidPose`（`fromFrame→toFrame`、`mm`、有限正交旋转 det=+1）显式表达；坐标链验证分别支持 `eye_to_hand` 固定外参与 `eye_in_hand` 采集时法兰+手眼外参，校验独立基准点误差与正反往返误差，缺单位/方向拒绝；标定来源复核列出手眼/法兰/相机目标/夹具/TCP 缺失、时间失配、误差超限与四点法仅位置 `TCP_ORIENTATION_MISSING`，不零旋转补齐；工具几何按倾角/工具偏置/磨损版本构造接触系工具变换，计算 `T_base_tcp = T_base_work × T_work_contact × T_contact_tcp` 与 `T_base_flange = T_base_tcp × inverse(T_tcp_flange)`，反算接触点误差超限报 `CONTACT_INVERSE_ERROR`，相邻实际旋转跳变超限报 `POSE_JUMP` 并带段号；控制柜角转换要求显式 `KUKA_ABC_ZYX` 约定并比较往返实际旋转误差，奇异边界拒绝；`WorkpiecePoseMonitor` 监测残差/基座版本/定位变化并在越限时失效与拒绝历史复用。
+- 控制器/工作流：`PlanningController::generateToolPoses` 在路径可交接且工件定位有效时后台异步计算，结果绑定路径摘要与基座版本，路径/目标/参数/标定或工件定位变化撤销工具位姿与下游；`setWorkpiecePose` 经监测更新，越限/基座版本变更发出 `workpiecePoseInvalidated`，`WorkflowController` 撤销步骤 3+ 并提示重新定位。配置项 `sanding.tool_pose_*` 与 `workpiece_max_residual_mm` 由 ConfigLoader 校验。验证：`tst_grinding_tool_poses` 7 项 + 控制器集成，`ctest` 7/7（153 通过、2 跳过）。未决项：自动多视角/CAD 配准、现场夹具与基座版本来源、真实机器人下发/验收仍待后续阶段。
 
 ## 结构光点云处理（V1.14，2026-11-05）
 

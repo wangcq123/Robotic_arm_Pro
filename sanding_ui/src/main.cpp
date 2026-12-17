@@ -82,6 +82,9 @@ int main(int argc, char *argv[])
     perceptionCtrl->setRecipeManager(recipeMgr);
     // 标定应用/失效与相机品牌变化撤销离线坐标确认；不产生真实运动许可。
     QObject::connect(calibrationCtrl, &CalibrationController::stateChanged, perceptionCtrl, &PerceptionController::invalidateCalibration);
+    QObject::connect(calibrationCtrl, &CalibrationController::stateChanged, planningCtrl, [planningCtrl] {
+        planningCtrl->invalidateToolPoses(QStringLiteral("标定/设备状态变化，需重新生成工具位姿"));
+    });
     QObject::connect(cameraCtrl, &CameraController::vendorChanged, perceptionCtrl, &PerceptionController::invalidateCalibration);
     auto *workflow = new WorkflowController(cameraCtrl, perceptionCtrl, planningCtrl,
                                              executionCtrl, safetyCtrl, taskMgr, &app);

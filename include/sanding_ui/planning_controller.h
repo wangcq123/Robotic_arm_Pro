@@ -17,6 +17,7 @@
 #include <vector>
 #include "sanding_ui/grinding_target.h"
 #include "sanding_ui/grinding_path_planner.h"
+#include "sanding_ui/grinding_tool_poses.h"
 
 namespace sanding_ui {
 class PerceptionController;
@@ -105,6 +106,16 @@ class PlanningController : public QObject
     Q_PROPERTY(double pathEdgeMarginMm READ pathEdgeMarginMm WRITE setPathEdgeMarginMm NOTIFY pathPlanChanged)
     Q_PROPERTY(int pathPasses READ pathPasses WRITE setPathPasses NOTIFY pathPlanChanged)
     Q_PROPERTY(QVariantMap targetOrderSuggestion READ targetOrderSuggestion NOTIFY pathPlanChanged)
+    // ── V1.17 工件定位与工具姿态（基座系 TCP/法兰离线序列）──
+    Q_PROPERTY(QVariantMap toolPosePlan READ toolPosePlan NOTIFY toolPoseChanged)
+    Q_PROPERTY(bool toolPoseBusy READ toolPoseBusy NOTIFY toolPoseChanged)
+    Q_PROPERTY(bool toolPoseAvailable READ toolPoseAvailable NOTIFY toolPoseChanged)
+    Q_PROPERTY(QString toolPoseStatus READ toolPoseStatus NOTIFY toolPoseChanged)
+    Q_PROPERTY(QVariantList toolPoseIssues READ toolPoseIssues NOTIFY toolPoseChanged)
+    Q_PROPERTY(QVariantMap toolPoseMetrics READ toolPoseMetrics NOTIFY toolPoseChanged)
+    Q_PROPERTY(bool toolPoseHandoffAllowed READ toolPoseHandoffAllowed NOTIFY toolPoseChanged)
+    Q_PROPERTY(bool workpiecePoseValid READ workpiecePoseValid NOTIFY toolPoseChanged)
+    Q_PROPERTY(QString workpiecePoseReason READ workpiecePoseReason NOTIFY toolPoseChanged)
 public:
     void setPerceptionController(PerceptionController *perception);
     void setCameraController(CameraController *camera);
@@ -250,6 +261,25 @@ public:
     Q_INVOKABLE void clearPathScanDirection();
     Q_INVOKABLE bool setPathStartPoint(double x, double y, double z);
     Q_INVOKABLE void clearPathStartPoint();
+    // V1.17 工具位姿/工件移动监测接口
+    QVariantMap toolPosePlan() const;
+    bool toolPoseBusy() const { return m_toolPoseBusy; }
+    bool toolPoseAvailable() const { return m_hasToolPosePlan; }
+    QString toolPoseStatus() const { return m_toolPoseStatus; }
+    QVariantList toolPoseIssues() const;
+    QVariantMap toolPoseMetrics() const;
+    bool toolPoseHandoffAllowed() const { return m_hasToolPosePlan && m_toolPosePlan.handoffAllowed; }
+    bool workpiecePoseValid() const { return m_workpieceMonitor.hasValidPose; }
+    QString workpiecePoseReason() const { return m_workpieceMonitor.invalidReason; }
+    Q_INVOKABLE bool generateToolPoses();
+    Q_INVOKABLE void cancelToolPosePlanning();
+    Q_INVOKABLE void invalidateToolPoses(const QString &reason = QString());
+    Q_INVOKABLE bool setWorkpiecePose(double x, double y, double z, double a, double b, double c,
+                                      double residualMm, const QString &baseVersion);
+    Q_INVOKABLE bool setToolPoseTcpToFlange(double x, double y, double z, double a, double b, double c);
+    /** @brief 配置工具位姿阈值/控制柜角约定（经字段校验；变更使旧工具位姿失效）。 */
+    Q_INVOKABLE bool setToolPoseLimits(double maxContactErrorMm, double maxPoseJumpDeg,
+                                       double maxRoundTripErrorDeg, const QString &angularConvention);
     explicit PlanningController(QObject *parent = nullptr);
 
 /** @brief 获取路径类型 */
@@ -333,6 +363,9 @@ signals:
     void pathPlanChanged();
     void pathPlanningFinished(bool ok, const QString &code, const QString &message);
     void pathPlanRestoredForPreview();
+    void toolPoseChanged();
+    void toolPoseFinished(bool ok, const QString &code, const QString &message);
+    void workpiecePoseInvalidated(const QString &reason);
 
 private:
     enum class SelectionTool { Browse, Roi, FaceRect, FacePolygon, FaceSeed, LineManual };
@@ -363,6 +396,7 @@ private:
     bool validateBundleForCurrent(const ConfirmedTargetBundle &bundle, QString &reason) const;
     void syncRuleAndConfirmation();
     void handlePathPlanningFinished();
+    void handleToolPoseFinished();
     void invalidatePathPlan(const QString &reason);
     void updatePathPreviewOverlay();
     PathPlanningRequest buildPathRequest() const;
@@ -462,6 +496,21 @@ private:
     quint64 m_pathActiveRequestId = 0;
     std::shared_ptr<std::atomic_bool> m_pathCancel;
     QFutureWatcher<GrindingPathPlan> m_pathWatcher;
+    // V1.17 工具位姿运行态（离线，不含机器人指令/现场验收）
+    ToolGeometryParameters m_toolPoseTool;
+    RigidPose m_toolPoseBaseToWorkpiece = RigidPose::identity(QStringLiteral("workpiece"), QStringLiteral("base"));
+    RigidPose m_toolPoseTcpToFlange = RigidPose::identity(QStringLiteral("tcp"), QStringLiteral("flange"));
+    QString m_toolPoseBaseVersion = QStringLiteral("base-v1");
+    double m_toolPoseFixtureResidualMm = 0.0;
+    WorkpiecePoseMonitor m_workpieceMonitor;
+    GrindingToolPosePlan m_toolPosePlan;
+    bool m_hasToolPosePlan = false;
+    bool m_toolPoseBusy = false;
+    QString m_toolPoseStatus;
+    quint64 m_toolPoseRequestId = 0;
+    quint64 m_toolPoseActiveRequestId = 0;
+    std::shared_ptr<std::atomic_bool> m_toolPoseCancel;
+    QFutureWatcher<GrindingToolPosePlan> m_toolPoseWatcher;
     quint64 m_selectionRevision = 1;
     QString m_ruleFingerprint;
     qint64 m_targetFileMaxBytes = kDefaultTargetFileMaxBytes;

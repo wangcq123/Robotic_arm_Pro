@@ -2462,6 +2462,60 @@ alarms:
         QTRY_VERIFY_WITH_TIMEOUT(!planning.pathPlanBusy(), 15000);
         QVERIFY(planning.pathPlanHandoffAllowed());
 
+        // V1.17：工件定位/工具姿态离线计算与工件移动监测。
+        QVERIFY(!planning.setWorkpiecePose(0, 0, 0, 0, 0, 0, -1.0, "base-v1"));
+        QVERIFY(planning.setWorkpiecePose(0, 0, 0, 0, 0, 0, 0.1, "base-v1"));
+        QVERIFY(planning.workpiecePoseValid());
+        QVERIFY(planning.setToolPoseTcpToFlange(0, 0, 0, 0, 0, 0));
+        QVERIFY(planning.setToolPoseLimits(0.5, 180.0, 0.01, "KUKA_ABC_ZYX"));
+        QSignalSpy toolFinished(&planning, &PlanningController::toolPoseFinished);
+        QSignalSpy toolInvalidated(&planning, &PlanningController::workpiecePoseInvalidated);
+        QVERIFY(planning.generateToolPoses());
+        QTRY_VERIFY_WITH_TIMEOUT(!planning.toolPoseBusy(), 15000);
+        QVERIFY2(planning.toolPoseHandoffAllowed(), qPrintable(planning.toolPoseStatus()));
+        QVERIFY(planning.toolPoseAvailable());
+        QVERIFY(toolFinished.count() >= 1);
+        QCOMPARE(toolFinished.last().at(0).toBool(), true);
+        const QVariantMap toolMap = planning.toolPosePlan();
+        QVERIFY(!toolMap.value("hardwareValidated").toBool());
+        const QVariantList poses = toolMap.value("poses").toList();
+        QVERIFY(!poses.isEmpty());
+        const QVariantMap pose0 = poses.first().toMap();
+        QVERIFY(!pose0.value("baseToTcp").toMap().isEmpty());
+        QVERIFY(!pose0.value("baseToFlange").toMap().isEmpty());
+        QVERIFY(pose0.value("inverseErrorMm").toDouble() < 0.01);
+        QVERIFY(planning.toolPoseMetrics().value("maxCabinetRoundTripErrorDeg").toDouble() < 0.01);
+        QVERIFY(planning.setWorkpiecePose(0, 0, 0, 0, 0, 0, 0.1, "base-v1"));
+        QVERIFY(planning.toolPoseAvailable());
+        QVERIFY(planning.toolPoseHandoffAllowed());
+        QVERIFY(!planning.setWorkpiecePose(0, 0, 0, 0, 0, 0, 0.8, "base-v1"));
+        QVERIFY(!planning.workpiecePoseValid());
+        QVERIFY(!planning.toolPoseAvailable());
+        QVERIFY(planning.workpiecePoseReason().contains(QStringLiteral("重新定位")));
+        QVERIFY(toolInvalidated.count() >= 1);
+        QVERIFY(toolInvalidated.last().at(0).toString().contains(QStringLiteral("残差")));
+        QVERIFY(planning.setWorkpiecePose(0, 0, 0, 0, 0, 0, 0.1, "base-v1"));
+        QVERIFY(planning.generateToolPoses());
+        QTRY_VERIFY_WITH_TIMEOUT(!planning.toolPoseBusy(), 15000);
+        QVERIFY(planning.toolPoseHandoffAllowed());
+        QVERIFY(!planning.setWorkpiecePose(0, 0, 0, 0, 0, 0, 0.1, "base-v2"));
+        QVERIFY(!planning.toolPoseAvailable());
+        QVERIFY(planning.workpiecePoseReason().contains(QStringLiteral("基座版本")));
+        QVERIFY(toolInvalidated.last().at(0).toString().contains(QStringLiteral("基座版本")));
+        QVERIFY(planning.setWorkpiecePose(0, 0, 0, 0, 0, 0, 0.1, "base-v1"));
+        QVERIFY(planning.generateToolPoses());
+        QTRY_VERIFY_WITH_TIMEOUT(!planning.toolPoseBusy(), 15000);
+        QVERIFY(planning.toolPoseHandoffAllowed());
+        // 工具位姿计算进行中发生定位/标定变化：旧异步结果不得覆盖新版本。
+        QVERIFY(planning.generateToolPoses());
+        QVERIFY(planning.toolPoseBusy());
+        planning.invalidateToolPoses(QStringLiteral("标定来源变化"));
+        QVERIFY(!planning.toolPoseAvailable());
+        QVERIFY(!planning.toolPoseBusy());
+        QTest::qWait(200);
+        QVERIFY(!planning.toolPoseAvailable());
+        QVERIFY(!planning.toolPoseHandoffAllowed());
+
         // 规划进行中编辑目标：旧异步结果不得覆盖新版本。
         planning.generateTrajectory();
         QVERIFY(planning.pathPlanBusy());

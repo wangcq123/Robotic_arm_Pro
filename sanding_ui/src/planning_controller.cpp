@@ -2594,6 +2594,12 @@ PlanningController::PlanningController(QObject *parent) : QObject(parent)
             this, &PlanningController::handleFeatureRecognitionFinished);
     connect(&m_pathWatcher, &QFutureWatcher<GrindingPathPlan>::finished,
             this, &PlanningController::handlePathPlanningFinished);
+    connect(&m_toolPoseWatcher, &QFutureWatcher<GrindingToolPosePlan>::finished,
+            this, &PlanningController::handleToolPoseFinished);
+    connect(this, &PlanningController::pathPlanChanged, this, [this] {
+        if (m_hasToolPosePlan || m_toolPoseBusy)
+            invalidateToolPoses(QStringLiteral("路径结果已变化，需重新生成工具位姿"));
+    });
     // 目标/批次、规划输入或工艺参数变化均使当前离线路径结果与下游确认失效。
     connect(this, &PlanningController::targetsChanged, this, [this] {
         invalidatePathPlan(QStringLiteral("目标或确认批次已变化"));
@@ -2909,6 +2915,39 @@ void PlanningController::loadConfiguration(const QString &path)
                                      QStringLiteral("path_max_checks"),
                                      int(std::min<qint64>(m_pathMaxChecks, std::numeric_limits<int>::max())),
                                      1000, std::numeric_limits<int>::max());
+        // V1.17 工具姿态/工件定位配置。
+        m_toolPoseTool.tiltDeg = read(QStringLiteral("SANDING_TOOL_POSE_TILT_DEG"),
+            QStringLiteral("toolPose/tiltDeg"), QStringLiteral("tool_pose_tilt_deg"), m_toolPoseTool.tiltDeg, -89.0, 89.0);
+        m_toolPoseTool.toolOffsetMm = read(QStringLiteral("SANDING_TOOL_POSE_OFFSET_MM"),
+            QStringLiteral("toolPose/toolOffsetMm"), QStringLiteral("tool_pose_offset_mm"), m_toolPoseTool.toolOffsetMm, 0.01, 2000.0);
+        m_toolPoseTool.wearOffsetMm = read(QStringLiteral("SANDING_TOOL_POSE_WEAR_MM"),
+            QStringLiteral("toolPose/wearMm"), QStringLiteral("tool_pose_wear_mm"), m_toolPoseTool.wearOffsetMm, 0.0, 1000.0);
+        m_toolPoseTool.maxContactErrorMm = read(QStringLiteral("SANDING_TOOL_POSE_MAX_CONTACT_ERROR_MM"),
+            QStringLiteral("toolPose/maxContactErrorMm"), QStringLiteral("tool_pose_max_contact_error_mm"), m_toolPoseTool.maxContactErrorMm, 0.001, 1000.0);
+        m_toolPoseTool.maxPoseJumpDeg = read(QStringLiteral("SANDING_TOOL_POSE_MAX_JUMP_DEG"),
+            QStringLiteral("toolPose/maxPoseJumpDeg"), QStringLiteral("tool_pose_max_jump_deg"), m_toolPoseTool.maxPoseJumpDeg, 0.1, 180.0);
+        m_toolPoseTool.maxRoundTripErrorDeg = read(QStringLiteral("SANDING_TOOL_POSE_MAX_ROUNDTRIP_ERROR_DEG"),
+            QStringLiteral("toolPose/maxRoundTripErrorDeg"), QStringLiteral("tool_pose_max_roundtrip_error_deg"), m_toolPoseTool.maxRoundTripErrorDeg, 0.0001, 10.0);
+        m_toolPoseTool.wearVersion = ConfigLoader::resolveString(QStringLiteral("SANDING_TOOL_POSE_WEAR_VERSION"),
+            settings, QStringLiteral("toolPose/wearVersion"), pathDocument,
+            QStringLiteral("sanding.tool_pose_wear_version"), m_toolPoseTool.wearVersion);
+        m_toolPoseTool.recipeId = ConfigLoader::resolveString(QStringLiteral("SANDING_TOOL_POSE_RECIPE_ID"),
+            settings, QStringLiteral("toolPose/recipeId"), pathDocument,
+            QStringLiteral("sanding.tool_pose_recipe_id"), m_toolPoseTool.recipeId);
+        m_toolPoseTool.recipeVersion = ConfigLoader::resolveString(QStringLiteral("SANDING_TOOL_POSE_RECIPE_VERSION"),
+            settings, QStringLiteral("toolPose/recipeVersion"), pathDocument,
+            QStringLiteral("sanding.tool_pose_recipe_version"), m_toolPoseTool.recipeVersion);
+        m_toolPoseTool.angularConvention = ConfigLoader::resolveString(QStringLiteral("SANDING_TOOL_POSE_ANGULAR_CONVENTION"),
+            settings, QStringLiteral("toolPose/angularConvention"), pathDocument,
+            QStringLiteral("sanding.tool_pose_angular_convention"), m_toolPoseTool.angularConvention);
+        m_workpieceMonitor.maxResidualMm = read(QStringLiteral("SANDING_WORKPIECE_MAX_RESIDUAL_MM"),
+            QStringLiteral("workpiece/maxResidualMm"), QStringLiteral("workpiece_max_residual_mm"),
+            m_workpieceMonitor.maxResidualMm, 0.001, 1000.0);
+        if (m_toolPoseTool.wearOffsetMm >= m_toolPoseTool.toolOffsetMm)
+        {
+            qWarning().noquote() << "[config] tool_pose wear >= offset，采用安全默认";
+            m_toolPoseTool.wearOffsetMm = 0.0;
+        }
     }
 
     emit pathTypeChanged();
@@ -3575,6 +3614,211 @@ void PlanningController::handlePathPlanningFinished()
     emit estimatedTimeSecChanged();
     emit pathPlanChanged();
     emit pathPlanningFinished(false, code, message);
+}
+
+// ── V1.17 工件定位与工具姿态 ───────────────────────────────────────────────
+
+QVariantMap PlanningController::toolPosePlan() const
+{
+    return m_hasToolPosePlan ? m_toolPosePlan.toVariant() : QVariantMap{};
+}
+
+QVariantList PlanningController::toolPoseIssues() const
+{
+    return m_hasToolPosePlan ? m_toolPosePlan.issues : QVariantList{};
+}
+
+QVariantMap PlanningController::toolPoseMetrics() const
+{
+    if (m_hasToolPosePlan) return m_toolPosePlan.metrics;
+    return QVariantMap{{QStringLiteral("poseCount"), 0},
+                       {QStringLiteral("timeKnown"), false},
+                       {QStringLiteral("estimatedTimeSec"), -1.0}};
+}
+
+bool PlanningController::setWorkpiecePose(double x, double y, double z, double a, double b, double c,
+                                          double residualMm, const QString &baseVersion)
+{
+    RigidPose pose = RigidPose::fromTaylorAngles(x, y, z, a, b, c, QStringLiteral("workpiece"), QStringLiteral("base"));
+    QString error;
+    if (!pose.validate(error))
+    {
+        emit planningError(QStringLiteral("WORKPIECE_POSE_INVALID"), error);
+        return false;
+    }
+    const bool samePose = m_workpieceMonitor.hasValidPose &&
+                          m_workpieceMonitor.baseToWorkpiece.toVariant() == pose.toVariant() &&
+                          m_workpieceMonitor.baseVersion == baseVersion;
+    QString reason;
+    if (!m_workpieceMonitor.update(pose, residualMm, baseVersion, reason))
+    {
+        invalidateToolPoses(reason);
+        m_toolPoseStatus = reason;
+        emit toolPoseChanged();
+        emit workpiecePoseInvalidated(reason);
+        emit planningError(QStringLiteral("WORKPIECE_RELOCATE_REQUIRED"), reason);
+        return false;
+    }
+    const double oldResidual = m_toolPoseFixtureResidualMm;
+    const bool poseChanged = m_toolPoseBaseToWorkpiece.toVariant() != pose.toVariant() ||
+                             m_toolPoseBaseVersion != baseVersion ||
+                             std::abs(oldResidual - residualMm) > 1e-12;
+    m_toolPoseBaseToWorkpiece = pose;
+    m_toolPoseBaseVersion = baseVersion;
+    m_toolPoseFixtureResidualMm = residualMm;
+    if (poseChanged && !samePose) invalidateToolPoses(QStringLiteral("工件定位已更新，请重新生成工具位姿"));
+    else if (poseChanged && samePose && std::abs(oldResidual - residualMm) > 1e-12)
+        invalidateToolPoses(QStringLiteral("夹具定位残差已变化，请重新生成工具位姿"));
+    emit toolPoseChanged();
+    return true;
+}
+
+bool PlanningController::setToolPoseTcpToFlange(double x, double y, double z, double a, double b, double c)
+{
+    RigidPose pose = RigidPose::fromTaylorAngles(x, y, z, a, b, c, QStringLiteral("tcp"), QStringLiteral("flange"));
+    QString error;
+    if (!pose.validate(error))
+    {
+        emit planningError(QStringLiteral("TOOL_POSE_TCP_FLANGE_INVALID"), error);
+        return false;
+    }
+    m_toolPoseTcpToFlange = pose;
+    invalidateToolPoses(QStringLiteral("工具 TCP/法兰变换已更新，请重新生成工具位姿"));
+    emit toolPoseChanged();
+    return true;
+}
+
+bool PlanningController::setToolPoseLimits(double maxContactErrorMm, double maxPoseJumpDeg,
+                                           double maxRoundTripErrorDeg, const QString &angularConvention)
+{
+    ToolGeometryParameters candidate = m_toolPoseTool;
+    candidate.maxContactErrorMm = maxContactErrorMm;
+    candidate.maxPoseJumpDeg = maxPoseJumpDeg;
+    candidate.maxRoundTripErrorDeg = maxRoundTripErrorDeg;
+    candidate.angularConvention = angularConvention;
+    QVariantList issues;
+    if (!candidate.validate(&issues))
+    {
+        const QString message = issues.isEmpty() ? QStringLiteral("工具位姿阈值/约定非法")
+                                                 : issues.first().toMap().value("message").toString();
+        emit planningError(QStringLiteral("TOOL_POSE_PARAM_INVALID"), message);
+        return false;
+    }
+    m_toolPoseTool = candidate;
+    invalidateToolPoses(QStringLiteral("工具位姿阈值/约定已更新，请重新生成"));
+    emit toolPoseChanged();
+    return true;
+}
+
+bool PlanningController::generateToolPoses()
+{
+    if (!m_hasPathPlan || !m_pathPlan.ok || !m_pathPlan.handoffAllowed)
+    {
+        emit planningError(QStringLiteral("TOOL_PATH_REQUIRED"), QStringLiteral("缺少可交接的离线工艺路径，不能生成工具位姿"));
+        return false;
+    }
+    if (m_pathPlanBusy)
+    {
+        emit planningError(QStringLiteral("PATH_BUSY"), QStringLiteral("工艺路径规划进行中，暂不能生成工具位姿"));
+        return false;
+    }
+    if (!m_workpieceMonitor.hasValidPose)
+    {
+        emit planningError(QStringLiteral("WORKPIECE_POSE_REQUIRED"), QStringLiteral("缺少有效工件定位，请先确认工件/夹具位姿"));
+        return false;
+    }
+    if (m_toolPoseBusy)
+    {
+        emit planningError(QStringLiteral("TOOL_POSE_BUSY"), QStringLiteral("工具位姿计算进行中，请等待或取消"));
+        return false;
+    }
+    ToolPosePlanRequest request;
+    request.pathDigest = grindingPathPlanDigest(m_pathPlan);
+    request.baseToWorkpiece = m_toolPoseBaseToWorkpiece;
+    request.tcpToFlange = m_toolPoseTcpToFlange;
+    request.tool = m_toolPoseTool;
+    request.baseVersion = m_toolPoseBaseVersion;
+    request.fixtureResidualMm = m_toolPoseFixtureResidualMm;
+    request.maxFixtureResidualMm = m_workpieceMonitor.maxResidualMm;
+    for (const auto &seg : m_pathPlan.segments)
+    {
+        if (seg.type != PathSegmentType::Contact) continue;
+        for (size_t i = 0; i < seg.points.size(); ++i)
+        {
+            if (i >= seg.normals.size() || i >= seg.tangents.size()) continue;
+            ToolPoseSample sample;
+            sample.position = seg.points[i];
+            sample.normal = seg.normals[i];
+            sample.tangent = seg.tangents[i];
+            sample.targetId = seg.targetId;
+            sample.segmentIndex = seg.segmentIndex;
+            sample.pointIndex = int(i);
+            request.samples.push_back(sample);
+            if (request.samples.size() >= size_t(kMaxPathTotalPoints)) break;
+        }
+        if (request.samples.size() >= size_t(kMaxPathTotalPoints)) break;
+    }
+    QVariantList issues;
+    if (!request.validate(&issues))
+    {
+        m_toolPoseStatus = issues.isEmpty() ? QStringLiteral("工具位姿请求非法")
+                                            : issues.first().toMap().value("message").toString();
+        emit toolPoseChanged();
+        emit planningError(QStringLiteral("TOOL_POSE_REQUEST_INVALID"), m_toolPoseStatus);
+        return false;
+    }
+    if (m_toolPoseCancel) m_toolPoseCancel->store(true);
+    auto cancel = std::make_shared<std::atomic_bool>(false);
+    m_toolPoseCancel = cancel;
+    m_toolPoseBusy = true;
+    m_hasToolPosePlan = false;
+    m_toolPosePlan = GrindingToolPosePlan{};
+    m_toolPoseStatus = QStringLiteral("离线工具位姿计算中…");
+    const quint64 active = ++m_toolPoseRequestId;
+    m_toolPoseActiveRequestId = active;
+    emit toolPoseChanged();
+    m_toolPoseWatcher.setFuture(QtConcurrent::run([request, cancel, active]() {
+        return planGrindingToolPoses(request, active, cancel);
+    }));
+    return true;
+}
+
+void PlanningController::cancelToolPosePlanning()
+{
+    if (!m_toolPoseBusy) return;
+    if (m_toolPoseCancel) m_toolPoseCancel->store(true);
+    m_toolPoseStatus = QStringLiteral("正在取消离线工具位姿计算…");
+    emit toolPoseChanged();
+}
+
+void PlanningController::invalidateToolPoses(const QString &reason)
+{
+    const bool had = m_hasToolPosePlan || m_toolPoseBusy || !m_toolPoseStatus.isEmpty();
+    ++m_toolPoseRequestId;
+    if (m_toolPoseCancel) m_toolPoseCancel->store(true);
+    m_toolPoseCancel.reset();
+    m_toolPoseBusy = false;
+    m_hasToolPosePlan = false;
+    m_toolPosePlan = GrindingToolPosePlan{};
+    m_toolPoseStatus = reason;
+    if (had) emit toolPoseChanged();
+}
+
+void PlanningController::handleToolPoseFinished()
+{
+    const GrindingToolPosePlan result = m_toolPoseWatcher.result();
+    if (m_toolPoseActiveRequestId != m_toolPoseRequestId) return;
+    m_toolPoseBusy = false;
+    m_toolPoseCancel.reset();
+    m_toolPosePlan = result;
+    m_hasToolPosePlan = true;
+    m_toolPoseStatus = result.ok ? result.summary
+                                 : (result.error.isEmpty() ? QStringLiteral("工具位姿计算失败") : result.error);
+    emit toolPoseChanged();
+    const QString code = result.ok ? QString()
+                                   : (result.issues.isEmpty() ? result.status
+                                                              : result.issues.first().toMap().value("code").toString());
+    emit toolPoseFinished(result.ok && result.handoffAllowed, code, m_toolPoseStatus);
 }
 
 /** @brief 生成打磨轨迹：存在启用目标时执行离线工艺路径规划；无目标时保留明确演示入口。 */
