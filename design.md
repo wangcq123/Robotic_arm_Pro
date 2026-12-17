@@ -358,6 +358,7 @@ Qt 查找修复（V1.2.1）：在 find_package 前清除 `Qt5<组件>_DIR` 缓�
 | 2026-12-16 | V1.15.14 | 自动合模线/毛刺线 P2.1–P2.6：`detectFeatureLines` 局部几何证据、独立搜索范围/选面复用、有界邻接追踪、分支拆分与缺口不架桥；候选列表审核（接受转线草稿保留自动来源、排除、截取）、异步识别/取消/失效与不定进度；`ui.yaml` 新增识别参数；新增纯计算、控制器与布局回归 |
 | 2026-12-17 | V1.15.15 | 双协议安全所有权与短期许可：SafetyController 单调时效/短期许可上限/安全续期与唯一运动所有权；RSI 跨进程许可续期与撤销、IPC 断开请求停止、复位后重新准备；EKI STEP/SET_TOOL 许可与所有权门禁及撤销自动 STOP；模拟器重启清理停止标记；新增 RSI/EKI/控制器回归 |
 | 2026-12-17 | V1.15.16 | RSI/EKI 生命周期停止与停止确认：运行进程模拟器停止确认注入验证未确认超时锁故障与确认后才完成；控制器 `notifyControlContextLost` 统一失焦/离开撤销与停止请求；App 窗口失焦/导航离开与控制标签切换阻止未确认离开并显示状态；新增停止确认超时与手动确认回归 |
+| 2026-12-17 | V1.15.17 | 双协议单轴步进与能力驱动控制：`robot.manual_control` 参数；RSI `stepJoint` 单轴短轨迹/软限位/速度校验/双击拒绝；EKI `requestEkiStep`/`ekiMotionBusy`/`requestEkiStop`；EKI 使能/禁用/复位按机器人能力矩阵门禁与 QML 停止/EKI 复位按钮；新增 RSI/EKI 步进与能力回归，`ctest` 5/5（125 通过、2 跳过） |
 
 ## V1.6 联锁与数据可信度
 
@@ -397,7 +398,9 @@ Qt 查找修复（V1.2.1）：在 find_package 前清除 `Qt5<组件>_DIR` 缓�
 
 - 运行进程新增仅模拟器可用的停止确认注入命令（`sim_set_auto_stop_confirm`/`sim_confirm_stop`）：用于验证最后目标发送后未获机器人停止确认时保持 `PendingStop`、超时锁定 `STOP_UNCONFIRMED` 且不报告完成，机器人确认后才报告完成；`RsiTrajectoryController::notifyControlContextLost` 统一处理失焦/离开（撤销许可、跨进程请求停止、未确认前不宣称已停止）；`App.qml` 监听窗口失焦与导航离开、`CalibrationPage` 监听控制标签离开，运行未确认时阻止离开并显示状态提示。
 
-未完成：现场 RSI 版本/修正语义/安全输入来源核实、机器人端工程、目标机时序与真实运动试验（P0/P5/P6）；EKI 工具/负载读回事务与阶段 6 控件接线仍待实施。
+- 手动单轴步进（V1.15.17）：`device.yaml` 新增 `robot.manual_control`（`step_deg/step_duration_ms/max_velocity_deg_s/max_acceleration_deg_s2`，RSI 配置加载越界即拒绝，EKI 走 ConfigLoader 校验）。`RsiTrajectoryController::stepJoint(axis,direction)` 以新鲜关节反馈为起点生成两点线性短轨迹，复用 `TrajectoryValidator` 校验起点/关节软限位/速度，异步 `load→prepare→start` 单操作状态机，`stepPending` 与 `STEP_BUSY` 拒绝双击不排队，完成结果标记 `manualStep`。`MachineController::requestEkiStep` 生成有界 `STEP` 命令，要求 `step` 能力、真实许可与唯一所有权，处理中 `ekiMotionBusy`，`requestEkiStop` 停止优先且幂等；`enableRobot/disableRobot/resetAlarm` 按机器人反馈能力矩阵门禁，`ekiSupports` 供 QML 绑定使能/禁用/EKI 复位按钮与能力说明。QML 控制标签按当前通道（RSI 模式与 rsi 反馈源或 EKI 同步）路由 A1–A6 ± 按钮，并新增停止/EKI 复位报警入口。
+
+未完成：现场 RSI 版本/修正语义/安全输入来源核实、机器人端工程、目标机时序与真实运动试验（P0/P5/P6）；EKI 工具/负载读回事务（6.5）、真实法兰来源/配对（6.4）、结果/验收状态（6.6）与阶段 6 的现场验收仍待实施。
 
 ## 结构光点云处理（V1.14，2026-11-05）
 

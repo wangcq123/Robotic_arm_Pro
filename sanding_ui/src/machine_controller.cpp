@@ -130,6 +130,27 @@ namespace sanding_ui
             QStringLiteral("SANDING_EKI_PROFILE_HASH"), settings,
             QStringLiteral("device/robot/eki/profileHash"), document,
             QStringLiteral("robot.eki.profile_hash"));
+
+        // 手动单轴步进参数（与 RSI 读取同一 robot.manual_control 段）。
+        m_manualStepDeg = ConfigLoader::resolveDouble(
+            QStringLiteral("SANDING_MANUAL_STEP_DEG"), settings,
+            QStringLiteral("device/robot/manualControl/stepDeg"), document,
+            QStringLiteral("robot.manual_control.step_deg"), m_manualStepDeg, 0.01, 30.0);
+        m_manualStepDurationMs = ConfigLoader::resolveInt(
+            QStringLiteral("SANDING_MANUAL_STEP_DURATION_MS"), settings,
+            QStringLiteral("device/robot/manualControl/stepDurationMs"), document,
+            QStringLiteral("robot.manual_control.step_duration_ms"), m_manualStepDurationMs,
+            100, 10000);
+        m_manualStepMaxVelocityDegS = ConfigLoader::resolveDouble(
+            QStringLiteral("SANDING_MANUAL_STEP_MAX_VELOCITY_DEG_S"), settings,
+            QStringLiteral("device/robot/manualControl/maxVelocityDegS"), document,
+            QStringLiteral("robot.manual_control.max_velocity_deg_s"),
+            m_manualStepMaxVelocityDegS, 0.001, 1000.0);
+        m_manualStepMaxAccelerationDegS2 = ConfigLoader::resolveDouble(
+            QStringLiteral("SANDING_MANUAL_STEP_MAX_ACCELERATION_DEG_S2"), settings,
+            QStringLiteral("device/robot/manualControl/maxAccelerationDegS2"), document,
+            QStringLiteral("robot.manual_control.max_acceleration_deg_s2"),
+            m_manualStepMaxAccelerationDegS2, 0.001, 5000.0);
     }
 
     /** @brief 获取机器人状态 */
@@ -258,10 +279,21 @@ namespace sanding_ui
     /** @brief 使能机器人驱动（发送 EKI 请求，等待机器人确认） */
     void MachineController::enableRobot()
     {
+        if (!ekiSupports(QStringLiteral("enable")))
+        {
+            emit robotError(QStringLiteral("EKI_CAPABILITY_MISSING"),
+                            QStringLiteral("当前 EKI 档案/机器人端未声明使能能力，按钮禁用"));
+            return;
+        }
         if (!isEkiConnected())
         {
             emit robotError(QStringLiteral("EKI_NOT_CONNECTED"),
                             QStringLiteral("EKI 未同步，禁止使能请求"));
+            return;
+        }
+        if (!m_ekiPendingOps.isEmpty())
+        {
+            emit robotError(QStringLiteral("EKI_BUSY"), QStringLiteral("已有 EKI 命令等待确认，不排队"));
             return;
         }
         EkiCommand command;
@@ -275,14 +307,26 @@ namespace sanding_ui
             return;
         }
         m_ekiPendingOps.insert(command.id, QStringLiteral("ENABLE"));
+        emit ekiOperationChanged();
     }
     /** @brief 禁用机器人驱动（发送 EKI 请求，等待机器人确认） */
     void MachineController::disableRobot()
     {
+        if (!ekiSupports(QStringLiteral("disable")))
+        {
+            emit robotError(QStringLiteral("EKI_CAPABILITY_MISSING"),
+                            QStringLiteral("当前 EKI 档案/机器人端未声明禁用能力，按钮禁用"));
+            return;
+        }
         if (!isEkiConnected())
         {
             emit robotError(QStringLiteral("EKI_NOT_CONNECTED"),
                             QStringLiteral("EKI 未同步，禁止禁用请求"));
+            return;
+        }
+        if (!m_ekiPendingOps.isEmpty())
+        {
+            emit robotError(QStringLiteral("EKI_BUSY"), QStringLiteral("已有 EKI 命令等待确认，不排队"));
             return;
         }
         EkiCommand command;
@@ -296,14 +340,26 @@ namespace sanding_ui
             return;
         }
         m_ekiPendingOps.insert(command.id, QStringLiteral("DISABLE"));
+        emit ekiOperationChanged();
     }
     /** @brief 复位机器人报警（发送 EKI 请求） */
     void MachineController::resetAlarm()
     {
+        if (!ekiSupports(QStringLiteral("reset")))
+        {
+            emit robotError(QStringLiteral("EKI_CAPABILITY_MISSING"),
+                            QStringLiteral("当前 EKI 档案/机器人端未声明复位能力，按钮禁用"));
+            return;
+        }
         if (!isEkiConnected())
         {
             emit robotError(QStringLiteral("EKI_NOT_CONNECTED"),
                             QStringLiteral("EKI 未同步，禁止复位请求"));
+            return;
+        }
+        if (!m_ekiPendingOps.isEmpty())
+        {
+            emit robotError(QStringLiteral("EKI_BUSY"), QStringLiteral("已有 EKI 命令等待确认，不排队"));
             return;
         }
         EkiCommand command;
@@ -317,6 +373,112 @@ namespace sanding_ui
             return;
         }
         m_ekiPendingOps.insert(command.id, QStringLiteral("RESET"));
+        emit ekiOperationChanged();
+    }
+
+    bool MachineController::ekiSupports(const QString &capability) const
+    {
+        return m_ekiCapabilities.value(capability.trimmed()).toBool();
+    }
+
+    bool MachineController::ekiMotionBusy() const
+    {
+        for (auto it = m_ekiPendingOps.constBegin(); it != m_ekiPendingOps.constEnd(); ++it)
+        {
+            const QString &op = it.value();
+            if (op == QStringLiteral("STEP") || op == QStringLiteral("SET_TOOL")
+                || op == QStringLiteral("SAFETY_STOP"))
+                return true;
+        }
+        return false;
+    }
+
+    bool MachineController::requestEkiStop()
+    {
+        if (!isEkiConnected())
+        {
+            emit robotError(QStringLiteral("EKI_NOT_CONNECTED"),
+                            QStringLiteral("EKI 未同步，无法请求停止"));
+            return false;
+        }
+        if (m_ekiSafetyStopPending)
+        {
+            // 停止请求幂等：仍在等待机器人确认时只说明状态，不重复下发。
+            emit ekiStateChanged();
+            return true;
+        }
+        EkiCommand stop;
+        stop.id = nextEkiOperationId();
+        stop.op = QStringLiteral("STOP");
+        stop.deadlineMs = m_ekiConfig.commandTimeoutMs;
+        QString error;
+        m_ekiSafetyStopPending = true;
+        m_ekiPendingOps.insert(stop.id, QStringLiteral("SAFETY_STOP"));
+        if (!m_eki->sendCommand(stop, error))
+        {
+            m_ekiSafetyStopPending = false;
+            m_ekiPendingOps.remove(stop.id);
+            m_ekiError = QStringLiteral("EKI 停止请求发送失败：") + error;
+            emit ekiStateChanged();
+            emit robotError(QStringLiteral("EKI_STOP_SEND"), m_ekiError);
+            if (m_safety && m_safety->motionOwnershipHeldBy(QStringLiteral("eki")))
+                m_safety->releaseMotionOwnership(QStringLiteral("eki"), QStringLiteral("EKI 停止发送失败"));
+            emit ekiOperationChanged();
+            return false;
+        }
+        if (m_safety && m_safety->motionOwnershipHeldBy(QStringLiteral("eki")))
+            m_safety->revokeRealMotionPermit(QStringLiteral("EKI 手动停止"));
+        m_ekiError = QStringLiteral("已发送 EKI 停止请求，等待机器人确认");
+        emit ekiStateChanged();
+        emit ekiOperationChanged();
+        return true;
+    }
+
+    bool MachineController::requestEkiStep(int axisIndex, int direction)
+    {
+        if (axisIndex < 0 || axisIndex >= kJointCount)
+        {
+            emit robotError(QStringLiteral("EKI_STEP_INVALID"),
+                            QStringLiteral("步进关节序号必须在 A1–A6"));
+            return false;
+        }
+        if (direction != 1 && direction != -1)
+        {
+            emit robotError(QStringLiteral("EKI_STEP_INVALID"),
+                            QStringLiteral("步进方向必须为正或负"));
+            return false;
+        }
+        if (!ekiSupports(QStringLiteral("step")))
+        {
+            emit robotError(QStringLiteral("EKI_CAPABILITY_MISSING"),
+                            QStringLiteral("当前 EKI 档案/机器人端未声明步进能力，按钮禁用"));
+            return false;
+        }
+        if (!m_ekiPendingOps.isEmpty())
+        {
+            emit robotError(QStringLiteral("EKI_BUSY"),
+                            QStringLiteral("已有运动/状态请求等待确认，单次只接受一个操作，不排队"));
+            return false;
+        }
+        EkiCommand command;
+        command.id = nextEkiOperationId();
+        command.op = QStringLiteral("STEP");
+        command.deadlineMs = m_ekiConfig.commandTimeoutMs;
+        command.params.insert(QStringLiteral("joint"), QStringLiteral("A%1").arg(axisIndex + 1));
+        command.params.insert(QStringLiteral("delta_deg"),
+                              QString::number(double(direction) * m_manualStepDeg, 'f', 3));
+        command.params.insert(QStringLiteral("max_velocity_deg_s"),
+                              QString::number(m_manualStepMaxVelocityDegS, 'f', 3));
+        command.params.insert(QStringLiteral("max_acceleration_deg_s2"),
+                              QString::number(m_manualStepMaxAccelerationDegS2, 'f', 3));
+        QString error;
+        if (!sendEkiCommand(command, error))
+        {
+            emit robotError(QStringLiteral("EKI_STEP_REJECTED"), error);
+            return false;
+        }
+        emit ekiOperationChanged();
+        return true;
     }
 
     void MachineController::setSafetyController(SafetyController *safety)
@@ -408,6 +570,7 @@ namespace sanding_ui
         {
             m_ekiSafetyStopPending = false;
             m_ekiPendingOps.insert(command.id, command.op);
+            emit ekiOperationChanged();
         }
         return true;
     }
@@ -461,6 +624,8 @@ namespace sanding_ui
                 if (m_safety)
                     m_safety->releaseMotionOwnership(QStringLiteral("eki"),
                                                      QStringLiteral("EKI 停止确认：") + state);
+                if (m_safety && state == QStringLiteral("STOPPED"))
+                    m_safety->revokeRealMotionPermit(QStringLiteral("EKI 停止已确认"));
                 m_ekiError = state == QStringLiteral("STOPPED")
                     ? QStringLiteral("EKI 已按停止请求停止")
                     : QStringLiteral("EKI 停止未被确认（%1），状态未知").arg(state);

@@ -43,6 +43,7 @@ class RsiTrajectoryController : public QObject
     Q_PROPERTY(double progressPercent READ progressPercent NOTIFY statusChanged)
     Q_PROPERTY(bool stopConfirmed READ stopConfirmed NOTIFY statusChanged)
     Q_PROPERTY(bool permitActive READ permitActive NOTIFY statusChanged)
+    Q_PROPERTY(bool stepPending READ stepPending NOTIFY statusChanged)
     Q_PROPERTY(QString validationMessage READ validationMessage NOTIFY trajectoryChanged)
     Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY statusChanged)
 
@@ -66,6 +67,7 @@ public:
     double progressPercent() const { return m_progressPercent; }
     bool stopConfirmed() const { return m_stopConfirmed; }
     bool permitActive() const;
+    bool stepPending() const { return m_stepPending; }
     QString validationMessage() const { return m_validationMessage; }
     QString errorMessage() const { return m_errorMessage; }
 
@@ -85,6 +87,8 @@ public slots:
     Q_INVOKABLE void resetFault();
     /** @brief 页面离开/窗口失焦：撤销许可、请求运行进程停止并等待机器人确认（未确认不显示已停止） */
     Q_INVOKABLE void notifyControlContextLost(const QString &reason);
+    /** @brief 单轴有界步进（A1–A6，direction=+1/-1）：一次点击一个操作，不连发/不排队 */
+    Q_INVOKABLE bool stepJoint(int axisIndex, int direction);
 
 signals:
     void configChanged();
@@ -115,6 +119,9 @@ private:
     void reject(const QString &code, const QString &message);
     QString runtimeExecutable() const;
     int permitTtlMs() const;
+    int stepPermitTtlMs() const;
+    void clearStepState();
+    bool startStepTrajectory(const JointTrajectory &trajectory);
     void releaseMotionOwnership(const QString &reason);
 
     MachineController *m_machine = nullptr;
@@ -141,6 +148,12 @@ private:
     double m_progressPercent = 0.0;
     bool m_runtimeStarted = false;
     bool m_motionAuthorized = false;
+    bool m_stepPending = false;
+    int m_stepAxis = -1;
+    int m_stepDirection = 0;
+    QString m_stepPhase; // LOADING / PREPARING / STARTING / RUNNING
+    QString m_stepName;
+    int m_stepPermitTtlMs = 0;
     QTimer m_permitRenewTimer;
 };
 

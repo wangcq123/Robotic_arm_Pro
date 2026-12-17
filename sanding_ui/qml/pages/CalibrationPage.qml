@@ -14,14 +14,33 @@ Item {
     // RSI 视为已同步：以真实连接状态为准，绑定成功不等于就绪。
     readonly property bool rsiSynchronized: MachineController.connectionState === "CONNECTED"
     readonly property bool motionPermitted: SafetyController.realMotionAllowed
+    readonly property bool rsiStepChannel: RsiTrajectoryController.mode === "rsi_trajectory"
+                                           && MachineController.feedbackValid
+                                           && MachineController.feedbackSource.indexOf("rsi") === 0
+    readonly property bool ekiStepChannel: MachineController.ekiConnected
+    readonly property bool stepAvailable: motionPermitted
+        && ((rsiStepChannel && !RsiTrajectoryController.stepPending && !RsiTrajectoryController.running)
+            || (ekiStepChannel && MachineController.ekiSupports("step") && !MachineController.ekiMotionBusy))
     readonly property string motionReason: {
-        if (!rsiSynchronized && RsiTrajectoryController.sessionState !== "SYNCHRONIZED")
-            return "尚未与机器人建立有效会话"
+        if (!rsiStepChannel && !ekiStepChannel)
+            return "尚未与机器人建立有效会话/实际位姿反馈"
         if (!SafetyController.hasFreshRealInputs)
             return "缺少新鲜真实安全输入"
         if (!SafetyController.realMotionAllowed)
             return "未授予真实运动许可"
-        return "EKI 步进通道尚未实现，禁止真实运动"
+        if (rsiStepChannel && RsiTrajectoryController.stepPending)
+            return "单轴步进进行中，单次只接受一个操作，不排队"
+        if (ekiStepChannel && !MachineController.ekiSupports("step"))
+            return "当前 EKI 机器人端未声明步进能力，按钮禁用"
+        if (ekiStepChannel && MachineController.ekiMotionBusy)
+            return "EKI 运动请求等待确认，不排队"
+        return ""
+    }
+    function requestManualStep(axis, direction) {
+        if (calibrationPage.rsiStepChannel)
+            RsiTrajectoryController.stepJoint(axis, direction)
+        else if (calibrationPage.ekiStepChannel)
+            MachineController.requestEkiStep(axis, direction)
     }
 
     Component.onCompleted: {
@@ -349,13 +368,26 @@ Item {
                         RobotConnectionCard {
                             Layout.fillWidth: true
                             protocol: "EKI"
-                            connected: false
-                            stateText: "未实现"
-                            feedbackText: "反馈：无（EKI 后端尚未接入）"
-                            capabilityText: "能力：未提供（缺少机器人端工程档案）"
-                            actionText: "连接"
-                            actionEnabled: false
-                            reason: "缺少 EKI 后端与现场档案，禁止操作"
+                            connected: MachineController.ekiConnected
+                            stateText: MachineController.ekiState
+                            feedbackText: MachineController.feedbackValid
+                                          && MachineController.feedbackSource === "eki"
+                                          ? "反馈源 eki，年龄 " + MachineController.feedbackAgeMs + " ms"
+                                          : "反馈：无有效六轴反馈"
+                            capabilityText: "能力：步进 " + (MachineController.ekiSupports("step") ? "支持" : "未声明")
+                                            + " · 使能 " + (MachineController.ekiSupports("enable") ? "支持" : "未声明")
+                                            + " · 禁用 " + (MachineController.ekiSupports("disable") ? "支持" : "未声明")
+                                            + " · 复位 " + (MachineController.ekiSupports("reset") ? "支持" : "未声明")
+                            actionText: MachineController.ekiConnected ? "断开" : "连接"
+                            actionEnabled: MachineController.protocol === "eki"
+                                           && !RsiTrajectoryController.running
+                                           && !RsiTrajectoryController.stepPending
+                            reason: MachineController.ekiConnected
+                                    ? ""
+                                    : "需要协议为 eki 且档案/机器人端已启用；连接成功仅代表有效会话"
+                            onActionTriggered: MachineController.ekiConnected
+                                               ? MachineController.disconnectRobot()
+                                               : MachineController.connectToRobot()
                         }
                     }
 
@@ -405,16 +437,20 @@ Item {
                                     font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
                                 }
                                 TechButton {
+                                    objectName: "axisStepMinus" + index
                                     text: "−"
-                                    enabled: false
+                                    enabled: calibrationPage.stepAvailable
                                     implicitWidth: 64 * UiMetrics.uiScale
                                     implicitHeight: 30 * UiMetrics.uiScale
+                                    onClicked: calibrationPage.requestManualStep(index, -1)
                                 }
                                 TechButton {
+                                    objectName: "axisStepPlus" + index
                                     text: "+"
-                                    enabled: false
+                                    enabled: calibrationPage.stepAvailable
                                     implicitWidth: 64 * UiMetrics.uiScale
                                     implicitHeight: 30 * UiMetrics.uiScale
+                                    onClicked: calibrationPage.requestManualStep(index, 1)
                                 }
                             }
                         }
@@ -441,10 +477,16 @@ Item {
                         Layout.fillWidth: true
                         spacing: 8 * UiMetrics.uiScale
                         TechButton {
+                            objectName: "motionStopButton"
                             text: "停止"
                             Layout.fillWidth: true
-                            enabled: RsiTrajectoryController.running
-                            onClicked: RsiTrajectoryController.stopTrajectory()
+                            enabled: RsiTrajectoryController.running || MachineController.ekiMotionBusy
+                            onClicked: {
+                                if (RsiTrajectoryController.running)
+                                    RsiTrajectoryController.stopTrajectory()
+                                else if (MachineController.ekiMotionBusy)
+                                    MachineController.requestEkiStop()
+                            }
                         }
                         TechButton {
                             text: "复位故障"
@@ -453,21 +495,35 @@ Item {
                             onClicked: RsiTrajectoryController.resetFault()
                         }
                         TechButton {
+                            objectName: "robotEnableRequest"
                             text: "请求使能"
                             Layout.fillWidth: true
-                            enabled: false
+                            enabled: MachineController.ekiConnected && MachineController.ekiSupports("enable")
+                                     && !MachineController.ekiMotionBusy
+                            onClicked: MachineController.enableRobot()
                         }
                         TechButton {
+                            objectName: "robotDisableRequest"
                             text: "请求禁用"
                             Layout.fillWidth: true
-                            enabled: false
+                            enabled: MachineController.ekiConnected && MachineController.ekiSupports("disable")
+                                     && !MachineController.ekiMotionBusy
+                            onClicked: MachineController.disableRobot()
+                        }
+                        TechButton {
+                            objectName: "robotAlarmReset"
+                            text: "EKI 复位报警"
+                            Layout.fillWidth: true
+                            enabled: MachineController.ekiConnected && MachineController.ekiSupports("reset")
+                                     && !MachineController.ekiMotionBusy
+                            onClicked: MachineController.resetAlarm()
                         }
                     }
 
                     Text {
                         Layout.fillWidth: true
-                        text: "使能/禁用按能力矩阵提供：当前 RSI 档案未声明远程使能，EKI 通道尚未接入，"
-                              + "故按钮禁用；实际状态不随点击伪造。停止为软件请求，物理急停由安全回路承担。"
+                        text: "使能与禁用按机器人能力矩阵提供：未声明时按钮禁用并说明原因；"
+                              + "请求结果以机器人反馈为准，不自动启动运动。停止为软件请求，物理急停由安全回路承担。"
                         color: Theme.textDisabled
                         wrapMode: Text.Wrap
                         font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)

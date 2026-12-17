@@ -339,3 +339,13 @@ V1.4.1：修复标定对话框首次打开时步骤面板塌缩/内容溢出，�
 - [x] QML 生命周期接线：`App.qml` 窗口失焦与导航离开调用停止方法，运行未确认时阻止离开并显示状态提示；`CalibrationPage.qml` 控制标签离开同样阻止并显示错误状态。
 - [x] 新增 `runtimeStopConfirmTimeoutAndManualConfirm` 与控制器失焦停止回归；`ctest` 5/5（123 通过、2 跳过），QML 令牌/三档布局与 `qmllint` 通过。
 - [ ] 真实窗口管理器失焦/机器人端看门狗与现场验收、EKI 工具/负载读回事务（6.5）与阶段 6 控件接线仍待实施。
+
+
+## V1.15.17 手动单轴步进与能力驱动控制（2026-12-17）
+
+- [x] `robot.manual_control` 步进参数（步长/时长/最大速度/最大加速度）进入 device.yaml 与 RSI/EKI 配置加载校验。
+- [x] RSI `stepJoint`：新鲜实际关节反馈起点、两点短轨迹 Validator 校验、软限位/速度拒绝、异步 load→prepare→start、`STEP_BUSY` 不排队、完成结果标记与所有权/许可释放。
+- [x] EKI `requestEkiStep`/`requestEkiStop`/`ekiMotionBusy` 与能力矩阵门禁：未声明 step/enable/disable/reset 或已有挂起命令时拒绝且不发命令；停止优先幂等。
+- [x] QML 控制页：EKI 连接/断开与能力展示、停止（RSI/EKI）、请求使能/禁用/EKI 复位按能力绑定、A1–A6 ± 按当前通道与许可使能。
+- [x] 新增 `rsiControllerAxisStepBoundsAndDoubleClick`、`machineEkiCapabilityAndStepDispatch` 回归；`ctest` 5/5（125 通过、2 跳过），qmllint/OpenSpec 校验通过。
+- [ ] 真实机器人反馈/EKI 机器人端执行契约、工具/负载读回事务（6.5）、真实法兰来源与配对（6.4）、结果/验收状态（6.6）与现场验收仍待实施。

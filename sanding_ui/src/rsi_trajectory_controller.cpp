@@ -10,6 +10,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QUrl>
+#include <cmath>
 
 #include "sanding_ui/machine_controller.h"
 #include "sanding_ui/rsi_config_loader.h"
@@ -126,6 +127,7 @@ namespace sanding_ui
         if (!m_client)
             return;
         m_permitRenewTimer.stop();
+        clearStepState();
         releaseMotionOwnership(QStringLiteral("RSI 运行进程停止"));
         m_client->stopServer();
         m_runtimeStarted = false;
@@ -190,6 +192,11 @@ namespace sanding_ui
 
     void RsiTrajectoryController::loadTrajectory(const QString &fileUrl)
     {
+        if (m_stepPending)
+        {
+            reject(QStringLiteral("STEP_BUSY"), QStringLiteral("单轴步进进行中，单次只接受一个操作，不排队"));
+            return;
+        }
         if (m_mode != QStringLiteral("rsi_trajectory"))
         {
             reject(QStringLiteral("MODE"), QStringLiteral("请先切换到真实轨迹模式"));
@@ -250,6 +257,11 @@ namespace sanding_ui
 
     void RsiTrajectoryController::prepareTrajectory()
     {
+        if (m_stepPending)
+        {
+            reject(QStringLiteral("STEP_BUSY"), QStringLiteral("单轴步进进行中，单次只接受一个操作，不排队"));
+            return;
+        }
         if (!m_trajectoryLoaded)
         {
             reject(QStringLiteral("NOT_LOADED"), QStringLiteral("请先加载轨迹"));
@@ -302,6 +314,11 @@ namespace sanding_ui
 
     void RsiTrajectoryController::startTrajectory()
     {
+        if (m_stepPending)
+        {
+            reject(QStringLiteral("STEP_BUSY"), QStringLiteral("单轴步进进行中，单次只接受一个操作，不排队"));
+            return;
+        }
         if (!m_prepared)
         {
             reject(QStringLiteral("NOT_PREPARED"), QStringLiteral("轨迹尚未准备完成"));
@@ -439,6 +456,7 @@ namespace sanding_ui
     void RsiTrajectoryController::resetFault()
     {
         m_permitRenewTimer.stop();
+        clearStepState();
         if (m_safety)
         {
             m_safety->revokeRealMotionPermit(QStringLiteral("故障复位"));
@@ -471,6 +489,7 @@ namespace sanding_ui
     void RsiTrajectoryController::onClientDisconnected()
     {
         m_permitRenewTimer.stop();
+        clearStepState();
         releaseMotionOwnership(QStringLiteral("运行进程连接断开"));
         m_runtimeState = QStringLiteral("DISCONNECTED");
         m_sessionState = QStringLiteral("IDLE");
@@ -492,6 +511,18 @@ namespace sanding_ui
     {
         if (status != QStringLiteral("ok"))
         {
+            if (m_stepPending && (command == QStringLiteral("load")
+                                  || command == QStringLiteral("prepare")
+                                  || command == QStringLiteral("start")))
+            {
+                clearStepState();
+                m_permitRenewTimer.stop();
+                if (m_safety)
+                {
+                    m_safety->revokeRealMotionPermit(QStringLiteral("单轴步进命令被拒绝"));
+                    releaseMotionOwnership(QStringLiteral("单轴步进命令被拒绝"));
+                }
+            }
             if (command == QStringLiteral("start") || command == QStringLiteral("prepare"))
                 m_prepared = false;
             if (command == QStringLiteral("start"))
@@ -507,16 +538,49 @@ namespace sanding_ui
         if (command == QStringLiteral("load"))
         {
             m_validationMessage = QStringLiteral("运行进程已加载轨迹");
+            if (m_stepPending && m_stepPhase == QStringLiteral("LOADING"))
+            {
+                m_stepPhase = QStringLiteral("PREPARING");
+                if (!sendCommand(QStringLiteral("prepare")))
+                {
+                    clearStepState();
+                    if (m_safety)
+                    {
+                        m_safety->revokeRealMotionPermit(QStringLiteral("单轴步进准备发送失败"));
+                        releaseMotionOwnership(QStringLiteral("单轴步进准备发送失败"));
+                    }
+                }
+            }
         }
         else if (command == QStringLiteral("prepare"))
         {
             m_prepared = true;
+            if (m_stepPending && m_stepPhase == QStringLiteral("PREPARING"))
+            {
+                m_stepPhase = QStringLiteral("STARTING");
+                const QJsonObject permit{
+                    {QStringLiteral("source"), m_permitSource},
+                    {QStringLiteral("session_id"), static_cast<double>(m_config.sessionId)},
+                    {QStringLiteral("expires_in_ms"), m_stepPermitTtlMs},
+                    {QStringLiteral("profile_hash"), m_config.profileHash}};
+                if (!sendCommand(QStringLiteral("start"), QJsonObject{{QStringLiteral("permit"), permit}}))
+                {
+                    clearStepState();
+                    if (m_safety)
+                    {
+                        m_safety->revokeRealMotionPermit(QStringLiteral("单轴步进启动发送失败"));
+                        releaseMotionOwnership(QStringLiteral("单轴步进启动发送失败"));
+                    }
+                }
+            }
         }
         else if (command == QStringLiteral("start"))
         {
             m_prepared = true;
             m_errorMessage.clear();
             m_permitRenewTimer.start(qMax(50, permitTtlMs() / 2));
+            if (m_stepPending && m_stepPhase == QStringLiteral("STARTING"))
+                m_stepPhase = QStringLiteral("RUNNING");
         }
         else if (command == QStringLiteral("pause") || command == QStringLiteral("stop"))
         {
@@ -549,6 +613,7 @@ namespace sanding_ui
         {
             const QString code = data.value(QStringLiteral("code")).toString();
             const QString message = data.value(QStringLiteral("message")).toString();
+            clearStepState();
             m_permitRenewTimer.stop();
             if (m_safety)
             {
@@ -562,6 +627,13 @@ namespace sanding_ui
         }
         if (event == QStringLiteral("completed"))
         {
+            const bool wasStep = m_stepPending;
+            const int stepAxis = m_stepAxis;
+            const int stepDirection = m_stepDirection;
+            const QString stepName = m_stepName;
+            clearStepState();
+            if (wasStep)
+                m_errorMessage.clear();
             m_progressPercent = 100.0;
             m_runtimeState = QStringLiteral("COMPLETED");
             m_prepared = false;
@@ -575,7 +647,13 @@ namespace sanding_ui
             result.insert(QStringLiteral("mode"), m_simulator ? QStringLiteral("simulator")
                                                              : QStringLiteral("rsi_trajectory"));
             result.insert(QStringLiteral("hardwareValidated"), !m_simulator);
-            result.insert(QStringLiteral("trajectory"), m_trajectoryName);
+            result.insert(QStringLiteral("trajectory"), wasStep ? stepName : m_trajectoryName);
+            if (wasStep)
+            {
+                result.insert(QStringLiteral("manualStep"), true);
+                result.insert(QStringLiteral("manualStepAxis"), stepAxis + 1);
+                result.insert(QStringLiteral("manualStepDirection"), stepDirection);
+            }
             result.insert(QStringLiteral("profile"), m_config.profileName);
             result.insert(QStringLiteral("durationSec"), data.value(QStringLiteral("durationSec")).toDouble());
             result.insert(QStringLiteral("samples"), data.value(QStringLiteral("samples")).toDouble());
@@ -600,19 +678,29 @@ namespace sanding_ui
             || m_runtimeState == QStringLiteral("FAULT");
         if (terminal)
         {
-            m_permitRenewTimer.stop();
-            if (m_safety)
+            if (m_runtimeState == QStringLiteral("COMPLETED") && m_stepPending)
             {
-                m_safety->revokeRealMotionPermit(QStringLiteral("RSI 状态：") + m_runtimeState);
-                releaseMotionOwnership(QStringLiteral("RSI 状态：") + m_runtimeState);
+                // 运行进程先推 COMPLETED 状态、随后推 completed 事件携带步进结果；
+                // 单轴步进需把状态保留到事件到达再清理与释放。
+            }
+            else
+            {
+                clearStepState();
+                m_permitRenewTimer.stop();
+                if (m_safety)
+                {
+                    m_safety->revokeRealMotionPermit(QStringLiteral("RSI 状态：") + m_runtimeState);
+                    releaseMotionOwnership(QStringLiteral("RSI 状态：") + m_runtimeState);
+                }
             }
         }
-        else if (m_runtimeState == QStringLiteral("IDLE")
+        else if (!m_stepPending && (m_runtimeState == QStringLiteral("IDLE")
                  || m_runtimeState == QStringLiteral("LOADED")
                  || m_runtimeState == QStringLiteral("MONITOR")
-                 || m_runtimeState == QStringLiteral("DISCONNECTED"))
+                 || m_runtimeState == QStringLiteral("DISCONNECTED")))
         {
             // 非运行中间态：若仍持有所有权则释放；不把 PREPARED 视为已停止，避免启动握手竞态。
+            // 单轴步进依次经过 LOADED/PREPARED，不得在此误释放步进所有权与续期定时器。
             m_permitRenewTimer.stop();
             releaseMotionOwnership(QStringLiteral("RSI 状态：") + m_runtimeState);
         }
@@ -659,6 +747,205 @@ namespace sanding_ui
         m_errorMessage = QStringLiteral("离开控制区域或窗口失焦（%1）：已撤销许可并请求停止，"
                                         "等待机器人停止确认").arg(detail);
         emit statusChanged();
+    }
+
+    int RsiTrajectoryController::stepPermitTtlMs() const
+    {
+        const int desired = qMax(m_config.permitTimeoutMs, m_config.manualStepDurationMs + 500);
+        const int maxTtl = m_safety ? m_safety->maxRealPermitTtlMs() : desired;
+        return qBound(50, desired, qMax(100, maxTtl));
+    }
+
+    void RsiTrajectoryController::clearStepState()
+    {
+        m_stepPending = false;
+        m_stepAxis = -1;
+        m_stepDirection = 0;
+        m_stepPhase.clear();
+        m_stepName.clear();
+        m_stepPermitTtlMs = 0;
+    }
+
+    bool RsiTrajectoryController::stepJoint(int axisIndex, int direction)
+    {
+        if (axisIndex < 0 || axisIndex >= kJointCount)
+        {
+            reject(QStringLiteral("STEP_AXIS_INVALID"), QStringLiteral("步进关节序号必须在 A1–A6"));
+            return false;
+        }
+        if (direction != 1 && direction != -1)
+        {
+            reject(QStringLiteral("STEP_DIRECTION_INVALID"), QStringLiteral("步进方向必须为正或负"));
+            return false;
+        }
+        if (m_mode != QStringLiteral("rsi_trajectory"))
+        {
+            reject(QStringLiteral("MODE"), QStringLiteral("请先切换到真实轨迹模式"));
+            return false;
+        }
+        if (!m_client || !m_client->isConnected())
+        {
+            reject(QStringLiteral("NO_RUNTIME"), QStringLiteral("RSI 运行进程未连接"));
+            return false;
+        }
+        if (m_stepPending || m_prepared || m_runtimeState == QStringLiteral("RUNNING")
+            || m_runtimeState == QStringLiteral("PENDING_STOP"))
+        {
+            reject(QStringLiteral("STEP_BUSY"),
+                   QStringLiteral("已有运动请求处理中或轨迹已准备；单次点击只接受一个操作，不排队"));
+            return false;
+        }
+        if (m_runtimeState != QStringLiteral("MONITOR")
+            && m_runtimeState != QStringLiteral("IDLE")
+            && m_runtimeState != QStringLiteral("COMPLETED")
+            && m_runtimeState != QStringLiteral("STOPPED"))
+        {
+            reject(QStringLiteral("STEP_STATE"),
+                   QStringLiteral("运行进程当前状态 %1 不支持单轴步进，请先复位/重新准备").arg(m_runtimeState));
+            return false;
+        }
+        if (m_trajectoryLoaded)
+        {
+            reject(QStringLiteral("STEP_TRAJECTORY_LOADED"),
+                   QStringLiteral("已加载连续轨迹，请先完成/复位后再单轴步进"));
+            return false;
+        }
+        if (!m_safety)
+        {
+            reject(QStringLiteral("NO_SAFETY"), QStringLiteral("缺少安全联锁"));
+            return false;
+        }
+        if (!m_limits.allValid())
+        {
+            reject(QStringLiteral("LIMITS_MISSING"), QStringLiteral("运动限制档案缺失或不合法"));
+            return false;
+        }
+        if (!m_machine || !m_machine->feedbackValid())
+        {
+            reject(QStringLiteral("STEP_NO_FEEDBACK"),
+                   QStringLiteral("缺少新鲜实际关节位置反馈，无法校验单轴步进起点"));
+            return false;
+        }
+        const QVariantMap feedback = m_machine->jointFeedback();
+        JointVector start{};
+        for (int i = 0; i < kJointCount; ++i)
+        {
+            const QVariant value = feedback.value(QStringLiteral("a%1").arg(i + 1));
+            if (!value.isValid() || !std::isfinite(value.toDouble()))
+            {
+                reject(QStringLiteral("STEP_NO_FEEDBACK"),
+                       QStringLiteral("关节反馈字段缺失或为非有限值"));
+                return false;
+            }
+            start[static_cast<std::size_t>(i)] = value.toDouble();
+        }
+        const double stepDeg = m_config.manualStepDeg;
+        const int durationMs = m_config.manualStepDurationMs;
+        if (!std::isfinite(stepDeg) || stepDeg <= 0.0 || durationMs <= 0)
+        {
+            reject(QStringLiteral("STEP_CONFIG"), QStringLiteral("手动步进参数非法"));
+            return false;
+        }
+        const double target = start[static_cast<std::size_t>(axisIndex)]
+                              + double(direction) * stepDeg;
+        const AxisLimit &limit = m_limits.axis[static_cast<std::size_t>(axisIndex)];
+        if (target < limit.minPosition || target > limit.maxPosition)
+        {
+            reject(QStringLiteral("STEP_LIMIT"),
+                   QStringLiteral("步进目标超出 A%1 关节软限位，已拒绝").arg(axisIndex + 1));
+            return false;
+        }
+        const double durationSec = double(durationMs) / 1000.0;
+        const double velocity = stepDeg / durationSec;
+        if (velocity > m_config.manualStepMaxVelocityDegS
+            || velocity > limit.maxVelocity)
+        {
+            reject(QStringLiteral("STEP_DYNAMIC"),
+                   QStringLiteral("步进速度 %1°/s 超过手动/关节动态上限").arg(velocity, 0, 'f', 2));
+            return false;
+        }
+        JointTrajectory trajectory;
+        trajectory.schemaVersion = 1;
+        trajectory.robotModel = m_config.robotModel;
+        for (int i = 1; i <= kJointCount; ++i)
+            trajectory.jointNames.append(QStringLiteral("A%1").arg(i));
+        trajectory.timeUnit = QStringLiteral("s");
+        trajectory.angleUnit = QStringLiteral("deg");
+        trajectory.limitProfile = m_config.profileName;
+        JointTrajectoryPoint firstPoint;
+        firstPoint.t = 0.0;
+        firstPoint.position = start;
+        JointTrajectoryPoint lastPoint;
+        lastPoint.t = durationSec;
+        lastPoint.position = start;
+        lastPoint.position[static_cast<std::size_t>(axisIndex)] = target;
+        trajectory.points = {firstPoint, lastPoint};
+        const TrajectoryValidationResult validation =
+            TrajectoryValidator::validate(trajectory, m_limits, m_trajConfig, &start);
+        if (!validation.valid)
+        {
+            reject(validation.code, validation.message);
+            return false;
+        }
+        if (!m_safety->motionOwner().isEmpty()
+            && !m_safety->motionOwnershipHeldBy(QStringLiteral("rsi")))
+        {
+            reject(QStringLiteral("MOTION_OWNERSHIP"),
+                   QStringLiteral("运动操作所有权由 %1（%2）持有；冲突请求不排队")
+                       .arg(m_safety->motionOwner(), m_safety->motionOperation()));
+            return false;
+        }
+        if (!m_safety->motionOwnershipHeldBy(QStringLiteral("rsi")))
+        {
+            if (!m_safety->acquireMotionOwnership(QStringLiteral("rsi"), QStringLiteral("step")))
+            {
+                reject(QStringLiteral("MOTION_OWNERSHIP"),
+                       QStringLiteral("无法获取运动所有权：%1（%2）正在操作")
+                           .arg(m_safety->motionOwner(), m_safety->motionOperation()));
+                return false;
+            }
+        }
+        const int ttl = stepPermitTtlMs();
+        if (!m_safety->realMotionAllowed())
+        {
+            if (!m_safety->grantRealMotionPermit(m_permitSource, m_config.sessionId,
+                                                 m_config.profileHash, ttl))
+            {
+                releaseMotionOwnership(QStringLiteral("真实运动许可未通过"));
+                reject(QStringLiteral("PERMIT_DENIED"), QStringLiteral("真实运动许可未通过"));
+                return false;
+            }
+        }
+        m_motionAuthorized = true;
+        m_stepPending = true;
+        m_stepAxis = axisIndex;
+        m_stepDirection = direction;
+        m_stepPhase = QStringLiteral("LOADING");
+        m_stepName = QStringLiteral("step-A%1-%2")
+                         .arg(axisIndex + 1)
+                         .arg(direction > 0 ? QStringLiteral("plus") : QStringLiteral("minus"));
+        m_stepPermitTtlMs = ttl;
+        m_errorMessage.clear();
+        const QJsonObject args{
+            {QStringLiteral("name"), m_stepName},
+            {QStringLiteral("trajectory"), QString::fromUtf8(JointTrajectoryCodec::toJson(trajectory))}};
+        if (!sendCommand(QStringLiteral("load"), args))
+        {
+            clearStepState();
+            if (m_safety)
+            {
+                m_safety->revokeRealMotionPermit(QStringLiteral("单轴步进发送失败"));
+                releaseMotionOwnership(QStringLiteral("单轴步进发送失败"));
+            }
+            return false;
+        }
+        m_validationMessage = QStringLiteral("单轴步进 A%1 %2 %3° / %4 ms（等待机器人确认，不排队）")
+                                  .arg(axisIndex + 1)
+                                  .arg(direction > 0 ? QStringLiteral("+") : QStringLiteral("-"))
+                                  .arg(stepDeg, 0, 'f', 2)
+                                  .arg(durationMs);
+        emit statusChanged();
+        return true;
     }
 
     void RsiTrajectoryController::setError(const QString &code, const QString &message)

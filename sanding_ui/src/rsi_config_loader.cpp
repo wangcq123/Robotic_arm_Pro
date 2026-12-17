@@ -10,6 +10,7 @@
 
 #include <yaml-cpp/yaml.h>
 
+#include <cmath>
 #include <cstddef>
 
 namespace sanding_ui
@@ -91,6 +92,30 @@ namespace sanding_ui
                 trajectoryConfig.startTolerance = traj["start_tolerance"].as<double>(trajectoryConfig.startTolerance);
                 trajectoryConfig.interpolationCheckSamples =
                     traj["interpolation_check_samples"].as<int>(trajectoryConfig.interpolationCheckSamples);
+            }
+
+            if (root["robot"] && root["robot"]["manual_control"])
+            {
+                const YAML::Node manual = root["robot"]["manual_control"];
+                config.manualStepDeg = manual["step_deg"].as<double>(config.manualStepDeg);
+                config.manualStepDurationMs = manual["step_duration_ms"].as<int>(config.manualStepDurationMs);
+                config.manualStepMaxVelocityDegS =
+                    manual["max_velocity_deg_s"].as<double>(config.manualStepMaxVelocityDegS);
+                config.manualStepMaxAccelerationDegS2 =
+                    manual["max_acceleration_deg_s2"].as<double>(config.manualStepMaxAccelerationDegS2);
+                if (!std::isfinite(config.manualStepDeg) || config.manualStepDeg < 0.01
+                    || config.manualStepDeg > 30.0
+                    || config.manualStepDurationMs < 100 || config.manualStepDurationMs > 10000
+                    || !std::isfinite(config.manualStepMaxVelocityDegS)
+                    || config.manualStepMaxVelocityDegS < 0.001
+                    || config.manualStepMaxVelocityDegS > 1000.0
+                    || !std::isfinite(config.manualStepMaxAccelerationDegS2)
+                    || config.manualStepMaxAccelerationDegS2 < 0.001
+                    || config.manualStepMaxAccelerationDegS2 > 5000.0)
+                {
+                    error = QStringLiteral("robot.manual_control 参数越界");
+                    return false;
+                }
             }
 
             const YAML::Node axis = rsi["limits"]["axis"];

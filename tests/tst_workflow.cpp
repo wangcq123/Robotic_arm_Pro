@@ -950,6 +950,215 @@ rsi:
         QTRY_VERIFY_WITH_TIMEOUT(machine.ekiState() == QStringLiteral("DISCONNECTED"), 3000);
     }
 
+    void machineEkiCapabilityAndStepDispatch() {
+        EkiSimulator simulator;
+        QString error;
+        QVERIFY(simulator.listen(0, error));
+        simulator.setSessionId(123);
+        simulator.setFeedbackIntervalMs(10);
+        simulator.setCompleteAfterTicks(5);
+        simulator.setJoints({1, -2, 3, -4, 5, -6});
+        simulator.setFlange(EkiFlange{100, 200, 300, 10, 20, 30, true});
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("device.yaml");
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(QStringLiteral(R"(robot:
+  ip: "127.0.0.1"
+  port: 54600
+  protocol: "eki"
+  heartbeat_ms: 100
+  eki:
+    enabled: true
+    profile_name: "test-profile"
+    protocol_version: "1"
+    host: "127.0.0.1"
+    port: %1
+    connect_timeout_ms: 1000
+    feedback_timeout_ms: 300
+    command_timeout_ms: 1000
+    max_message_bytes: 65536
+    session_id: 123
+    robot_model: "KR210-R2700-2"
+    profile_hash: "test-hash"
+  manual_control:
+    step_deg: 1.5
+    step_duration_ms: 400
+    max_velocity_deg_s: 5.0
+    max_acceleration_deg_s2: 10.0
+)").arg(simulator.port()).toUtf8());
+        file.close();
+
+        MachineController machine;
+        SafetyController safety;
+        machine.setSafetyController(&safety);
+        machine.loadConfiguration(path);
+        machine.connectToRobot();
+        QTRY_VERIFY_WITH_TIMEOUT(machine.isEkiConnected(), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(machine.feedbackValid(), 3000);
+        QSignalSpy errors(&machine, &MachineController::robotError);
+        QSignalSpy received(&simulator, &EkiSimulator::commandReceived);
+        for (const QString &cap : {QStringLiteral("step"), QStringLiteral("enable"),
+                                   QStringLiteral("disable"), QStringLiteral("reset"),
+                                   QStringLiteral("tool")})
+            QVERIFY(machine.ekiSupports(cap));
+
+        // 无真实许可：EKI 步进拒绝且不发送命令。
+        QVERIFY(!machine.requestEkiStep(0, 1));
+        QCOMPARE(received.count(), 0);
+        safety.updateRealInputs(true, true, false, true, 0.0, 20.0, true);
+        QVERIFY(safety.grantRealMotionPermit(QStringLiteral("operator"), 1,
+                                             QStringLiteral("test-hash"), 5000));
+        // 合法步进只接受一次；处理中再次点击被拒绝且不排队。
+        QVERIFY2(machine.requestEkiStep(0, 1), qPrintable(errors.last().at(1).toString()));
+        QVERIFY(machine.ekiMotionBusy());
+        QVERIFY(!safety.acquireMotionOwnership(QStringLiteral("rsi"), QStringLiteral("trajectory")));
+        QVERIFY(!machine.requestEkiStep(1, -1));
+        QVERIFY(errors.last().at(0).toString().contains(QStringLiteral("EKI_BUSY")));
+        QTRY_VERIFY_WITH_TIMEOUT(received.count() >= 1, 2000);
+        QCOMPARE(received.last().at(1).toString(), QStringLiteral("STEP"));
+        QTRY_VERIFY_WITH_TIMEOUT(machine.ekiOperationState() == QStringLiteral("COMPLETED"), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(safety.motionOwner().isEmpty(), 2000);
+        QVERIFY(!machine.ekiMotionBusy());
+        // 非法关节/方向明确拒绝。
+        QVERIFY(!machine.requestEkiStep(9, 1));
+        QVERIFY(!machine.requestEkiStep(0, 0));
+
+        // 机器人端未声明能力：步进/使能/禁用/复位一致禁用并说明原因，不发送命令。
+        simulator.setCapabilities({{QStringLiteral("step"), false}, {QStringLiteral("enable"), false},
+                                   {QStringLiteral("disable"), false}, {QStringLiteral("reset"), false},
+                                   {QStringLiteral("tool"), false}});
+        QTRY_VERIFY_WITH_TIMEOUT(!machine.ekiSupports(QStringLiteral("step")), 3000);
+        const int before = received.count();
+        const int errorsBefore = errors.count();
+        QVERIFY(!machine.requestEkiStep(0, 1));
+        machine.enableRobot();
+        machine.disableRobot();
+        machine.resetAlarm();
+        QVERIFY(errors.count() >= errorsBefore + 4);
+        for (int i = errorsBefore; i < errors.count(); ++i)
+            QCOMPARE(errors.at(i).at(0).toString(), QStringLiteral("EKI_CAPABILITY_MISSING"));
+        QTest::qWait(100);
+        QCOMPARE(received.count(), before);
+        QVERIFY(machine.robotState() != QStringLiteral("ENABLED"));
+        machine.disconnectRobot();
+        QTRY_VERIFY_WITH_TIMEOUT(machine.ekiState() == QStringLiteral("DISCONNECTED"), 3000);
+    }
+
+    void rsiControllerAxisStepBoundsAndDoubleClick() {
+        const QString runtimeExe = QDir(QCoreApplication::applicationDirPath())
+                                       .filePath(QStringLiteral("sanding_rsi_runtime"));
+        if (!QFile::exists(runtimeExe))
+            QSKIP("未构建 sanding_rsi_runtime，跳过 RSI 单轴步进测试");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString configPath = dir.filePath(QStringLiteral("device.yaml"));
+        {
+            QFile config(configPath);
+            QVERIFY(config.open(QIODevice::WriteOnly));
+            config.write(R"(
+robot:
+  manual_control:
+    step_deg: 1.0
+    step_duration_ms: 500
+    max_velocity_deg_s: 5.0
+    max_acceleration_deg_s2: 10.0
+rsi:
+  enabled: true
+  profile_name: "sim-profile"
+  protocol_version: "v1"
+  bind_address: "127.0.0.1"
+  bind_port: 56233
+  peer_address: "127.0.0.1"
+  peer_port: 0
+  cycle_ms: 4
+  feedback_timeout_ms: 200
+  permit_timeout_ms: 2000
+  stop_confirm_timeout_ms: 2000
+  session_id: 9
+  correction_mode: "relative"
+  robot_model: "KR210-R2700-2"
+  profile_hash: "sim-hash"
+  limits:
+    axis:
+      - {min: -1000, max: 1000, max_velocity: 1000, max_acceleration: 5000, max_jerk: 0}
+      - {min: -1000, max: 1000, max_velocity: 1000, max_acceleration: 5000, max_jerk: 0}
+      - {min: -1000, max: 1000, max_velocity: 1000, max_acceleration: 5000, max_jerk: 0}
+      - {min: -1000, max: 1000, max_velocity: 1000, max_acceleration: 5000, max_jerk: 0}
+      - {min: -1000, max: 1000, max_velocity: 1000, max_acceleration: 5000, max_jerk: 0}
+      - {min: -1000, max: 1000, max_velocity: 1000, max_acceleration: 5000, max_jerk: 0}
+)");
+        }
+        MachineController machine;
+        SafetyController safety;
+        RsiTrajectoryController rsi(&machine, &safety);
+        QString error;
+        QVERIFY2(rsi.loadConfiguration(configPath, error), qPrintable(error));
+        rsi.setSimulatorEnabled(true);
+        rsi.setMode(QStringLiteral("rsi_trajectory"));
+        QTRY_VERIFY_WITH_TIMEOUT(rsi.runtimeState() == QStringLiteral("MONITOR"), 5000);
+        QSignalSpy rejected(&rsi, &RsiTrajectoryController::commandRejected);
+        QSignalSpy completed(&rsi, &RsiTrajectoryController::trajectoryCompleted);
+
+        // 缺少新鲜实际位姿反馈：拒绝且不产生操作。
+        QVERIFY(!rsi.stepJoint(0, 1));
+        QCOMPARE(rejected.last().at(0).toString(), QStringLiteral("STEP_NO_FEEDBACK"));
+        machine.updateJointFeedback(JointVector{0, -90, 90, 0, 90, 0}, 1,
+                                    QStringLiteral("rsi-simulator"), true);
+        // 缺少真实许可/输入：拒绝并释放所有权。
+        QVERIFY(!rsi.stepJoint(0, 1));
+        QCOMPARE(rejected.last().at(0).toString(), QStringLiteral("PERMIT_DENIED"));
+        QVERIFY(safety.motionOwner().isEmpty());
+        QVERIFY(!rsi.stepPending());
+        safety.updateRealInputs(true, true, false, true, 0.0, 20.0, true);
+        QVERIFY(!rsi.stepJoint(6, 1));
+        QCOMPARE(rejected.last().at(0).toString(), QStringLiteral("STEP_AXIS_INVALID"));
+        QVERIFY(!rsi.stepJoint(0, 0));
+        QCOMPARE(rejected.last().at(0).toString(), QStringLiteral("STEP_DIRECTION_INVALID"));
+
+        // 单次点击只接受一个操作；运行中再次点击被拒绝且不排队。
+        QVERIFY2(rsi.stepJoint(0, 1), qPrintable(rejected.last().at(1).toString()));
+        QVERIFY(rsi.stepPending());
+        QVERIFY(safety.motionOwnershipHeldBy(QStringLiteral("rsi")));
+        QVERIFY(!rsi.stepJoint(0, 1));
+        QCOMPARE(rejected.last().at(0).toString(), QStringLiteral("STEP_BUSY"));
+        QTRY_VERIFY_WITH_TIMEOUT(completed.count() == 1, 5000);
+        const QVariantMap result = completed.first().at(0).toMap();
+        QCOMPARE(result.value(QStringLiteral("manualStep")).toBool(), true);
+        QCOMPARE(result.value(QStringLiteral("manualStepAxis")).toInt(), 1);
+        QCOMPARE(result.value(QStringLiteral("manualStepDirection")).toInt(), 1);
+        QCOMPARE(result.value(QStringLiteral("trajectory")).toString(), QStringLiteral("step-A1-plus"));
+        QVERIFY(!rsi.stepPending());
+        QVERIFY(!rsi.running());
+        QCOMPARE(rsi.runtimeState(), QStringLiteral("COMPLETED"));
+        QVERIFY(rsi.errorMessage().isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(safety.motionOwner().isEmpty(), 2000);
+        QVERIFY(!safety.realMotionAllowed());
+
+        // 完成后可从新的实际位置再次步进负方向。
+        machine.updateJointFeedback(JointVector{1, -90, 90, 0, 90, 0}, 2,
+                                    QStringLiteral("rsi-simulator"), true);
+        safety.updateRealInputs(true, true, false, true, 0.0, 20.0, true);
+        QVERIFY(rsi.stepJoint(5, -1));
+        QTRY_VERIFY_WITH_TIMEOUT(completed.count() == 2, 5000);
+        const QVariantMap second = completed.at(1).at(0).toMap();
+        QCOMPARE(second.value(QStringLiteral("manualStepAxis")).toInt(), 6);
+        QCOMPARE(second.value(QStringLiteral("manualStepDirection")).toInt(), -1);
+        QTRY_VERIFY_WITH_TIMEOUT(safety.motionOwner().isEmpty(), 2000);
+
+        // 目标超出关节软限位：在发送前拒绝，不接纳运动请求。
+        JointVector nearLimit{};
+        nearLimit[0] = 999.8;
+        machine.updateJointFeedback(nearLimit, 3, QStringLiteral("rsi-simulator"), true);
+        safety.updateRealInputs(true, true, false, true, 0.0, 20.0, true);
+        QVERIFY(!rsi.stepJoint(0, 1));
+        QCOMPARE(rejected.last().at(0).toString(), QStringLiteral("STEP_LIMIT"));
+        QVERIFY(safety.motionOwner().isEmpty());
+        QVERIFY(!rsi.stepPending());
+        rsi.setMode(QStringLiteral("demo"));
+    }
+
     void machineEkiDisabledByDefault() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

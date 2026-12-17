@@ -43,6 +43,11 @@ struct RsiConfig
     RsiCorrectionMode correctionMode = RsiCorrectionMode::Relative;
     QString robotModel;
     QString profileHash;
+    // 手动单轴步进参数（来自 device.yaml robot.manual_control，受范围校验）
+    double manualStepDeg = 1.0;
+    int manualStepDurationMs = 500;
+    double manualStepMaxVelocityDegS = 5.0;
+    double manualStepMaxAccelerationDegS2 = 10.0;
 };
 
 /** @brief 单个有效 RSI 周期反馈 */

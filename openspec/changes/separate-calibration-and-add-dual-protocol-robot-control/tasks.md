@@ -42,9 +42,9 @@
 
 ## 6. 按钮与标定数据接线
 
-- [ ] 6.1 RSI关节单轴短轨迹步进；验收：新鲜起点、有限位移/时长与完整限制校验，双击只接受一次。
-- [ ] 6.2 EKI正/负向离散步进；验收：机器人端接受/运行/完成/停止模拟全链路，目标越限拒绝。
-- [ ] 6.3 能力驱动使能/禁用请求及报警复位；验收：不支持禁用，支持也须机器人状态确认且不自动启动运动。
+- [x] 6.1 RSI关节单轴短轨迹步进；验收：新鲜起点、有限位移/时长与完整限制校验，双击只接受一次。`RsiTrajectoryController::stepJoint(axis,direction)` 从 `MachineController` 新鲜六轴反馈取起点，按 `robot.manual_control`（`step_deg/step_duration_ms/max_velocity_deg_s/max_acceleration_deg_s2`，越界加载失败）生成两点关节线性短轨迹并复用 `TrajectoryValidator` 校验起点/软限位/速度，缺少反馈、无许可、非法关节/方向与超限均拒绝且不残留所有权；异步 `load→prepare→start` 单操作状态机，`stepPending` 与 `STEP_BUSY` 拒绝双击/连发不排队；完成事件标记 `manualStep/axis/direction/trajectory` 并释放所有权/撤销许可；`loadTrajectory/prepareTrajectory/startTrajectory` 在步进期间拒绝。回归 `rsiControllerAxisStepBoundsAndDoubleClick` 覆盖无反馈/无许可/非法参数/双击拒绝/正反向两步/软限位拒绝。仍为 loopback 模拟器与注入反馈，真实机器人反馈/现场验收待 8.x。
+- [x] 6.2 EKI正/负向离散步进；验收：机器人端接受/运行/完成/停止模拟全链路，目标越限拒绝。`MachineController::requestEkiStep(axis,direction)` 生成有界 `STEP` 命令（`joint`、带符号 `delta_deg` 取自 `robot.manual_control.step_deg`、`max_velocity_deg_s`、`max_acceleration_deg_s2`），要求真实许可与唯一所有权、机器人端声明 `step` 能力；已有挂起操作时返回 `EKI_BUSY` 不排队，非法关节/方向拒绝；处理中 `ekiMotionBusy`，完成/拒绝/超时/断开按既有所有权与许可规则释放；`requestEkiStop` 允许停止优先且幂等。回归 `machineEkiCapabilityAndStepDispatch` 覆盖模拟器 STEP 接受→运行→完成、双击/并发拒绝、非法参数与能力关闭。真实 EKI 机器人端执行契约待现场。
+- [x] 6.3 能力驱动使能/禁用请求及报警复位；验收：不支持禁用，支持也须机器人状态确认且不自动启动运动。新增 `ekiSupports(capability)`（step/enable/disable/reset/tool）与能力矩阵驱动判断：`enableRobot/disableRobot/resetAlarm` 必须先由机器人反馈声明对应能力且无挂起命令，否则发出 `EKI_CAPABILITY_MISSING`/`EKI_BUSY` 且不发送命令；结果仅由 `operationUpdated` 终态更新 `robotState`/报错；QML 使能/禁用/EKI 复位按钮按连接与能力绑定并在运动/工具请求等待时禁用，EKI 卡片显示能力矩阵并支持连接/断开（仅同步会话，不代表就绪/许可）。回归 `machineEkiConnectionAndEnable` 与 `machineEkiCapabilityAndStepDispatch` 覆盖默认能力成功路径与能力关闭全部拒绝；RSI 远程使能未声明保持禁用。
 - [ ] 6.4 真实法兰来源与手眼配对；验收：关节不冒充法兰，时间/设备/工具不匹配拒绝，手动样本明示来源。
 - [ ] 6.5 EKI工具/负载事务与读回；验收：停止/确认/读回一致后生效，部分失败锁工具未知并禁止运动准备。
 - [ ] 6.6 来源、结果与验收状态；验收：局部应用/设备确认/现场验收分别记录，hardwareValidated不因非模拟器或全真实样本变true。

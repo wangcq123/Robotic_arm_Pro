@@ -51,6 +51,7 @@ class MachineController : public QObject
     Q_PROPERTY(QString ekiError      READ ekiError       NOTIFY ekiStateChanged)
     Q_PROPERTY(QVariantMap ekiCapabilities READ ekiCapabilities NOTIFY ekiCapabilitiesChanged)
     Q_PROPERTY(QString ekiOperationState READ ekiOperationState NOTIFY ekiOperationChanged)
+    Q_PROPERTY(bool ekiMotionBusy READ ekiMotionBusy NOTIFY ekiOperationChanged)
 
 public:
     explicit MachineController(QObject *parent = nullptr);
@@ -88,6 +89,13 @@ public:
     QString ekiError() const { return m_ekiError; }
     QVariantMap ekiCapabilities() const { return m_ekiCapabilities; }
     QString ekiOperationState() const { return m_ekiOperationState; }
+    bool ekiMotionBusy() const;
+    /** @brief 当前 EKI 能力矩阵是否声明该能力（step/enable/disable/reset/tool） */
+    Q_INVOKABLE bool ekiSupports(const QString &capability) const;
+    /** @brief EKI 单轴有界步进：一次点击一个操作，需真实许可/所有权/能力，不排队 */
+    Q_INVOKABLE bool requestEkiStep(int axisIndex, int direction);
+    /** @brief EKI 停止请求：停止优先，不排队且不经过运动所有权拒绝 */
+    Q_INVOKABLE bool requestEkiStop();
 
 /** @brief 设置控制器IP地址 */
     void setIpAddress(const QString &ip);
@@ -177,6 +185,10 @@ private:
     QHash<QString, QString> m_ekiPendingOps; ///< 操作 ID -> ENABLE/DISABLE/RESET/STEP/SET_TOOL
     SafetyController *m_safety = nullptr;
     bool m_ekiSafetyStopPending = false;
+    double m_manualStepDeg = 1.0;
+    int m_manualStepDurationMs = 500;
+    double m_manualStepMaxVelocityDegS = 5.0;
+    double m_manualStepMaxAccelerationDegS2 = 10.0;
     quint64 m_ekiOperationSeq = 0;
 };
 

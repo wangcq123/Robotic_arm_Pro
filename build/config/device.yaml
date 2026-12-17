@@ -18,6 +18,12 @@ robot:
     session_id: 0
     robot_model: "KR210-R2700-2"
     profile_hash: ""
+  # 手动单轴步进参数（RSI/EKI 共享；仅单次点击一次有限短运动，不连发/不排队）
+  manual_control:
+    step_deg: 1.0
+    step_duration_ms: 500
+    max_velocity_deg_s: 5.0
+    max_acceleration_deg_s2: 10.0
 camera:
   vendor: "alson"        # rvc / alson
   # ALSON 专用配置
