@@ -71,6 +71,10 @@ namespace sanding_ui
         Q_PROPERTY(QString tcpInvalidReason READ tcpInvalidReason NOTIFY stateChanged)
         Q_PROPERTY(QString handEyeInvalidReason READ handEyeInvalidReason NOTIFY stateChanged)
         Q_PROPERTY(QString tcpOrientationNote READ tcpOrientationNote NOTIFY stateChanged)
+        Q_PROPERTY(bool saved READ saved NOTIFY stateChanged)
+        Q_PROPERTY(bool deviceConfirmed READ deviceConfirmed NOTIFY stateChanged)
+        Q_PROPERTY(QString resultSource READ resultSource NOTIFY stateChanged)
+        Q_PROPERTY(QVariantMap resultStatus READ resultStatus NOTIFY stateChanged)
 
     public:
         explicit CalibrationController(MachineController *machine = nullptr, QObject *parent = nullptr);
@@ -125,6 +129,11 @@ namespace sanding_ui
         QString handEyeInvalidReason() const { return m_handEye.invalidReason; }
         /** @brief TCP 结果姿态可用性说明；四点法只解位置，姿态不可用 */
         QString tcpOrientationNote() const;
+        bool saved() const { return m_type == Type::None ? false : active().saved; }
+        bool deviceConfirmed() const;
+        QString resultSource() const;
+        /** @brief 计算/保存/局部应用/设备确认/现场验收分离状态（现场验收恒 false） */
+        QVariantMap resultStatus() const;
 
         /** @brief 开始 TCP 标定，仅清空 TCP 会话，不影响手眼会话 */
         Q_INVOKABLE void startTcpCalibration();
@@ -144,6 +153,9 @@ namespace sanding_ui
                                                 double ta, double tb, double tc);
         /** @brief 提供相机检测到的标定板位姿，供手眼采样配对（相机→标定板） */
         Q_INVOKABLE void setTargetPose(double x, double y, double z, double a, double b, double c);
+        /** @brief 设置待配对相机位姿的来源设备/会话/坐标版本（默认 camera/0/camera-v1） */
+        Q_INVOKABLE void setTargetPoseMeta(const QString &source, quint64 sessionId,
+                                           const QString &coordinateVersion);
         /** @brief 清除待配对的标定板位姿 */
         Q_INVOKABLE void clearTargetPose();
         /** @brief 撤销最近一个样本 */
@@ -182,6 +194,17 @@ namespace sanding_ui
             double targetC = 0.0;
             bool hasTarget = false;   ///< 是否含相机检测到的标定板位姿
             QString source = "synthetic"; ///< synthetic/manual/feedback，仅描述采样来源
+            // 可追溯元数据：设备/协议来源、会话、工具版本、时间与配对偏差。
+            QString deviceSource;
+            quint64 sessionId = 0;
+            QString toolVersion;
+            qint64 capturedAtMs = 0;
+            qint64 flangeAgeMs = 0;
+            qint64 targetCapturedAtMs = 0;
+            qint64 targetSkewMs = 0;
+            QString targetSource;
+            quint64 targetSessionId = 0;
+            QString coordinateVersion;
         };
 
         /** @brief 单类标定的独立会话；TCP 与手眼各自维护，互不覆盖 */
@@ -193,6 +216,7 @@ namespace sanding_ui
             QString invalidReason;
             double currentError = 0.0;
             bool resultReady = false;
+            bool saved = false;
             bool applied = false;
             bool hasContact = false;
             QVector3D contactPoint;
@@ -201,6 +225,10 @@ namespace sanding_ui
             double targetA = 0.0;
             double targetB = 0.0;
             double targetC = 0.0;
+            qint64 targetCapturedAtMs = 0;
+            QString targetSource = QStringLiteral("camera");
+            quint64 targetSessionId = 0;
+            QString targetCoordinateVersion = QStringLiteral("camera-v1");
 
             void clear();
         };
@@ -230,6 +258,8 @@ namespace sanding_ui
         int m_handEyeMaxSamples = 15;
         double m_tcpThresholdMm = 0.5;
         double m_handEyeThresholdMm = 1.0;
+        int m_flangeMaxAgeMs = 2000;
+        int m_pairMaxSkewMs = 500;
         QString m_mounting = QStringLiteral("eye_to_hand");
         double m_toolMass = 0.0;
         double m_toolCogX = 0.0;

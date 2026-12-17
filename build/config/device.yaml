@@ -77,6 +77,8 @@ calibration:
     min_samples: 10
     max_samples: 15
     error_threshold_mm: 1.0
+    flange_max_age_ms: 2000   # 法兰反馈超过该年龄拒绝作为真实样本
+    pair_max_skew_ms: 500     # 相机标定板位姿与法兰反馈最大采集时间差
 
 # 安全联锁配置
 safety:

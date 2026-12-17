@@ -359,3 +359,13 @@ V1.4.1：修复标定对话框首次打开时步骤面板塌缩/内容溢出，�
 - [x] `CalibrationController::apply` 在 EKI 已同步时走工具事务，未接受报错；离线未连接保持演示骨架；QML 显示工具事务/版本/未知告警。
 - [x] 新增 `protocolToolReadbackValidation`、`machineEkiToolTransactionReadbackAndUnknownLock` 回归；`ctest` 5/5（127 通过、2 跳过），qmllint/OpenSpec 校验通过。
 - [ ] 真实 EKI 机器人端工具槽位与读回契约、6.4 真实法兰配对、6.6 结果/验收状态分离与现场验收仍待实施。
+
+
+## V1.15.19 标定真实法兰来源、手眼配对与结果状态分离（2026-12-17）
+
+- [x] `MachineController` 法兰位姿追溯来源/会话/单调年龄（`flangePose` 附带 `source/sessionId/ageMs`、`flangeAgeMs/flangeFresh`）；EKI 反馈标记 `eki` 来源与会话号，RSI 关节反馈不写法兰。
+- [x] `CalibrationController::addSample` 拒绝关节/合成/手动/演示/模拟来源及过期法兰（`calibration.hand_eye.flange_max_age_ms`）；真实样本记录设备/会话/工具版本/坐标版本/采集时间/法兰年龄。
+- [x] 手眼配对校验目标时间戳与 `calibration.hand_eye.pair_max_skew_ms`，校验会话内设备来源、工具版本、相机来源与坐标版本一致（`setTargetPoseMeta` 可设置目标元数据）；手动/演示样本明确来源。
+- [x] 结果状态分离：`saved/deviceConfirmed/resultSource/resultStatus` 与导出 JSON 分离计算/保存/局部应用/设备确认/现场验收/来源，`fieldAccepted` 与 `hardwareValidated` 恒 false；EKI 设备确认要求工具事务 VERIFIED 且工具/负载一致；QML 显示分离状态。
+- [x] 新增 `calibrationTraceabilityPairingAndStatus` 与 EKI 工具版本一致性/设备确认回归；`ctest` 5/5（128 通过、2 跳过），qmllint/OpenSpec 校验通过。
+- [ ] 真实设备来源配对、现场验收独立记录流程与现场验收仍待实施。

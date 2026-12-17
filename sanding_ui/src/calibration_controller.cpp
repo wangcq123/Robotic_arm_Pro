@@ -12,6 +12,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
+#include <QSettings>
 #include <QUrl>
 #include <algorithm>
 #include <array>
@@ -392,6 +393,15 @@ namespace sanding_ui
         : QObject(parent), m_machine(machine)
     {
         loadConfig();
+        if (m_machine)
+        {
+            connect(m_machine, &MachineController::toolTransactionChanged, this,
+                    [this] { emit stateChanged(); });
+            connect(m_machine, &MachineController::toolFrameChanged, this,
+                    [this] { emit stateChanged(); });
+            connect(m_machine, &MachineController::toolLoadChanged, this,
+                    [this] { emit stateChanged(); });
+        }
     }
 
     /** @brief 清空单个会话的样本、结果与应用状态 */
@@ -403,6 +413,7 @@ namespace sanding_ui
         invalidReason.clear();
         currentError = 0.0;
         resultReady = false;
+        saved = false;
         applied = false;
         hasContact = false;
         contactPoint = {};
@@ -411,6 +422,10 @@ namespace sanding_ui
         targetA = 0.0;
         targetB = 0.0;
         targetC = 0.0;
+        targetCapturedAtMs = 0;
+        targetSource = QStringLiteral("camera");
+        targetSessionId = 0;
+        targetCoordinateVersion = QStringLiteral("camera-v1");
     }
 
     void CalibrationController::loadConfig()
@@ -451,6 +466,17 @@ namespace sanding_ui
             m_mounting = mounting;
         else if (!mounting.isEmpty())
             qWarning().noquote() << "[config] calibration.hand_eye.mounting 非法，保留原值";
+        const QSettings settings;
+        m_flangeMaxAgeMs = ConfigLoader::resolveInt(
+            QStringLiteral("SANDING_CALIBRATION_FLANGE_MAX_AGE_MS"), settings,
+            QStringLiteral("calibration/flangeMaxAgeMs"), document,
+            QStringLiteral("calibration.hand_eye.flange_max_age_ms"), m_flangeMaxAgeMs,
+            100, 60000);
+        m_pairMaxSkewMs = ConfigLoader::resolveInt(
+            QStringLiteral("SANDING_CALIBRATION_PAIR_MAX_SKEW_MS"), settings,
+            QStringLiteral("calibration/pairMaxSkewMs"), document,
+            QStringLiteral("calibration.hand_eye.pair_max_skew_ms"), m_pairMaxSkewMs,
+            1, 60000);
     }
 
     QString CalibrationController::calibrationType() const
@@ -527,7 +553,16 @@ namespace sanding_ui
             QVariantMap item{{"index", index++},
                              {"x", s.position.x()}, {"y", s.position.y()}, {"z", s.position.z()},
                              {"a", s.a}, {"b", s.b}, {"c", s.c},
-                             {"hasTarget", s.hasTarget}, {"real", s.source == "feedback"}, {"source", s.source}};
+                             {"hasTarget", s.hasTarget}, {"real", s.source == "feedback"}, {"source", s.source},
+                             {"deviceSource", s.deviceSource},
+                             {"sessionId", QVariant::fromValue<qulonglong>(s.sessionId)},
+                             {"toolVersion", s.toolVersion},
+                             {"capturedAtMs", QVariant::fromValue<qlonglong>(s.capturedAtMs)},
+                             {"flangeAgeMs", QVariant::fromValue<qlonglong>(s.flangeAgeMs)},
+                             {"targetSkewMs", QVariant::fromValue<qlonglong>(s.targetSkewMs)},
+                             {"targetSource", s.targetSource},
+                             {"targetSessionId", QVariant::fromValue<qulonglong>(s.targetSessionId)},
+                             {"coordinateVersion", s.coordinateVersion}};
             if (s.hasTarget)
             {
                 item.insert(QStringLiteral("targetX"), s.targetPosition.x());
@@ -682,7 +717,20 @@ namespace sanding_ui
         session.targetB = b;
         session.targetC = c;
         session.hasTargetPose = true;
+        session.targetCapturedAtMs = QDateTime::currentMSecsSinceEpoch();
         // 待配对位姿是采样前提，界面据此提示，变更时必须通知。
+        emit stateChanged();
+    }
+
+    void CalibrationController::setTargetPoseMeta(const QString &source, quint64 sessionId,
+                                                  const QString &coordinateVersion)
+    {
+        Session &session = active();
+        session.targetSource = source.trimmed().isEmpty()
+            ? QStringLiteral("camera") : source.trimmed();
+        session.targetSessionId = sessionId;
+        session.targetCoordinateVersion = coordinateVersion.trimmed().isEmpty()
+            ? QStringLiteral("camera-v1") : coordinateVersion.trimmed();
         emit stateChanged();
     }
 
@@ -691,6 +739,10 @@ namespace sanding_ui
         if (!active().hasTargetPose)
             return;
         active().hasTargetPose = false;
+        active().targetCapturedAtMs = 0;
+        active().targetSource = QStringLiteral("camera");
+        active().targetSessionId = 0;
+        active().targetCoordinateVersion = QStringLiteral("camera-v1");
         emit stateChanged();
     }
 
@@ -724,9 +776,6 @@ namespace sanding_ui
         QVector3D flangePos;
         double fa = 0.0, fb = 0.0, fc = 0.0;
         const bool realFlange = readMachinePose(flangePos, fa, fb, fc);
-
-        // 无真实法兰反馈时不再合成样本：采样失败必须显式暴露，
-        // 离线演示只能通过 addDemoSample() 的显式入口并标记为非真实来源。
         if (!realFlange)
         {
             emit calibrationError(QStringLiteral("NO_REAL_POSE"),
@@ -734,6 +783,61 @@ namespace sanding_ui
                                                  "离线演示请使用“演示样本”（非真实数据）"));
             return;
         }
+        // 法兰来源与时效追溯：关节反馈不能冒充法兰；过期反馈不得作为真实样本。
+        const QVariantMap flangeMeta = m_machine ? m_machine->flangePose() : QVariantMap();
+        const QString flangeSource = flangeMeta.value(QStringLiteral("source"), QStringLiteral("external")).toString();
+        const auto untrustedSource = [](const QString &source) {
+            const QString lower = source.trimmed().toLower();
+            return lower.isEmpty() || lower.contains(QStringLiteral("joint"))
+                || lower.contains(QStringLiteral("synthetic"))
+                || lower.contains(QStringLiteral("manual"))
+                || lower.contains(QStringLiteral("demo"))
+                || lower.contains(QStringLiteral("sim"));
+        };
+        if (untrustedSource(flangeSource))
+        {
+            emit calibrationError(QStringLiteral("FLANGE_SOURCE_INVALID"),
+                                  QStringLiteral("法兰来源无效（关节/演示/手动不能冒充法兰位姿），已拒绝真实采样"));
+            return;
+        }
+        const QString toolVersion = m_machine ? m_machine->toolVersion() : QString();
+        // 同一会话内的真实样本必须来自一致设备与工具版本，不允许混用来源。
+        for (const Sample &prev : active().samples)
+        {
+            if (prev.source != QStringLiteral("feedback"))
+                continue;
+            if (prev.deviceSource != flangeSource)
+            {
+                emit calibrationError(QStringLiteral("DEVICE_SOURCE_MISMATCH"),
+                                      QStringLiteral("法兰反馈来源已变化（%1 → %2），拒绝混入同一标定会话")
+                                          .arg(prev.deviceSource, flangeSource));
+                return;
+            }
+            if (!prev.toolVersion.isEmpty() && prev.toolVersion != toolVersion)
+            {
+                emit calibrationError(QStringLiteral("TOOL_VERSION_MISMATCH"),
+                                      QStringLiteral("工具/基座版本已变化（%1 → %2），拒绝混入同一标定会话")
+                                          .arg(prev.toolVersion, toolVersion));
+                return;
+            }
+        }
+        const qint64 flangeAge = m_machine ? m_machine->flangeAgeMs() : -1;
+        if (m_flangeMaxAgeMs > 0 && (flangeAge < 0 || flangeAge > m_flangeMaxAgeMs))
+        {
+            emit calibrationError(QStringLiteral("STALE_FLANGE"),
+                                  QStringLiteral("法兰位姿反馈已过期（年龄 %1 ms，上限 %2 ms），拒绝真实采样")
+                                      .arg(flangeAge).arg(m_flangeMaxAgeMs));
+            return;
+        }
+        const quint64 sessionId = flangeMeta.value(QStringLiteral("sessionId")).toULongLong();
+        const qint64 capturedAtMs = QDateTime::currentMSecsSinceEpoch();
+        const auto stampFlange = [&](Sample &s) {
+            s.deviceSource = flangeSource;
+            s.sessionId = sessionId;
+            s.toolVersion = toolVersion;
+            s.capturedAtMs = capturedAtMs;
+            s.flangeAgeMs = flangeAge;
+        };
 
         if (m_type == Type::Tcp)
         {
@@ -743,6 +847,8 @@ namespace sanding_ui
             s.b = fb;
             s.c = fc;
             s.source = "feedback";
+            stampFlange(s);
+            s.coordinateVersion = toolVersion.isEmpty() ? QStringLiteral("robot-base") : toolVersion;
             if (!validateSample(s)) return;
             invalidateResult();
             active().samples.append(s);
@@ -753,6 +859,49 @@ namespace sanding_ui
             {
                 emit calibrationError(QStringLiteral("NO_TARGET_POSE"),
                                       QStringLiteral("缺少相机检测的标定板位姿，无法配对采样"));
+                return;
+            }
+            // 跨设备时间配对：相机标定板位姿与法兰反馈采集时间差不得超过容差。
+            const QString targetSource = active().targetSource;
+            const QString coordinateVersion = active().targetCoordinateVersion;
+            if (untrustedSource(targetSource))
+            {
+                emit calibrationError(QStringLiteral("TARGET_SOURCE_INVALID"),
+                                      QStringLiteral("相机目标来源无效（演示/手动/关节不能冒充真实相机），拒绝真实配对"));
+                return;
+            }
+            for (const Sample &prev : active().samples)
+            {
+                if (prev.source != QStringLiteral("feedback") || !prev.hasTarget)
+                    continue;
+                if (prev.targetSource != targetSource)
+                {
+                    emit calibrationError(QStringLiteral("DEVICE_SOURCE_MISMATCH"),
+                                          QStringLiteral("相机目标来源已变化（%1 → %2），拒绝混入同一配对会话")
+                                              .arg(prev.targetSource, targetSource));
+                    return;
+                }
+                if (!prev.coordinateVersion.isEmpty() && prev.coordinateVersion != coordinateVersion)
+                {
+                    emit calibrationError(QStringLiteral("COORDINATE_VERSION_MISMATCH"),
+                                          QStringLiteral("相机坐标版本已变化（%1 → %2），拒绝混入同一配对会话")
+                                              .arg(prev.coordinateVersion, coordinateVersion));
+                    return;
+                }
+            }
+            const qint64 targetCaptured = active().targetCapturedAtMs;
+            if (targetCaptured <= 0)
+            {
+                emit calibrationError(QStringLiteral("NO_TARGET_POSE"),
+                                      QStringLiteral("标定板位姿缺少采集时间戳，无法校验配对"));
+                return;
+            }
+            const qint64 skewMs = qAbs(capturedAtMs - targetCaptured);
+            if (m_pairMaxSkewMs > 0 && skewMs > m_pairMaxSkewMs)
+            {
+                emit calibrationError(QStringLiteral("PAIR_SKEW"),
+                                      QStringLiteral("相机标定板位姿与法兰反馈时间差 %1 ms 超过容差 %2 ms，拒绝配对采样")
+                                          .arg(skewMs).arg(m_pairMaxSkewMs));
                 return;
             }
             Sample s;
@@ -766,10 +915,20 @@ namespace sanding_ui
             s.targetC = active().targetC;
             s.hasTarget = true;
             s.source = "feedback";
+            stampFlange(s);
+            s.targetCapturedAtMs = targetCaptured;
+            s.targetSkewMs = skewMs;
+            s.targetSource = targetSource;
+            s.targetSessionId = active().targetSessionId;
+            s.coordinateVersion = coordinateVersion;
             if (!validateSample(s)) return;
             invalidateResult();
             active().samples.append(s);
             active().hasTargetPose = false;
+            active().targetCapturedAtMs = 0;
+            active().targetSource = QStringLiteral("camera");
+            active().targetSessionId = 0;
+            active().targetCoordinateVersion = QStringLiteral("camera-v1");
         }
 
         updateSampleStatus();
@@ -798,6 +957,7 @@ namespace sanding_ui
         active().resultSummary.clear();
         active().invalidReason.clear();
         active().resultReady = false;
+        active().saved = false;
         active().applied = false;
         active().currentError = 0.0;
         active().hasContact = false;
@@ -847,6 +1007,9 @@ namespace sanding_ui
         s.b = b;
         s.c = c;
         s.source = "manual";
+        s.deviceSource = QStringLiteral("manual");
+        s.coordinateVersion = QStringLiteral("manual");
+        s.capturedAtMs = QDateTime::currentMSecsSinceEpoch();
         if (!validateSample(s)) return;
         invalidateResult();
         active().samples.append(s);
@@ -876,6 +1039,10 @@ namespace sanding_ui
         s.targetC = tc;
         s.hasTarget = true;
         s.source = "manual";
+        s.deviceSource = QStringLiteral("manual");
+        s.coordinateVersion = QStringLiteral("manual");
+        s.targetSource = QStringLiteral("manual");
+        s.capturedAtMs = QDateTime::currentMSecsSinceEpoch();
         if (!validateSample(s)) return;
         invalidateResult();
         active().samples.append(s);
@@ -1005,7 +1172,13 @@ namespace sanding_ui
             emit calibrationError(QStringLiteral("INVALID_PATH"), QStringLiteral("请选择本地 JSON 文件保存"));
             return;
         }
-        QJsonObject result = QJsonObject::fromVariantMap(active().result);
+        QVariantMap snapshot = active().result;
+        const QVariantMap status = resultStatus();
+        for (auto it = status.constBegin(); it != status.constEnd(); ++it)
+            snapshot.insert(it.key(), it.value());
+        // 导出快照记录本次保存成功（写入提交后才把会话 saved 置真）。
+        snapshot.insert(QStringLiteral("saved"), true);
+        QJsonObject result = QJsonObject::fromVariantMap(snapshot);
         result.insert(QStringLiteral("savedAt"),
                       QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
         const QByteArray data = QJsonDocument(result).toJson();
@@ -1016,6 +1189,7 @@ namespace sanding_ui
             emit calibrationError(QStringLiteral("SAVE_FAILED"), QStringLiteral("保存失败，请检查目录与写入权限"));
             return;
         }
+        active().saved = true;
         setStatus(QStringLiteral("标定结果已保存：%1").arg(QFileInfo(url.toLocalFile()).fileName()));
     }
 
@@ -1052,6 +1226,7 @@ namespace sanding_ui
             s.result.clear();
             s.resultSummary.clear();
             s.resultReady = false;
+            s.saved = false;
             s.applied = false;
             s.currentError = 0.0;
             s.hasContact = false;
@@ -1136,10 +1311,75 @@ namespace sanding_ui
             s.hasTarget = true;
             s.source = "synthetic";
         }
+        s.deviceSource = QStringLiteral("synthetic");
+        s.capturedAtMs = QDateTime::currentMSecsSinceEpoch();
         if (!validateSample(s)) return;
         invalidateResult();
         active().samples.append(s);
         emit stateChanged();
+    }
+
+    QString CalibrationController::resultSource() const
+    {
+        if (m_type == Type::None) return QString();
+        const QVector<Sample> &samples = active().samples;
+        if (samples.isEmpty()) return QStringLiteral("none");
+        bool anyFeedback = false, anyManual = false, anySynthetic = false;
+        for (const Sample &s : samples)
+        {
+            if (s.source == QStringLiteral("feedback")) anyFeedback = true;
+            else if (s.source == QStringLiteral("manual")) anyManual = true;
+            else if (s.source == QStringLiteral("synthetic")) anySynthetic = true;
+        }
+        if (!anyManual && !anySynthetic) return QStringLiteral("device_feedback");
+        if (anyManual && anySynthetic)
+            return anyFeedback ? QStringLiteral("mixed_all") : QStringLiteral("mixed_non_real");
+        if (anyManual)
+            return anyFeedback ? QStringLiteral("mixed_manual_feedback") : QStringLiteral("manual_input");
+        return anyFeedback ? QStringLiteral("mixed_synthetic_feedback") : QStringLiteral("synthetic_demo");
+    }
+
+    bool CalibrationController::deviceConfirmed() const
+    {
+        if (!m_machine || m_type != Type::Tcp || !active().resultReady || !active().applied)
+            return false;
+        if (m_machine->toolTransactionState() != QStringLiteral("VERIFIED"))
+            return false;
+        const auto close = [](double a, double b) { return std::abs(a - b) <= 1e-3; };
+        const QVariantMap result = active().result;
+        const QVariantMap frame = m_machine->toolFrame();
+        const QVariantMap load = m_machine->toolLoad();
+        return close(result.value(QStringLiteral("x")).toDouble(), frame.value(QStringLiteral("x")).toDouble())
+            && close(result.value(QStringLiteral("y")).toDouble(), frame.value(QStringLiteral("y")).toDouble())
+            && close(result.value(QStringLiteral("z")).toDouble(), frame.value(QStringLiteral("z")).toDouble())
+            && close(result.value(QStringLiteral("a")).toDouble(), frame.value(QStringLiteral("a")).toDouble())
+            && close(result.value(QStringLiteral("b")).toDouble(), frame.value(QStringLiteral("b")).toDouble())
+            && close(result.value(QStringLiteral("c")).toDouble(), frame.value(QStringLiteral("c")).toDouble())
+            && close(m_toolMass, load.value(QStringLiteral("massKg")).toDouble())
+            && close(m_toolCogX, load.value(QStringLiteral("cogX")).toDouble())
+            && close(m_toolCogY, load.value(QStringLiteral("cogY")).toDouble())
+            && close(m_toolCogZ, load.value(QStringLiteral("cogZ")).toDouble());
+    }
+
+    QVariantMap CalibrationController::resultStatus() const
+    {
+        QVariantMap status;
+        status.insert(QStringLiteral("computed"), resultReady());
+        status.insert(QStringLiteral("saved"), saved());
+        status.insert(QStringLiteral("localApplied"), applied());
+        status.insert(QStringLiteral("deviceConfirmed"), deviceConfirmed());
+        // 现场验收由独立记录表达，软件结果恒为未现场验收且未经硬件验收。
+        status.insert(QStringLiteral("fieldAccepted"), false);
+        status.insert(QStringLiteral("source"), resultSource());
+        status.insert(QStringLiteral("hardwareValidated"), false);
+        status.insert(QStringLiteral("mode"), m_type == Type::None ? QString() : QStringLiteral("demo"));
+        status.insert(QStringLiteral("deviceState"),
+                      m_type == Type::Tcp && m_machine
+                          ? m_machine->toolTransactionState() : QStringLiteral("not_applicable"));
+        status.insert(QStringLiteral("toolVersion"),
+                      m_type == Type::Tcp && m_machine
+                          ? m_machine->toolVersion() : QString());
+        return status;
     }
 
     bool CalibrationController::computeTcp()

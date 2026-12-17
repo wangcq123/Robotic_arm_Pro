@@ -491,9 +491,11 @@ Dialog {
                     Text {
                         Layout.fillWidth: true
                         visible: CalibrationController.resultReady
-                        text: "mode=demo，未经过真实设备验证"
-                              + (CalibrationController.tcpOrientationNote.length > 0
-                                 ? "；" + CalibrationController.tcpOrientationNote : "")
+                        text: CalibrationController.resultSource
+                              + " · 计算=是 保存=" + (CalibrationController.saved ? "是" : "否")
+                              + " 应用=" + (CalibrationController.applied ? "是" : "否")
+                              + " 设备确认=" + (CalibrationController.deviceConfirmed ? "是" : "否")
+                              + " 现场验收=否(独立)"
                         color: Theme.statusWarning
                         font.pixelSize: ((Theme.fontSizeSmall) * UiMetrics.uiScale)
                         elide: Text.ElideRight

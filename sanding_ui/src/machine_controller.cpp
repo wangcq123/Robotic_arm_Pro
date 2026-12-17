@@ -18,6 +18,7 @@ namespace sanding_ui
 
     MachineController::MachineController(QObject *parent) : QObject(parent)
     {
+        m_clock.start();
         connect(&m_heartbeatTimer, &QTimer::timeout, this, [this]() {
             // 真实 EKI/RSI 心跳待通信层接入；此处不伪造在线状态。
             Q_UNUSED(m_connected);
@@ -167,7 +168,32 @@ namespace sanding_ui
     /** @brief 查询是否已连接 */
     bool MachineController::isConnected() const { return m_connected; }
     /** @brief 当前法兰位姿 */
-    QVariantMap MachineController::flangePose() const { return m_flangePose; }
+    QVariantMap MachineController::flangePose() const
+    {
+        QVariantMap pose = m_flangePose;
+        if (m_flangePose.value(QStringLiteral("valid")).toBool())
+        {
+            pose.insert(QStringLiteral("source"), m_flangeSource);
+            pose.insert(QStringLiteral("sessionId"),
+                        QVariant::fromValue<qulonglong>(m_flangeSessionId));
+            pose.insert(QStringLiteral("ageMs"), flangeAgeMs());
+        }
+        return pose;
+    }
+
+    qint64 MachineController::flangeAgeMs() const
+    {
+        if (!m_flangePose.value(QStringLiteral("valid")).toBool() || m_flangeReceivedAtMs < 0)
+            return -1;
+        return m_clock.elapsed() - m_flangeReceivedAtMs;
+    }
+
+    bool MachineController::flangeFresh(qint64 maxAgeMs) const
+    {
+        if (maxAgeMs < 0) return false;
+        const qint64 age = flangeAgeMs();
+        return age >= 0 && age <= maxAgeMs;
+    }
     /** @brief 已应用的工具坐标系 */
     QVariantMap MachineController::toolFrame() const { return m_toolFrame; }
     /** @brief 已应用的工具负载 */
@@ -787,7 +813,8 @@ namespace sanding_ui
                                     QStringLiteral("eki"), true);
             if (feedback.flange.valid)
                 updateFlangePose(feedback.flange.x, feedback.flange.y, feedback.flange.z,
-                                 feedback.flange.a, feedback.flange.b, feedback.flange.c);
+                                 feedback.flange.a, feedback.flange.b, feedback.flange.c,
+                                 QStringLiteral("eki"), feedback.sessionId);
             m_ekiToolReadback = feedback.tool;
             if (!feedback.capabilities.isEmpty())
             {
@@ -964,16 +991,23 @@ namespace sanding_ui
     }
 
     /** @brief 更新当前法兰位姿（供 EKI/RSI 反馈线程或标定样本采集调用） */
-    void MachineController::updateFlangePose(double x, double y, double z, double a, double b, double c)
+    void MachineController::updateFlangePose(double x, double y, double z, double a, double b,
+                                             double c, const QString &source, quint64 sessionId)
     {
         m_flangePose = QVariantMap{{"x", x}, {"y", y}, {"z", z},
                                    {"a", a}, {"b", b}, {"c", c}, {"valid", true}};
+        m_flangeSource = source.trimmed().isEmpty() ? QStringLiteral("external") : source.trimmed();
+        m_flangeSessionId = sessionId;
+        m_flangeReceivedAtMs = m_clock.elapsed();
         emit flangePoseChanged();
     }
 
     /** @brief 清除法兰位姿反馈 */
     void MachineController::clearFlangePose()
     {
+        m_flangeSource.clear();
+        m_flangeSessionId = 0;
+        m_flangeReceivedAtMs = -1;
         if (!m_flangePose.value("valid").toBool())
             return;
         m_flangePose = QVariantMap{{"valid", false}};

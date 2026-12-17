@@ -1230,6 +1230,71 @@ rsi:
         QVERIFY(!machine.ekiMotionBusy());
         QVERIFY(transactions.count() >= 2);
 
+        // 同一标定会话内工具版本变化：拒绝继续混入样本。
+        {
+            CalibrationController verCal(&machine);
+            QSignalSpy verErrors(&verCal, &CalibrationController::calibrationError);
+            verCal.startTcpCalibration();
+            machine.updateFlangePose(1, 2, 3, 0, 0, 0, QStringLiteral("eki"), 123);
+            verCal.addSample();
+            QCOMPARE(verCal.sampleCount(), 1);
+            QCOMPARE(verCal.samples().first().toMap().value(QStringLiteral("toolVersion")).toString(),
+                     machine.toolVersion());
+            safety.updateRealInputs(true, true, false, true, 0.0, 20.0, true);
+            QVERIFY(safety.grantRealMotionPermit(QStringLiteral("operator"), 1,
+                                                 QStringLiteral("test-hash"), 5000));
+            QVERIFY(machine.requestToolTransaction(11, 21, 31, 0, 0, 0, 2.5, 1, 2, 3));
+            QTRY_VERIFY_WITH_TIMEOUT(machine.toolTransactionState() == QStringLiteral("VERIFIED"), 3000);
+            QTRY_VERIFY_WITH_TIMEOUT(safety.motionOwner().isEmpty(), 2000);
+            QVERIFY(machine.toolVersion() != QStringLiteral("tool-rev-1"));
+            machine.updateFlangePose(1, 2, 3, 0, 0, 0, QStringLiteral("eki"), 123);
+            verCal.addSample();
+            QCOMPARE(verCal.sampleCount(), 1);
+            QCOMPARE(verErrors.last().at(0).toString(), QStringLiteral("TOOL_VERSION_MISMATCH"));
+        }
+
+        // 标定结果与设备确认分离：EKI 已同步时 TCP 应用经工具事务，读回一致后方为设备已确认。
+        {
+            CalibrationController ekiCal(&machine);
+            ekiCal.startTcpCalibration();
+            const QVector3D tcp(10, 20, 30), contact(500, 100, 300);
+            for (int i = 0; i < 8; ++i) {
+                const double a = i * 31.0, b = -40.0 + i * 13.0, c = 20.0 + i * 17.0;
+                QMatrix4x4 rotation;
+                rotation.rotate(a, 0, 0, 1);
+                rotation.rotate(b, 0, 1, 0);
+                rotation.rotate(c, 1, 0, 0);
+                const QVector3D position = contact - rotation.mapVector(tcp);
+                ekiCal.addManualSample(position.x(), position.y(), position.z(), a, b, c);
+            }
+            ekiCal.setToolMass(2.5);
+            ekiCal.setToolCogX(1.0);
+            ekiCal.setToolCogY(2.0);
+            ekiCal.setToolCogZ(3.0);
+            ekiCal.compute();
+            QVERIFY(ekiCal.canApply());
+            const QVariantMap beforeApply = ekiCal.resultStatus();
+            QVERIFY(beforeApply.value(QStringLiteral("computed")).toBool());
+            QVERIFY(!beforeApply.value(QStringLiteral("localApplied")).toBool());
+            QVERIFY(!beforeApply.value(QStringLiteral("deviceConfirmed")).toBool());
+            QCOMPARE(beforeApply.value(QStringLiteral("source")).toString(), QStringLiteral("manual_input"));
+            QVERIFY(!beforeApply.value(QStringLiteral("fieldAccepted")).toBool());
+            safety.updateRealInputs(true, true, false, true, 0.0, 20.0, true);
+            QVERIFY(safety.grantRealMotionPermit(QStringLiteral("operator"), 1,
+                                                 QStringLiteral("test-hash"), 5000));
+            ekiCal.apply();
+            QVERIFY(ekiCal.applied());
+            QTRY_VERIFY_WITH_TIMEOUT(ekiCal.deviceConfirmed(), 3000);
+            const QVariantMap afterApply = ekiCal.resultStatus();
+            QVERIFY(afterApply.value(QStringLiteral("localApplied")).toBool());
+            QVERIFY(afterApply.value(QStringLiteral("deviceConfirmed")).toBool());
+            QVERIFY(!afterApply.value(QStringLiteral("fieldAccepted")).toBool());
+            QVERIFY(!afterApply.value(QStringLiteral("hardwareValidated")).toBool());
+            QCOMPARE(afterApply.value(QStringLiteral("source")).toString(), QStringLiteral("manual_input"));
+            QCOMPARE(afterApply.value(QStringLiteral("deviceState")).toString(), QStringLiteral("VERIFIED"));
+            QTRY_VERIFY_WITH_TIMEOUT(safety.motionOwner().isEmpty(), 2000);
+        }
+
         // 读回不一致：即便操作 COMPLETED 也不生效，进入工具状态未知并禁止运动准备。
         simulator.setToolAutoApply(false);
         EkiToolState fake;
@@ -1298,6 +1363,183 @@ rsi:
         simulator.pauseFeedback(false);
         machine.disconnectRobot();
         QTRY_VERIFY_WITH_TIMEOUT(machine.ekiState() == QStringLiteral("DISCONNECTED"), 3000);
+    }
+
+    void calibrationTraceabilityPairingAndStatus() {
+        QSettings settings;
+        settings.remove(QStringLiteral("calibration/flangeMaxAgeMs"));
+        settings.remove(QStringLiteral("calibration/pairMaxSkewMs"));
+        settings.setValue(QStringLiteral("calibration/flangeMaxAgeMs"), 200);
+        settings.setValue(QStringLiteral("calibration/pairMaxSkewMs"), 100);
+        settings.sync();
+        MachineController machine;
+        CalibrationController cal(&machine);
+        QSignalSpy errors(&cal, &CalibrationController::calibrationError);
+
+        // 只有 RSI 关节反馈、没有法兰来源：关节不得冒充法兰，真实采样拒绝。
+        machine.updateJointFeedback(JointVector{1, -2, 3, -4, 5, -6}, 1,
+                                    QStringLiteral("rsi"), true);
+        QVERIFY(!machine.flangePose().value(QStringLiteral("valid")).toBool());
+        cal.startTcpCalibration();
+        cal.addSample();
+        QCOMPARE(cal.sampleCount(), 0);
+        QCOMPARE(errors.last().at(0).toString(), QStringLiteral("NO_REAL_POSE"));
+
+        // 明确来源为关节的“法兰”位姿也拒绝。
+        machine.updateFlangePose(1, 2, 3, 0, 0, 0, QStringLiteral("rsi-joint"), 9);
+        cal.addSample();
+        QCOMPARE(cal.sampleCount(), 0);
+        QCOMPARE(errors.last().at(0).toString(), QStringLiteral("FLANGE_SOURCE_INVALID"));
+
+        // 设备来源/会话/时间/工具版本记入样本；真实反馈样本可追溯。
+        machine.updateFlangePose(10, 20, 30, 1, 2, 3, QStringLiteral("eki"), 123);
+        cal.addSample();
+        QCOMPARE(cal.sampleCount(), 1);
+        const auto tcpSample = cal.samples().first().toMap();
+        QCOMPARE(tcpSample.value(QStringLiteral("source")).toString(), QStringLiteral("feedback"));
+        QCOMPARE(tcpSample.value(QStringLiteral("real")).toBool(), true);
+        QCOMPARE(tcpSample.value(QStringLiteral("deviceSource")).toString(), QStringLiteral("eki"));
+        QCOMPARE(tcpSample.value(QStringLiteral("sessionId")).toULongLong(), quint64(123));
+        QVERIFY(tcpSample.value(QStringLiteral("capturedAtMs")).toLongLong() > 0);
+        QVERIFY(tcpSample.value(QStringLiteral("flangeAgeMs")).toLongLong() >= 0);
+        QVERIFY(tcpSample.contains(QStringLiteral("toolVersion")));
+
+        // 手眼配对：时间差在容差内可配对；超过容差拒绝并说明原因。
+        cal.startHandEyeCalibration();
+        machine.updateFlangePose(10, 20, 30, 1, 2, 3, QStringLiteral("eki"), 123);
+        cal.setTargetPose(50, 60, 70, 0, 0, 0);
+        cal.addSample();
+        QCOMPARE(cal.sampleCount(), 1);
+        const auto heSample = cal.samples().first().toMap();
+        QCOMPARE(heSample.value(QStringLiteral("deviceSource")).toString(), QStringLiteral("eki"));
+        QCOMPARE(heSample.value(QStringLiteral("targetSource")).toString(), QStringLiteral("camera"));
+        QCOMPARE(heSample.value(QStringLiteral("coordinateVersion")).toString(), QStringLiteral("camera-v1"));
+        QVERIFY(heSample.value(QStringLiteral("targetSkewMs")).toLongLong() >= 0);
+        QVERIFY(heSample.value(QStringLiteral("targetSkewMs")).toLongLong() <= 100);
+        cal.setTargetPose(50, 60, 70, 0, 0, 0);
+        QTest::qWait(250);
+        // 法兰反馈保持新鲜，仅相机标定板位姿超过时间容差。
+        machine.updateFlangePose(10, 20, 30, 1, 2, 3, QStringLiteral("eki"), 123);
+        cal.addSample();
+        QCOMPARE(cal.sampleCount(), 1);
+        QCOMPARE(errors.last().at(0).toString(), QStringLiteral("PAIR_SKEW"));
+        QVERIFY(errors.last().at(1).toString().contains(QStringLiteral("时间差")));
+
+        // 法兰反馈超过最大年龄：即便标定板刚采集也拒绝。
+        machine.updateFlangePose(10, 20, 30, 1, 2, 3, QStringLiteral("eki"), 123);
+        QTest::qWait(250);
+        cal.setTargetPose(50, 60, 70, 0, 0, 0);
+        cal.addSample();
+        QCOMPARE(cal.sampleCount(), 1);
+        QCOMPARE(errors.last().at(0).toString(), QStringLiteral("STALE_FLANGE"));
+
+        // 跨设备/工具/坐标版本配对：一致来源可配对，来源或坐标版本变化拒绝。
+        cal.startHandEyeCalibration();
+        machine.updateFlangePose(10, 20, 30, 1, 2, 3, QStringLiteral("eki"), 123);
+        cal.setTargetPoseMeta(QStringLiteral("camera-a"), 7, QStringLiteral("v1"));
+        cal.setTargetPose(50, 60, 70, 0, 0, 0);
+        cal.addSample();
+        QCOMPARE(cal.sampleCount(), 1);
+        const auto metaSample = cal.samples().first().toMap();
+        QCOMPARE(metaSample.value(QStringLiteral("targetSource")).toString(), QStringLiteral("camera-a"));
+        QCOMPARE(metaSample.value(QStringLiteral("targetSessionId")).toULongLong(), quint64(7));
+        QCOMPARE(metaSample.value(QStringLiteral("coordinateVersion")).toString(), QStringLiteral("v1"));
+        // 机器人来源变化：拒绝混入同一会话。
+        machine.updateFlangePose(10, 20, 30, 1, 2, 3, QStringLiteral("external"), 456);
+        cal.setTargetPose(50, 60, 70, 0, 0, 0);
+        cal.addSample();
+        QCOMPARE(cal.sampleCount(), 1);
+        QCOMPARE(errors.last().at(0).toString(), QStringLiteral("DEVICE_SOURCE_MISMATCH"));
+        QVERIFY(errors.last().at(1).toString().contains(QStringLiteral("法兰反馈来源")));
+        // 恢复一致来源后可配对，第二个样本保留相同元数据。
+        machine.updateFlangePose(10, 20, 30, 1, 2, 3, QStringLiteral("eki"), 123);
+        cal.setTargetPoseMeta(QStringLiteral("camera-a"), 7, QStringLiteral("v1"));
+        cal.setTargetPose(50, 60, 70, 0, 0, 0);
+        cal.addSample();
+        QCOMPARE(cal.sampleCount(), 2);
+        // 相机来源变化拒绝。
+        machine.updateFlangePose(10, 20, 30, 1, 2, 3, QStringLiteral("eki"), 123);
+        cal.setTargetPoseMeta(QStringLiteral("camera-b"), 8, QStringLiteral("v1"));
+        cal.setTargetPose(50, 60, 70, 0, 0, 0);
+        cal.addSample();
+        QCOMPARE(cal.sampleCount(), 2);
+        QCOMPARE(errors.last().at(0).toString(), QStringLiteral("DEVICE_SOURCE_MISMATCH"));
+        QVERIFY(errors.last().at(1).toString().contains(QStringLiteral("相机目标来源")));
+        // 相机坐标版本变化拒绝。
+        machine.updateFlangePose(10, 20, 30, 1, 2, 3, QStringLiteral("eki"), 123);
+        cal.setTargetPoseMeta(QStringLiteral("camera-a"), 7, QStringLiteral("v2"));
+        cal.setTargetPose(50, 60, 70, 0, 0, 0);
+        cal.addSample();
+        QCOMPARE(cal.sampleCount(), 2);
+        QCOMPARE(errors.last().at(0).toString(), QStringLiteral("COORDINATE_VERSION_MISMATCH"));
+        // 演示/手动来源不能冒充真实相机目标。
+        cal.setTargetPoseMeta(QStringLiteral("demo-camera"), 9, QStringLiteral("v1"));
+        cal.setTargetPose(50, 60, 70, 0, 0, 0);
+        cal.addSample();
+        QCOMPARE(cal.sampleCount(), 2);
+        QCOMPARE(errors.last().at(0).toString(), QStringLiteral("TARGET_SOURCE_INVALID"));
+        cal.startTcpCalibration();
+        machine.updateFlangePose(10, 20, 30, 1, 2, 3, QStringLiteral("demo-sim"), 1);
+        cal.addSample();
+        QCOMPARE(cal.sampleCount(), 0);
+        QCOMPARE(errors.last().at(0).toString(), QStringLiteral("FLANGE_SOURCE_INVALID"));
+
+        // 手动样本明示非真实来源与手动设备来源。
+        cal.startHandEyeCalibration();
+        cal.addManualHandEyeSample(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12);
+        const auto manual = cal.samples().first().toMap();
+        QCOMPARE(manual.value(QStringLiteral("source")).toString(), QStringLiteral("manual"));
+        QCOMPARE(manual.value(QStringLiteral("deviceSource")).toString(), QStringLiteral("manual"));
+        QCOMPARE(manual.value(QStringLiteral("coordinateVersion")).toString(), QStringLiteral("manual"));
+        QCOMPARE(manual.value(QStringLiteral("targetSource")).toString(), QStringLiteral("manual"));
+        QCOMPARE(manual.value(QStringLiteral("real")).toBool(), false);
+        QVERIFY(manual.value(QStringLiteral("capturedAtMs")).toLongLong() > 0);
+
+        // 离线演示结果：计算/保存/局部应用/设备确认/现场验收相互分离。
+        CalibrationController offline(nullptr);
+        offline.startTcpCalibration();
+        const QVector3D tcp(20, -30, 150), contact(500, 100, 300);
+        for (int i = 0; i < 8; ++i) {
+            const double a = i * 31.0, b = -40.0 + i * 13.0, c = 20.0 + i * 17.0;
+            QMatrix4x4 rotation;
+            rotation.rotate(a, 0, 0, 1);
+            rotation.rotate(b, 0, 1, 0);
+            rotation.rotate(c, 1, 0, 0);
+            const QVector3D position = contact - rotation.mapVector(tcp);
+            offline.addManualSample(position.x(), position.y(), position.z(), a, b, c);
+        }
+        offline.compute();
+        QVERIFY(offline.canApply());
+        QVariantMap status = offline.resultStatus();
+        QVERIFY(status.value(QStringLiteral("computed")).toBool());
+        QVERIFY(!status.value(QStringLiteral("saved")).toBool());
+        QVERIFY(!status.value(QStringLiteral("localApplied")).toBool());
+        QVERIFY(!status.value(QStringLiteral("deviceConfirmed")).toBool());
+        QVERIFY(!status.value(QStringLiteral("fieldAccepted")).toBool());
+        QVERIFY(!status.value(QStringLiteral("hardwareValidated")).toBool());
+        QCOMPARE(status.value(QStringLiteral("source")).toString(), QStringLiteral("manual_input"));
+        offline.apply();
+        QVERIFY(offline.applied());
+        status = offline.resultStatus();
+        QVERIFY(status.value(QStringLiteral("localApplied")).toBool());
+        QVERIFY(!status.value(QStringLiteral("deviceConfirmed")).toBool());
+        QVERIFY(!offline.saved());
+        const QString path = temp.filePath(QStringLiteral("calibration_status.json"));
+        offline.saveResult(QUrl::fromLocalFile(path).toString());
+        QVERIFY(offline.saved());
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QJsonObject json = QJsonDocument::fromJson(file.readAll()).object();
+        QCOMPARE(json.value(QStringLiteral("source")).toString(), QStringLiteral("manual_input"));
+        QVERIFY(json.value(QStringLiteral("saved")).toBool());
+        QVERIFY(json.value(QStringLiteral("localApplied")).toBool());
+        QVERIFY(!json.value(QStringLiteral("deviceConfirmed")).toBool());
+        QVERIFY(!json.value(QStringLiteral("fieldAccepted")).toBool());
+        QVERIFY(!json.value(QStringLiteral("hardwareValidated")).toBool());
+        QCOMPARE(json.value(QStringLiteral("mode")).toString(), QStringLiteral("demo"));
+        QCOMPARE(status.value(QStringLiteral("source")).toString(), QStringLiteral("manual_input"));
+        settings.remove(QStringLiteral("calibration/flangeMaxAgeMs"));
+        settings.remove(QStringLiteral("calibration/pairMaxSkewMs"));
     }
 
     void machineEkiDisabledByDefault() {

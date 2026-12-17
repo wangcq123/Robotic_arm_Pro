@@ -360,6 +360,7 @@ Qt 查找修复（V1.2.1）：在 find_package 前清除 `Qt5<组件>_DIR` 缓�
 | 2026-12-17 | V1.15.16 | RSI/EKI 生命周期停止与停止确认：运行进程模拟器停止确认注入验证未确认超时锁故障与确认后才完成；控制器 `notifyControlContextLost` 统一失焦/离开撤销与停止请求；App 窗口失焦/导航离开与控制标签切换阻止未确认离开并显示状态；新增停止确认超时与手动确认回归 |
 | 2026-12-17 | V1.15.17 | 双协议单轴步进与能力驱动控制：`robot.manual_control` 参数；RSI `stepJoint` 单轴短轨迹/软限位/速度校验/双击拒绝；EKI `requestEkiStep`/`ekiMotionBusy`/`requestEkiStop`；EKI 使能/禁用/复位按机器人能力矩阵门禁与 QML 停止/EKI 复位按钮；新增 RSI/EKI 步进与能力回归，`ctest` 5/5（125 通过、2 跳过） |
 | 2026-12-17 | V1.15.18 | EKI 工具/负载事务与读回：反馈 `<Tool>` 读回契约与模拟器应用/覆盖；`requestToolTransaction` 仅确认且读回一致后生效，失败/超时/读回不符/断连锁 UNKNOWN 并阻止 RSI/EKI 运动准备，显式读回恢复；标定应用在 EKI 连接时走事务；新增协议与事务回归，`ctest` 5/5（127 通过、2 跳过） |
+| 2026-12-17 | V1.15.19 | 标定真实法兰来源/手眼配对与结果状态分离：法兰来源/会话/年龄追溯与过期拒绝，真实样本记录设备/工具/坐标版本/时间，手眼时间偏差及设备/工具/坐标版本不匹配拒绝，手动/演示来源明示；`resultStatus`/导出分离计算/保存/局部应用/设备确认/现场验收/来源且 `hardwareValidated=false` 恒定，EKI 确认需工具事务 VERIFIED 且一致；QML 结果卡显示分离状态；新增来源/配对/状态回归，`ctest` 5/5（128 通过、2 跳过） |
 
 ## V1.6 联锁与数据可信度
 
@@ -403,7 +404,9 @@ Qt 查找修复（V1.2.1）：在 find_package 前清除 `Qt5<组件>_DIR` 缓�
 
 - EKI 工具/负载事务与读回（V1.15.18）：EKI 反馈 `<Tool>` 可选读回（位姿/质量/质心/版本，范围与重复校验）；`requestToolTransaction` 经真实许可与唯一所有权提交 SET_TOOL，仅机器人确认且周期读回与请求一致后更新工具/负载/版本；拒绝、超时、读回不符或断连进入 UNKNOWN（保留旧值、不宣称生效、阻止新工具写入与 RSI/EKI 运动准备），需显式 `acknowledgeToolReadback` 以有效读回恢复。`CalibrationController::apply` 在 EKI 连接时走该事务，离线保持本地演示骨架；QML 显示工具事务状态/版本/未知告警。
 
-未完成：现场 RSI 版本/修正语义/安全输入来源核实、机器人端工程、目标机时序与真实运动试验（P0/P5/P6）；真实法兰来源/配对（6.4）、结果/验收状态分离（6.6）与阶段 6 的现场验收仍待实施。
+- 标定追溯、配对与状态分离（V1.15.19）：`MachineController` 记录法兰来源/会话/单调年龄并在 `flangePose` 暴露；`CalibrationController::addSample` 拒绝关节/合成/手动/演示来源与过期反馈（`calibration.hand_eye.flange_max_age_ms`），真实样本记录设备、会话、工具版本、坐标版本、采集时间与法兰年龄；手眼配对校验目标时间戳与容差（`calibration.hand_eye.pair_max_skew_ms`）及会话内设备/工具/坐标版本一致性，`setTargetPoseMeta` 设置相机来源/会话/坐标版本，手动/演示样本显式标记来源。`resultStatus`、`saved`、`deviceConfirmed`、`resultSource` 分别表达计算/保存/局部应用/设备确认/现场验收/来源；导出 JSON 记录来源并保持 `fieldAccepted=false`、`hardwareValidated=false`；TCP 设备确认仅当结果已应用、EKI 工具事务 `VERIFIED` 且工具位姿/负载一致；QML 结果卡显示分离状态。新增 `calibrationTraceabilityPairingAndStatus` 与 EKI 事务工具版本一致性回归。
+
+未完成：现场 RSI 版本/修正语义/安全输入来源核实、机器人端工程、目标机时序与真实运动试验（P0/P5/P6）；真实设备配对与现场验收记录/阶段 6 现场验收仍待实施。
 
 ## 结构光点云处理（V1.14，2026-11-05）
 

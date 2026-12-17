@@ -355,6 +355,7 @@ CMake 会补充当前用户 `anaconda3/envs/qt515`、`miniconda3/envs/qt515` 的
 | 2026-12-17 | V1.15.16 | RSI/EKI 停止确认与生命周期停止：模拟器停止确认注入验证未确认超时锁故障、确认后才完成；`notifyControlContextLost` 统一失焦/离开撤销与停止请求；App 窗口失焦/导航离开与控制标签切换阻止未确认离开并显示状态；新增停止确认超时与手动确认回归 |
 | 2026-12-17 | V1.15.17 | 手动单轴步进与能力驱动控制：`robot.manual_control` 参数；RSI `stepJoint` 短轨迹校验/双击拒绝；EKI `requestEkiStep`/`requestEkiStop`/`ekiMotionBusy`；EKI 使能/禁用/复位按能力矩阵门禁与 QML 按钮；新增 RSI/EKI 步进与能力回归，`ctest` 5/5（125 通过、2 跳过） |
 | 2026-12-17 | V1.15.18 | EKI 工具/负载事务与读回：反馈 `<Tool>` 读回契约与模拟器；工具确认且读回一致后生效；拒绝/超时/读回不符/断连锁 UNKNOWN 并阻止运动准备，显式读回恢复；标定应用在 EKI 连接时走事务；新增协议/事务回归，`ctest` 5/5（127 通过、2 跳过） |
+| 2026-12-17 | V1.15.19 | 标定真实法兰来源/手眼配对与结果状态分离：法兰来源/会话/年龄追溯与过期拒绝，真实样本记录设备/工具/坐标版本/时间，手眼双方时间/设备/工具/坐标版本不匹配拒绝，手动/演示来源明示；`resultStatus` 与导出分离计算/保存/局部应用/设备确认/现场验收/来源且 `hardwareValidated=false` 恒定，EKI 设备确认要求工具事务 VERIFIED 且一致；QML 显示分离状态；新增回归，`ctest` 5/5（128 通过、2 跳过） |
 
 ## V1.6 修复验证与运行
 
@@ -419,6 +420,15 @@ ctest --test-dir build/qt515-priority-fixes --output-on-failure
 - 仅在机器人操作 `COMPLETED` 且周期读回与请求一致（≤1e-3）时更新 `toolFrame/toolLoad/toolVersion` 并标记 `VERIFIED`。机器人拒绝、指令超时、读回不一致/缺失或会话断开统一进入 `UNKNOWN`：保持旧值不冒充生效，阻止新的工具写入以及 RSI/EKI 运动准备；`acknowledgeToolReadback()` 仅能用当前有效周期读回显式恢复（无有效读回时拒绝）。
 - 设备标定页 TCP“应用”在 EKI 已同步时改走工具事务，未接受则报错且不本地假成功；离线未连接保持原演示骨架并标注演示。控制标签显示工具事务状态、工具版本与未知告警。
 - 回归：`tst_eki::protocolToolReadbackValidation`（读回编解码/缺字段/重复/越界）与 `tst_workflow::machineEkiToolTransactionReadbackAndUnknownLock`（确认读回生效、读回不符/机器人拒绝/反馈中断超时转未知、未知阻断 EKI/RSI 运动准备、显式恢复）；`ctest` 5/5（127 通过、2 跳过）。仍为离线 loopback，真实 EKI 机器人端工具槽位/读回与现场验收待确认。
+
+## 标定真实法兰来源、手眼配对与结果状态分离（V1.15.19，2026-12-17）
+
+- `MachineController` 记录法兰位姿来源、会话号与单调接收时间，`flangePose` 附带 `source/sessionId/ageMs`；EKI 反馈以 `eki` 来源和会话号更新，RSI 关节反馈不冒充法兰。`flangeAgeMs/flangeFresh` 供采样时效判断。
+- `CalibrationController.addSample` 拒绝关节/合成/手动/演示/模拟来源以及超过 `calibration.hand_eye.flange_max_age_ms`（默认 2000 ms，可由环境变量 `SANDING_CALIBRATION_FLANGE_MAX_AGE_MS` 或 QSettings `calibration/flangeMaxAgeMs` 覆盖）的过期法兰。真实样本记录 `deviceSource/sessionId/toolVersion/capturedAtMs/flangeAgeMs/coordinateVersion`，手眼样本另记 `targetSource/targetSessionId/targetSkewMs`。
+- 手眼配对要求目标位姿采集时间有效且与采样时间差不超过 `calibration.hand_eye.pair_max_skew_ms`（默认 500 ms，环境变量 `SANDING_CALIBRATION_PAIR_MAX_SKEW_MS` / QSettings `calibration/pairMaxSkewMs`）；同一会话内的真实样本必须保持设备来源、工具版本（以及手眼的相机来源/坐标版本）一致，不一致以 `DEVICE_SOURCE_MISMATCH`/`TOOL_VERSION_MISMATCH`/`COORDINATE_VERSION_MISMATCH`/`TARGET_SOURCE_INVALID`/`PAIR_SKEW`/`STALE_FLANGE` 拒绝。`setTargetPoseMeta(source, sessionId, coordinateVersion)` 设置目标元数据；手动/演示样本明确标注 `manual`/`synthetic`。
+- 结果状态分离：`resultStatus` 与导出 JSON 记录 `computed/saved/localApplied/deviceConfirmed/fieldAccepted/source/hardwareValidated/mode/deviceState/toolVersion`。`saved` 仅在文件原子写入成功后置真；`deviceConfirmed` 仅当 TCP 结果已应用、EKI 工具事务为 `VERIFIED` 且工具位姿/负载与结果一致；`fieldAccepted` 与 `hardwareValidated` 恒为 false，不因全真实样本或非模拟器模式变真，现场验收以独立记录表达。
+- QML 结果卡显示来源及计算/保存/应用/设备确认/现场验收分离状态；设备标定页保留 TCP 姿态不可用说明。
+- 回归：`calibrationTraceabilityPairingAndStatus`（关节拒绝、过期拒绝、元数据记录、时间偏差/来源/坐标版本不匹配拒绝、手动/演示来源、离线演示保存导出状态）与 EKI 事务回归内的工具版本变化拒绝、设备确认分离；`ctest` 5/5（128 通过、2 跳过）。真实设备来源配对与现场验收记录流程仍待现场确认。
 
 ## 在线与离线结构光点云处理（V1.14）
 

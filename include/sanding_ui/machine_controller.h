@@ -5,6 +5,7 @@
  * @file machine_controller.h
  * @brief 机械臂控制器 — KUKA通信、状态管理、使能控制
  */
+#include <QElapsedTimer>
 #include <QObject>
 #include <QString>
 #include <QTimer>
@@ -75,6 +76,10 @@ public:
     bool isConnected() const;
 /** @brief 当前法兰位姿 x/y/z/a/b/c，valid=false 表示暂无有效反馈 */
     QVariantMap flangePose() const;
+    QString flangeSource() const { return m_flangeSource; }
+    quint64 flangeSessionId() const { return m_flangeSessionId; }
+    qint64 flangeAgeMs() const;
+    bool flangeFresh(qint64 maxAgeMs) const;
 /** @brief 已应用的工具坐标系 $TOOL */
     QVariantMap toolFrame() const;
 /** @brief 已应用的工具负载 $LOAD（质量 kg + 质心 mm） */
@@ -133,7 +138,8 @@ public slots:
     /** @brief 发送 EKI 命令（能力/所有权校验由更高层负责） */
     bool sendEkiCommand(const EkiCommand &command, QString &error);
 /** @brief 更新当前法兰位姿（由 EKI/RSI 反馈线程调用） */
-    void updateFlangePose(double x, double y, double z, double a, double b, double c);
+    void updateFlangePose(double x, double y, double z, double a, double b, double c,
+                          const QString &source = QStringLiteral("external"), quint64 sessionId = 0);
 /** @brief 清除法兰位姿反馈，标记为无效 */
     void clearFlangePose();
     /** @brief 更新真实六轴关节反馈；source 标识来源，valid=false 表示无效 */
@@ -177,6 +183,10 @@ private:
     QString m_configPath;
     bool    m_connected      = false;
     QVariantMap m_flangePose{{"valid", false}};
+    QString m_flangeSource;
+    quint64 m_flangeSessionId = 0;
+    qint64 m_flangeReceivedAtMs = -1;
+    QElapsedTimer m_clock;
     QVariantMap m_toolFrame;
     QVariantMap m_toolLoad;
     QVariantMap m_jointFeedback{{"valid", false}};
