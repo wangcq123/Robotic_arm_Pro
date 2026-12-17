@@ -388,3 +388,12 @@ V1.4.1：修复标定对话框首次打开时步骤面板塌缩/内容溢出，�
 - [x] 测试：新增 `tst_grinding_tool_poses` 7 项与 `tst_workflow::grindingPathPlanningControllerFlow` V1.17 段（残差/基座版本失效、工具位姿生成与复用、标定变化、计算中丢弃旧结果）；`ctest` 7/7（153 通过、2 跳过），`qmllint` 通过。
 - [x] 文档同步并合并主规格 `openspec/specs/grinding-tool-poses/spec.md`、归档 change。
 - [ ] 后续阶段：V1.18 KR210 连续运动学、V1.19 碰撞避障、V1.20 轨迹定时三维预检、V1.21–V1.23 现场相关/力控主轴执行/质检追溯；自动多视角与通用 CAD 配准保持独立后续议题。
+
+
+## V1.18 KR210 连续运动学（roadmap V1.18，2026-12-17）
+
+- [x] 新增 `kr210_kinematics` 纯离线模块：冻结设备模型档案校验（型号/外部轴/DH/限位/阈值缺项阻断）、有界原子档案读写/摘要、模拟档案仅离线验证、各连杆/法兰/工具正解与独立参考位置/旋转残差分别报告及放行判定、几何雅可比多组逆解（轴序/构型/软硬限位/奇异翻腕/回代误差）、连续路径按起始构型与步长跨段筛选并保留候选、不可达/越限/奇异/腕部跳变/不连续首个异常索引定位且无截断成功路径、模型/起始关节/工具/路径摘要绑定与交接重算依赖拒绝。
+- [x] `PlanningController` 接入运动学档案/起始构型/异步关节路径/取消与失效/交接检查，工具位姿与依赖变化撤销旧结果；`tst_workflow::grindingPathPlanningControllerFlow` V1.18 段覆盖控制器流程与旧快照拒绝。
+- [x] 测试：新增 `tst_kr210_kinematics` 7 项与控制器回归；`ctest` 8/8（160 通过、2 跳过），`qmllint` 与 `openspec validate --all --strict` 通过。
+- [x] 文档同步并合并主规格 `openspec/specs/kr210-joint-path/spec.md`、归档 change。
+- [ ] 后续阶段：V1.19 碰撞检测与避障、V1.20 轨迹定时与三维预检、V1.21–V1.23 现场相关/力控主轴执行/质检追溯；真实 KR210 档案冻结与现场验收待后续。

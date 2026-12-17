@@ -2485,6 +2485,62 @@ alarms:
         QVERIFY(!pose0.value("baseToFlange").toMap().isEmpty());
         QVERIFY(pose0.value("inverseErrorMm").toDouble() < 0.01);
         QVERIFY(planning.toolPoseMetrics().value("maxCabinetRoundTripErrorDeg").toDouble() < 0.01);
+        // V1.18：冻结运动学档案 + 起始构型 -> 连续六轴关节路径与交接依赖检查。
+        Kr210ModelProfile kp;
+        kp.profileId = "kr210-test-fixture"; kp.robotModel = "KR210-R2700-2";
+        kp.externalAxesConfig = "none"; kp.units = "mm_deg"; kp.simulated = false;
+        kp.links = {{Kr210Link{100,400,90,0}, Kr210Link{400,0,0,0}, Kr210Link{50,0,90,0},
+                     Kr210Link{0,420,-90,0}, Kr210Link{0,0,90,0}, Kr210Link{0,100,0,0}}};
+        kp.jointSign = {{1,1,1,1,1,1}};
+        kp.minDeg = {{-180,-120,-150,-180,-120,-180}};
+        kp.maxDeg = {{180,120,150,180,120,180}};
+        kp.softLimitMarginDeg = 1.0; kp.maxJointStepDeg = 360.0;
+        kp.maxSolutionsPerPoint = 4; kp.maxSeedAttempts = 40; kp.maxIterations = 150;
+        kp.positionToleranceMm = 0.5; kp.rotationToleranceDeg = 0.5;
+        kp.wristSingularityDeg = 0.0; kp.maxChecks = 3000000;
+        QVERIFY2(planning.setKinematicProfile(kp.toVariant()),
+                 qPrintable(planning.jointPathStatus()));
+        QVERIFY(planning.kinematicProfileLoaded());
+        QVERIFY(planning.setJointStartConfiguration(10, 25, 30, 5, 40, 20));
+        QVERIFY(planning.jointPathStartConfigured());
+        QSignalSpy jointFinished(&planning, &PlanningController::jointPathFinished);
+        QVERIFY(planning.generateJointPath());
+        QTRY_VERIFY_WITH_TIMEOUT(!planning.jointPathBusy(), 20000);
+        QVERIFY2(planning.jointPathHandoffAllowed(), qPrintable(planning.jointPathStatus()));
+        QVERIFY(planning.jointPathAvailable());
+        QVERIFY(jointFinished.count() >= 1);
+        QCOMPARE(jointFinished.last().at(0).toBool(), true);
+        const QVariantMap jointMap = planning.jointPathPlan();
+        QVERIFY(!jointMap.value("hardwareValidated").toBool());
+        QVERIFY(jointMap.value("points").toList().size() >= 1);
+        const QVariantMap handoff48 = planning.checkJointPathHandoff();
+        QVERIFY2(handoff48.value("ok").toBool(), qPrintable(handoff48.value("reason").toString()));
+        QVERIFY(planning.jointPathMetrics().value("timeKnown").toBool() == false);
+        // 起始关节快照变化：旧路径撤销；旧快照结果交接被拒绝并说明重算依赖。
+        const Kr210JointPathResult captured = planning.jointPathPlan().isEmpty()
+            ? Kr210JointPathResult{} : Kr210JointPathResult{};
+        Q_UNUSED(captured)
+        QVariantMap oldPlanMap = planning.jointPathPlan();
+        Kr210JointPathResult oldResult;
+        QString oldErr;
+        QVERIFY(Kr210JointPathResult::fromVariant(oldPlanMap, oldResult, oldErr));
+        QVERIFY(planning.setJointStartConfiguration(15, 25, 30, 5, 40, 20));
+        QVERIFY(!planning.jointPathAvailable());
+        QVERIFY(!planning.checkJointPathHandoff().value("ok").toBool());
+        KrJointVector newStart{{15,25,30,5,40,20}};
+        const QVariantMap toolDigest = planning.toolPosePlan();
+        Q_UNUSED(toolDigest)
+        const JointPathHandoffCheck stale = checkKr210JointPathHandoff(
+            oldResult, kp, newStart, oldResult.toolDigest, oldResult.pathDigest);
+        QVERIFY(!stale.ok);
+        QVERIFY(stale.invalidatedDependencies.contains(QStringLiteral("起始关节构型")));
+        QVERIFY(stale.reason.contains(QStringLiteral("需重新求解依赖")));
+        // 恢复起始构型并重新生成，供后续工件移动/标定测试。
+        QVERIFY(planning.setJointStartConfiguration(10, 25, 30, 5, 40, 20));
+        QVERIFY(planning.generateJointPath());
+        QTRY_VERIFY_WITH_TIMEOUT(!planning.jointPathBusy(), 20000);
+        QVERIFY2(planning.jointPathHandoffAllowed(), qPrintable(planning.jointPathStatus()));
+
         QVERIFY(planning.setWorkpiecePose(0, 0, 0, 0, 0, 0, 0.1, "base-v1"));
         QVERIFY(planning.toolPoseAvailable());
         QVERIFY(planning.toolPoseHandoffAllowed());

@@ -88,6 +88,7 @@ set(UI_HEADERS
     ${UI_INCLUDE_DIR}/sanding_ui/grinding_target.h
     ${UI_INCLUDE_DIR}/sanding_ui/grinding_path_planner.h
     ${UI_INCLUDE_DIR}/sanding_ui/grinding_tool_poses.h
+    ${UI_INCLUDE_DIR}/sanding_ui/kr210_kinematics.h
     ${UI_INCLUDE_DIR}/sanding_ui/planning_controller.h
     ${UI_INCLUDE_DIR}/sanding_ui/force_controller.h
     ${UI_INCLUDE_DIR}/sanding_ui/execution_controller.h
@@ -119,6 +120,7 @@ set(UI_SOURCES
     ${UI_SOURCE_DIR}/src/grinding_target.cpp
     ${UI_SOURCE_DIR}/src/grinding_path_planner.cpp
     ${UI_SOURCE_DIR}/src/grinding_tool_poses.cpp
+    ${UI_SOURCE_DIR}/src/kr210_kinematics.cpp
     ${UI_SOURCE_DIR}/src/point_cloud_inspection.cpp
     ${UI_SOURCE_DIR}/src/point_cloud_io.cpp
     ${UI_SOURCE_DIR}/src/planning_controller.cpp
@@ -333,6 +335,22 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME grinding_tool_poses COMMAND tst_grinding_tool_poses)
     set_tests_properties(grinding_tool_poses PROPERTIES TIMEOUT 120)
+
+    # V1.18 KR210 连续运动学离线回归（纯计算，不依赖设备）。
+    add_executable(tst_kr210_kinematics tests/tst_kr210_kinematics.cpp
+        ${UI_SOURCE_DIR}/src/joint_trajectory.cpp
+        ${UI_SOURCE_DIR}/src/grinding_target.cpp
+        ${UI_SOURCE_DIR}/src/grinding_path_planner.cpp
+        ${UI_SOURCE_DIR}/src/grinding_tool_poses.cpp
+        ${UI_SOURCE_DIR}/src/kr210_kinematics.cpp)
+    target_include_directories(tst_kr210_kinematics PRIVATE ${UI_INCLUDE_DIR})
+    target_link_libraries(tst_kr210_kinematics PRIVATE Qt5::Core Qt5::Test)
+    if(EXISTS "${QT_RUNTIME_LIBRARY_DIR}/libstdc++.so.6")
+        target_link_libraries(tst_kr210_kinematics PRIVATE "${QT_RUNTIME_LIBRARY_DIR}/libstdc++.so.6")
+        target_link_options(tst_kr210_kinematics PRIVATE "-Wl,--disable-new-dtags")
+    endif()
+    add_test(NAME kr210_kinematics COMMAND tst_kr210_kinematics)
+    set_tests_properties(kr210_kinematics PROPERTIES TIMEOUT 120)
 
     # 不依赖相机 SDK 的 RSI 离线回归测试。
     add_executable(tst_rsi tests/tst_rsi.cpp)

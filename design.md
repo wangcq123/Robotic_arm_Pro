@@ -363,6 +363,7 @@ Qt 查找修复（V1.2.1）：在 find_package 前清除 `Qt5<组件>_DIR` 缓�
 | 2026-12-17 | V1.15.19 | 标定真实法兰来源/手眼配对与结果状态分离：法兰来源/会话/年龄追溯与过期拒绝，真实样本记录设备/工具/坐标版本/时间，手眼时间偏差及设备/工具/坐标版本不匹配拒绝，手动/演示来源明示；`resultStatus`/导出分离计算/保存/局部应用/设备确认/现场验收/来源且 `hardwareValidated=false` 恒定，EKI 确认需工具事务 VERIFIED 且一致；QML 结果卡显示分离状态；新增来源/配对/状态回归，`ctest` 5/5（128 通过、2 跳过） |
 | 2026-12-17 | V1.16 | 打磨工艺路径生成：新增 `grinding_path_planner` 纯离线模块与 `tst_grinding_path`；`PlanningController` 异步分支（无目标明确 demo）、请求号/取消丢弃旧结果、路径工具/扫描方向/起点配置、彩色叠加预览、保存/恢复仅预览、锁定顺序优化；`WorkflowController` 阻断恢复预览与不可交接路径；QML 路径面板/未知工时；主规格合并归档；`ctest` 6/6（146 通过、2 跳过） |
 | 2026-12-17 | V1.17 | 工件定位与工具姿态（roadmap V1.17）：新增 `grinding_tool_poses` 纯离线模块（`RigidPose` 方向/单位/正交校验、双安装坐标链正反变换与基准点误差、标定来源缺失/时间失配/四点法缺姿态不零旋转补齐、工具几何倾角/偏置/磨损补偿与反算接触点及姿态跳变段号、显式约定控制柜姿态往返实际旋转误差与奇异边界/连续四元数、工件移动残差/基座版本监测与历史复用拒绝）；`PlanningController` 异步工具位姿/同源置信/过期结果丢弃/工件定位与标定失效；Workflow 撤销下游确认；新增 `tst_grinding_tool_poses` 7 项与控制器回归，`ctest` 7/7（153 通过、2 跳过）；主规格合并并归档；不含多视角/CAD 配准/真实下发，`hardwareValidated=false` |
+| 2026-12-17 | V1.18 | KR210 连续运动学（roadmap V1.18）：新增 `kr210_kinematics` 纯离线模块（冻结 DH 模型档案缺项阻断/有界原子文件、各连杆/法兰/工具正解与位置/旋转残差分别报告、数值几何雅可比多组逆解及轴序/构型/回代误差/限位/奇异标记、连续路径按起始构型跨段筛选、不可达/软限位/奇异/腕部跳变/不连续标记首个异常段且不输出截断路径、模型/工具/路径/起始快照摘要与交接拒绝重算依赖）；`PlanningController` 异步关节路径、档案/起始构型/取消/失效/交接检查；新增 `tst_kr210_kinematics` 7 项与控制器回归，`ctest` 8/8（160 通过、2 跳过）；主规格合并归档；不含避障/定时/真实下发，`hardwareValidated=false` |
 
 ## V1.6 联锁与数据可信度
 
@@ -425,6 +426,11 @@ Qt 查找修复（V1.2.1）：在 find_package 前清除 `Qt5<组件>_DIR` 缓�
 
 - 纯离线模块 `grinding_tool_poses`：所有变换以 `RigidPose`（`fromFrame→toFrame`、`mm`、有限正交旋转 det=+1）显式表达；坐标链验证分别支持 `eye_to_hand` 固定外参与 `eye_in_hand` 采集时法兰+手眼外参，校验独立基准点误差与正反往返误差，缺单位/方向拒绝；标定来源复核列出手眼/法兰/相机目标/夹具/TCP 缺失、时间失配、误差超限与四点法仅位置 `TCP_ORIENTATION_MISSING`，不零旋转补齐；工具几何按倾角/工具偏置/磨损版本构造接触系工具变换，计算 `T_base_tcp = T_base_work × T_work_contact × T_contact_tcp` 与 `T_base_flange = T_base_tcp × inverse(T_tcp_flange)`，反算接触点误差超限报 `CONTACT_INVERSE_ERROR`，相邻实际旋转跳变超限报 `POSE_JUMP` 并带段号；控制柜角转换要求显式 `KUKA_ABC_ZYX` 约定并比较往返实际旋转误差，奇异边界拒绝；`WorkpiecePoseMonitor` 监测残差/基座版本/定位变化并在越限时失效与拒绝历史复用。
 - 控制器/工作流：`PlanningController::generateToolPoses` 在路径可交接且工件定位有效时后台异步计算，结果绑定路径摘要与基座版本，路径/目标/参数/标定或工件定位变化撤销工具位姿与下游；`setWorkpiecePose` 经监测更新，越限/基座版本变更发出 `workpiecePoseInvalidated`，`WorkflowController` 撤销步骤 3+ 并提示重新定位。配置项 `sanding.tool_pose_*` 与 `workpiece_max_residual_mm` 由 ConfigLoader 校验。验证：`tst_grinding_tool_poses` 7 项 + 控制器集成，`ctest` 7/7（153 通过、2 跳过）。未决项：自动多视角/CAD 配准、现场夹具与基座版本来源、真实机器人下发/验收仍待后续阶段。
+
+## KR210 连续运动学（V1.18，2026-12-17）
+
+- 纯离线模块 `kr210_kinematics`：`Kr210ModelProfile` 冻结机器人型号、外部轴配置、单位 `mm_deg`、六轴 DH 连杆、轴符号、软限位与残差/连续性/奇异/容差阈值；缺项逐项阻断，标准化校验与有界原子 JSON 读写；模拟档案仅可离线验证，模型 `approved=false`、路径 `handoffAllowed=false`、交接拒绝 `OFFLINE_ONLY`。`forwardKinematics` 输出各连杆/法兰/工具位姿；`calibrateForwardKinematics` 对独立参考关节/法兰/工具分别报告最大位置与旋转残差、最差样本与超限问题，任一超档案标准不放行。`solveInverseKinematics` 以几何雅可比+阻尼最小二乘确定性多种子求解多组解，回代复核容差并保留轴序/构型/限位/奇异/翻腕/误差；`planKr210JointPath` 逐点保留候选与原段映射，按起始构型、软限位、最大关节步长和小步长评分跨段选择，失败按无解/越限/奇异/腕部跳变/不连续定位首个异常索引并清空路径（不截断/不跳点），取消与预算耗尽同样清空。结果以模型摘要、起始关节快照摘要、工具摘要、路径摘要绑定；`checkKr210JointPathHandoff` 在任一依赖变化时拒绝并列出重算依赖。
+- 控制器/验证：`PlanningController` 新增档案加载、起始构型、异步关节路径生成、取消/失效与交接检查，工具位姿/档案/起始构型变化撤销结果；`tst_kr210_kinematics` 7 项与 `tst_workflow::grindingPathPlanningControllerFlow` V1.18 段通过，`ctest` 8/8（160 通过、2 跳过）。未决项：实际 KR210 型号/零位/DH 与工厂档案现场冻结、自动避障(V1.19)、定时参数化(V1.20)、真实机器人下发/现场验收仍待后续，`hardwareValidated=false`。
 
 ## 结构光点云处理（V1.14，2026-11-05）
 

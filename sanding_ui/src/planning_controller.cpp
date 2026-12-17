@@ -12,6 +12,8 @@
 #include <QRegularExpression>
 #include <QUrl>
 #include <QSettings>
+#include <QCryptographicHash>
+#include <QJsonDocument>
 #include <QUuid>
 #include <QVariantList>
 #include <QtConcurrent/QtConcurrentRun>
@@ -2600,6 +2602,12 @@ PlanningController::PlanningController(QObject *parent) : QObject(parent)
         if (m_hasToolPosePlan || m_toolPoseBusy)
             invalidateToolPoses(QStringLiteral("路径结果已变化，需重新生成工具位姿"));
     });
+    connect(&m_jointPathWatcher, &QFutureWatcher<Kr210JointPathResult>::finished,
+            this, &PlanningController::handleJointPathFinished);
+    connect(this, &PlanningController::toolPoseChanged, this, [this] {
+        if (m_hasJointPathPlan || m_jointPathBusy)
+            invalidateJointPath(QStringLiteral("工具位姿已变化，需重新求解关节路径"));
+    });
     // 目标/批次、规划输入或工艺参数变化均使当前离线路径结果与下游确认失效。
     connect(this, &PlanningController::targetsChanged, this, [this] {
         invalidatePathPlan(QStringLiteral("目标或确认批次已变化"));
@@ -3819,6 +3827,197 @@ void PlanningController::handleToolPoseFinished()
                                    : (result.issues.isEmpty() ? result.status
                                                               : result.issues.first().toMap().value("code").toString());
     emit toolPoseFinished(result.ok && result.handoffAllowed, code, m_toolPoseStatus);
+}
+
+// ── V1.18 KR210 连续运动学 ─────────────────────────────────────────────────
+
+QVariantMap PlanningController::jointPathPlan() const
+{
+    return m_hasJointPathPlan ? m_jointPathPlan.toVariant() : QVariantMap{};
+}
+
+QVariantList PlanningController::jointPathIssues() const
+{
+    return m_hasJointPathPlan ? m_jointPathPlan.issues : QVariantList{};
+}
+
+QVariantMap PlanningController::jointPathMetrics() const
+{
+    if (m_hasJointPathPlan) return m_jointPathPlan.metrics;
+    return QVariantMap{{QStringLiteral("pointCount"), 0},
+                       {QStringLiteral("timeKnown"), false},
+                       {QStringLiteral("estimatedTimeSec"), -1.0}};
+}
+
+bool PlanningController::setKinematicProfile(const QVariantMap &profileMap)
+{
+    Kr210ModelProfile profile;
+    QVariantList issues;
+    if (!Kr210ModelProfile::fromVariant(profileMap, profile, &issues))
+    {
+        const QString msg = issues.isEmpty() ? QStringLiteral("运动学档案非法")
+                                             : issues.first().toMap().value(QStringLiteral("message")).toString();
+        emit planningError(QStringLiteral("KINEMATIC_PROFILE_INVALID"), msg);
+        return false;
+    }
+    m_kinematicProfile = profile;
+    m_kinematicProfileValid = true;
+    invalidateJointPath(QStringLiteral("运动学档案已更新，需重新求解关节路径"));
+    emit jointPathChanged();
+    return true;
+}
+
+bool PlanningController::loadKinematicProfileFile(const QString &fileUrl)
+{
+    const QUrl url(fileUrl);
+    if (!url.isLocalFile() || url.toLocalFile().isEmpty())
+    {
+        emit planningError(QStringLiteral("KINEMATIC_PROFILE_PATH"), QStringLiteral("请选择本地运动学档案 JSON 文件"));
+        return false;
+    }
+    Kr210ModelProfile profile;
+    QString error;
+    if (!loadKr210ModelProfileFile(url.toLocalFile(), profile, error))
+    {
+        emit planningError(QStringLiteral("KINEMATIC_PROFILE_INVALID"), QStringLiteral("运动学档案被拒绝：") + error);
+        return false;
+    }
+    m_kinematicProfile = profile;
+    m_kinematicProfileValid = true;
+    invalidateJointPath(QStringLiteral("运动学档案已加载，需重新求解关节路径"));
+    emit jointPathChanged();
+    return true;
+}
+
+bool PlanningController::setJointStartConfiguration(double j0, double j1, double j2, double j3,
+                                                    double j4, double j5)
+{
+    const KrJointVector q{{j0, j1, j2, j3, j4, j5}};
+    for (double v : q)
+        if (!std::isfinite(v))
+        {
+            emit planningError(QStringLiteral("JOINT_START_INVALID"), QStringLiteral("起始关节必须为有限值"));
+            return false;
+        }
+    m_jointStartJoints = q;
+    m_hasJointStart = true;
+    invalidateJointPath(QStringLiteral("起始关节构型已变化，需重新求解关节路径"));
+    emit jointPathChanged();
+    return true;
+}
+
+bool PlanningController::generateJointPath()
+{
+    if (!m_kinematicProfileValid)
+    {
+        emit planningError(QStringLiteral("KINEMATIC_PROFILE_REQUIRED"), QStringLiteral("尚未加载有效运动学档案，不能求解关节路径"));
+        return false;
+    }
+    if (!m_hasJointStart)
+    {
+        emit planningError(QStringLiteral("JOINT_START_REQUIRED"), QStringLiteral("缺少起始关节构型，不能求解连续关节路径"));
+        return false;
+    }
+    if (!m_hasToolPosePlan || !m_toolPosePlan.ok || !m_toolPosePlan.handoffAllowed)
+    {
+        emit planningError(QStringLiteral("JOINT_TOOL_POSE_REQUIRED"), QStringLiteral("缺少可交接的离线工具位姿，不能求解关节路径"));
+        return false;
+    }
+    if (m_jointPathBusy)
+    {
+        emit planningError(QStringLiteral("JOINT_PATH_BUSY"), QStringLiteral("关节路径求解进行中，请等待或取消"));
+        return false;
+    }
+    JointPathSolveRequest request;
+    request.profile = m_kinematicProfile;
+    request.startJoints = m_jointStartJoints;
+    request.hasStartJoints = true;
+    request.pathDigest = grindingPathPlanDigest(m_pathPlan);
+    request.toolDigest = QString::fromLatin1(QCryptographicHash::hash(
+        QJsonDocument::fromVariant(m_toolPosePlan.toVariant()).toJson(QJsonDocument::Compact),
+        QCryptographicHash::Sha256).toHex());
+    for (const auto &pose : m_toolPosePlan.poses) request.baseToFlangeTargets.push_back(pose.baseToFlange);
+    QVariantList profileIssues;
+    if (!m_kinematicProfile.validate(&profileIssues))
+    {
+        const QString msg = profileIssues.isEmpty() ? QStringLiteral("运动学档案非法")
+                                                    : profileIssues.first().toMap().value(QStringLiteral("message")).toString();
+        m_jointPathStatus = msg;
+        emit jointPathChanged();
+        emit planningError(QStringLiteral("KINEMATIC_PROFILE_INVALID"), msg);
+        return false;
+    }
+    if (m_jointPathCancel) m_jointPathCancel->store(true);
+    auto cancel = std::make_shared<std::atomic_bool>(false);
+    m_jointPathCancel = cancel;
+    m_jointPathBusy = true;
+    m_hasJointPathPlan = false;
+    m_jointPathPlan = Kr210JointPathResult{};
+    m_jointPathStatus = QStringLiteral("KR210 连续关节路径求解中…");
+    const quint64 active = ++m_jointPathRequestId;
+    m_jointPathActiveRequestId = active;
+    emit jointPathChanged();
+    m_jointPathWatcher.setFuture(QtConcurrent::run([request, cancel, active]() {
+        return planKr210JointPath(request, active, cancel);
+    }));
+    return true;
+}
+
+void PlanningController::cancelJointPathPlanning()
+{
+    if (!m_jointPathBusy) return;
+    if (m_jointPathCancel) m_jointPathCancel->store(true);
+    m_jointPathStatus = QStringLiteral("正在取消连续关节路径求解…");
+    emit jointPathChanged();
+}
+
+void PlanningController::invalidateJointPath(const QString &reason)
+{
+    const bool had = m_hasJointPathPlan || m_jointPathBusy || !m_jointPathStatus.isEmpty();
+    ++m_jointPathRequestId;
+    if (m_jointPathCancel) m_jointPathCancel->store(true);
+    m_jointPathCancel.reset();
+    m_jointPathBusy = false;
+    m_hasJointPathPlan = false;
+    m_jointPathPlan = Kr210JointPathResult{};
+    m_jointPathStatus = reason;
+    if (had) emit jointPathChanged();
+}
+
+void PlanningController::handleJointPathFinished()
+{
+    const Kr210JointPathResult result = m_jointPathWatcher.result();
+    if (m_jointPathActiveRequestId != m_jointPathRequestId) return;
+    m_jointPathBusy = false;
+    m_jointPathCancel.reset();
+    m_jointPathPlan = result;
+    m_hasJointPathPlan = true;
+    m_jointPathStatus = result.ok ? result.summary
+                                  : (result.error.isEmpty() ? QStringLiteral("关节路径求解失败") : result.error);
+    emit jointPathChanged();
+    emit jointPathFinished(result.ok && result.handoffAllowed,
+                           result.issues.isEmpty() ? result.status
+                                                   : result.issues.first().toMap().value("code").toString(),
+                           m_jointPathStatus);
+}
+
+QVariantMap PlanningController::checkJointPathHandoff()
+{
+    if (!m_hasJointPathPlan)
+    {
+        JointPathHandoffCheck out;
+        out.ok = false; out.code = QStringLiteral("JOINT_PATH_EMPTY");
+        out.reason = QStringLiteral("尚未生成关节路径，不能交接");
+        return out.toVariant();
+    }
+    const QString currentPathDigest = grindingPathPlanDigest(m_pathPlan);
+    const QString currentToolDigest = QString::fromLatin1(QCryptographicHash::hash(
+        QJsonDocument::fromVariant(m_toolPosePlan.toVariant()).toJson(QJsonDocument::Compact),
+        QCryptographicHash::Sha256).toHex());
+    const JointPathHandoffCheck check = checkKr210JointPathHandoff(
+        m_jointPathPlan, m_kinematicProfile, m_jointStartJoints, currentToolDigest, currentPathDigest);
+    if (!check.ok) emit jointPathHandoffRejected(check.code, check.reason);
+    return check.toVariant();
 }
 
 /** @brief 生成打磨轨迹：存在启用目标时执行离线工艺路径规划；无目标时保留明确演示入口。 */

@@ -18,6 +18,7 @@
 #include "sanding_ui/grinding_target.h"
 #include "sanding_ui/grinding_path_planner.h"
 #include "sanding_ui/grinding_tool_poses.h"
+#include "sanding_ui/kr210_kinematics.h"
 
 namespace sanding_ui {
 class PerceptionController;
@@ -116,6 +117,16 @@ class PlanningController : public QObject
     Q_PROPERTY(bool toolPoseHandoffAllowed READ toolPoseHandoffAllowed NOTIFY toolPoseChanged)
     Q_PROPERTY(bool workpiecePoseValid READ workpiecePoseValid NOTIFY toolPoseChanged)
     Q_PROPERTY(QString workpiecePoseReason READ workpiecePoseReason NOTIFY toolPoseChanged)
+    // ── V1.18 KR210 连续运动学（未定时六轴路径，无避障/下发）──
+    Q_PROPERTY(QVariantMap jointPathPlan READ jointPathPlan NOTIFY jointPathChanged)
+    Q_PROPERTY(bool jointPathBusy READ jointPathBusy NOTIFY jointPathChanged)
+    Q_PROPERTY(bool jointPathAvailable READ jointPathAvailable NOTIFY jointPathChanged)
+    Q_PROPERTY(QString jointPathStatus READ jointPathStatus NOTIFY jointPathChanged)
+    Q_PROPERTY(QVariantList jointPathIssues READ jointPathIssues NOTIFY jointPathChanged)
+    Q_PROPERTY(QVariantMap jointPathMetrics READ jointPathMetrics NOTIFY jointPathChanged)
+    Q_PROPERTY(bool jointPathHandoffAllowed READ jointPathHandoffAllowed NOTIFY jointPathChanged)
+    Q_PROPERTY(bool jointPathStartConfigured READ jointPathStartConfigured NOTIFY jointPathChanged)
+    Q_PROPERTY(bool kinematicProfileLoaded READ kinematicProfileLoaded NOTIFY jointPathChanged)
 public:
     void setPerceptionController(PerceptionController *perception);
     void setCameraController(CameraController *camera);
@@ -280,6 +291,24 @@ public:
     /** @brief 配置工具位姿阈值/控制柜角约定（经字段校验；变更使旧工具位姿失效）。 */
     Q_INVOKABLE bool setToolPoseLimits(double maxContactErrorMm, double maxPoseJumpDeg,
                                        double maxRoundTripErrorDeg, const QString &angularConvention);
+    // V1.18 连续运动学接口
+    QVariantMap jointPathPlan() const;
+    bool jointPathBusy() const { return m_jointPathBusy; }
+    bool jointPathAvailable() const { return m_hasJointPathPlan; }
+    QString jointPathStatus() const { return m_jointPathStatus; }
+    QVariantList jointPathIssues() const;
+    QVariantMap jointPathMetrics() const;
+    bool jointPathHandoffAllowed() const { return m_hasJointPathPlan && m_jointPathPlan.handoffAllowed; }
+    bool jointPathStartConfigured() const { return m_hasJointStart; }
+    bool kinematicProfileLoaded() const { return m_kinematicProfileValid; }
+    Q_INVOKABLE bool setKinematicProfile(const QVariantMap &profileMap);
+    Q_INVOKABLE bool loadKinematicProfileFile(const QString &fileUrl);
+    Q_INVOKABLE bool setJointStartConfiguration(double j0, double j1, double j2, double j3,
+                                                double j4, double j5);
+    Q_INVOKABLE bool generateJointPath();
+    Q_INVOKABLE void cancelJointPathPlanning();
+    Q_INVOKABLE void invalidateJointPath(const QString &reason = QString());
+    Q_INVOKABLE QVariantMap checkJointPathHandoff();
     explicit PlanningController(QObject *parent = nullptr);
 
 /** @brief 获取路径类型 */
@@ -366,6 +395,9 @@ signals:
     void toolPoseChanged();
     void toolPoseFinished(bool ok, const QString &code, const QString &message);
     void workpiecePoseInvalidated(const QString &reason);
+    void jointPathChanged();
+    void jointPathFinished(bool ok, const QString &code, const QString &message);
+    void jointPathHandoffRejected(const QString &code, const QString &reason);
 
 private:
     enum class SelectionTool { Browse, Roi, FaceRect, FacePolygon, FaceSeed, LineManual };
@@ -397,6 +429,7 @@ private:
     void syncRuleAndConfirmation();
     void handlePathPlanningFinished();
     void handleToolPoseFinished();
+    void handleJointPathFinished();
     void invalidatePathPlan(const QString &reason);
     void updatePathPreviewOverlay();
     PathPlanningRequest buildPathRequest() const;
@@ -511,6 +544,19 @@ private:
     quint64 m_toolPoseActiveRequestId = 0;
     std::shared_ptr<std::atomic_bool> m_toolPoseCancel;
     QFutureWatcher<GrindingToolPosePlan> m_toolPoseWatcher;
+    // V1.18 KR210 连续运动学运行态
+    Kr210ModelProfile m_kinematicProfile;
+    bool m_kinematicProfileValid = false;
+    KrJointVector m_jointStartJoints{};
+    bool m_hasJointStart = false;
+    Kr210JointPathResult m_jointPathPlan;
+    bool m_hasJointPathPlan = false;
+    bool m_jointPathBusy = false;
+    QString m_jointPathStatus;
+    quint64 m_jointPathRequestId = 0;
+    quint64 m_jointPathActiveRequestId = 0;
+    std::shared_ptr<std::atomic_bool> m_jointPathCancel;
+    QFutureWatcher<Kr210JointPathResult> m_jointPathWatcher;
     quint64 m_selectionRevision = 1;
     QString m_ruleFingerprint;
     qint64 m_targetFileMaxBytes = kDefaultTargetFileMaxBytes;
