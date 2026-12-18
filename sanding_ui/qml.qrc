@@ -25,6 +25,15 @@
         <file>qml/components/PointCloudOperatorEditor.qml</file>
         <file>qml/components/PanelSectionHeader.qml</file>
         <file>qml/components/ProcessingStatBar.qml</file>
+        <file>qml/components/OfflineParameterPanel.qml</file>
+        <file>qml/components/OfflineModelPanel.qml</file>
+        <file>qml/components/OfflineCollisionPanel.qml</file>
+        <file>qml/components/TimedSimulationPanel.qml</file>
+        <file>qml/components/SupervisedExecutionPanel.qml</file>
+        <file>qml/components/QualityConsolePanel.qml</file>
+        <file>qml/components/EngineeringPanel.qml</file>
+        <file>qml/components/DriverSessionPanel.qml</file>
+        <file>qml/components/AcceptancePanel.qml</file>
         <file>qml/pages/DashboardPage.qml</file>
         <file>qml/pages/CalibrationPage.qml</file>
         <file>qml/pages/ScanPage.qml</file>

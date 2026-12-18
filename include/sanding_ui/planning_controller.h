@@ -36,6 +36,9 @@ struct PointCloudPlanningInput;
 class PlanningController : public QObject
 {
     Q_OBJECT
+    Q_PROPERTY(bool offlinePreviewBusy READ offlinePreviewBusy NOTIFY offlinePreviewChanged)
+    Q_PROPERTY(QString offlinePreviewStatus READ offlinePreviewStatus NOTIFY offlinePreviewChanged)
+    Q_PROPERTY(QVariantMap offlinePreviewResult READ offlinePreviewResult NOTIFY offlinePreviewChanged)
 
     Q_PROPERTY(QString pathType      READ pathType     WRITE setPathType     NOTIFY pathTypeChanged)
     Q_PROPERTY(double  toolDiameter  READ toolDiameter WRITE setToolDiameter NOTIFY toolDiameterChanged)
@@ -306,6 +309,12 @@ public:
     Q_INVOKABLE bool setJointStartConfiguration(double j0, double j1, double j2, double j3,
                                                 double j4, double j5);
     Q_INVOKABLE bool generateJointPath();
+    Q_INVOKABLE bool runOfflinePreview(const QString &fileUrl);
+    Q_INVOKABLE void cancelOfflinePreview();
+    Q_INVOKABLE void invalidateOfflinePreview();
+    bool offlinePreviewBusy() const { return bool(m_previewCancel); }
+    QString offlinePreviewStatus() const { return m_previewStatus; }
+    QVariantMap offlinePreviewResult() const { return m_previewResult; }
     Q_INVOKABLE void cancelJointPathPlanning();
     Q_INVOKABLE void invalidateJointPath(const QString &reason = QString());
     Q_INVOKABLE QVariantMap checkJointPathHandoff();
@@ -364,10 +373,13 @@ public:
 public slots:
 /** @brief 生成打磨轨迹 */
     void generateTrajectory();
+/** @brief 显式生成独立演示轨迹（不参与正式规划交接） */
+    void generateDemoTrajectory();
 /** @brief 清除轨迹 */
     void clearTrajectory();
 
 signals:
+    void offlinePreviewChanged();
     void planningInputChanged();
     void selectionChanged();
     void selectionAvailabilityChanged();
@@ -545,6 +557,9 @@ private:
     std::shared_ptr<std::atomic_bool> m_toolPoseCancel;
     QFutureWatcher<GrindingToolPosePlan> m_toolPoseWatcher;
     // V1.18 KR210 连续运动学运行态
+    std::shared_ptr<std::atomic_bool> m_previewCancel;
+    QVariantMap m_previewResult;
+    QString m_previewStatus;
     Kr210ModelProfile m_kinematicProfile;
     bool m_kinematicProfileValid = false;
     KrJointVector m_jointStartJoints{};

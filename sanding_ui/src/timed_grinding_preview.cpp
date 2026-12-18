@@ -293,17 +293,17 @@ TimedPreflightResult runTimedPreflight(const TimedPreflightRequest &request)
         }
     }
     r.interpolationPassed = true;
-    QVariantList velocities; // per interval per axis
+    std::vector<std::array<double, kJointCount>> velocities; // per interval per axis
     for (size_t i = 0; i + 1 < request.timed.samples.size(); ++i) {
         const auto &a = request.timed.samples[i], &b = request.timed.samples[i + 1];
         const double dt = b.timeSec - a.timeSec;
         if (!(dt > 0.0)) { r.interpolationPassed = false; r.issues.push_back(issueMap("INTERP_TIME_INVALID", QString(), "time", a.timeSec, b.timeSec, QStringLiteral("时间间隔非正"))); continue; }
-        QVariantList velRow;
+        std::array<double, kJointCount> velRow{};
         for (int j = 0; j < kJointCount; ++j) {
             const auto &limit = request.limits.axis[size_t(j)];
             const double dq = b.joints[size_t(j)] - a.joints[size_t(j)];
             const double vel = dq / dt;
-            velRow.push_back(vel);
+            velRow[size_t(j)] = vel;
             // 插补中间点位置/速度约束（线性插补凸组合下位置介于端点，但端点合法不代表速度/加速度合法）。
             for (int k = 1; k <= request.interpolationCheckSamples; ++k) {
                 const double f = double(k) / request.interpolationCheckSamples;
@@ -326,12 +326,12 @@ TimedPreflightResult runTimedPreflight(const TimedPreflightRequest &request)
             r.maxTrackErrorDeg = std::max(r.maxTrackErrorDeg, 0.0);
         }
         if (i > 0 && velocities.size() == 1) {
-            const QVariantList prev = velocities.last().toList();
+            const auto prev = velocities.back();
             const double prevDt = request.timed.samples[i - 1].timeSec - request.timed.samples[i - 2].timeSec;
             const double accDt = 0.5 * (dt + prevDt);
             for (int j = 0; j < kJointCount; ++j) {
                 const auto &limit = request.limits.axis[size_t(j)];
-                const double acc = std::abs(velRow[j].toDouble() - prev[j].toDouble()) / std::max(1e-9, accDt);
+                const double acc = std::abs(velRow[size_t(j)] - prev[size_t(j)]) / std::max(1e-9, accDt);
                 if (acc > limit.maxAcceleration + 1e-6) {
                     r.interpolationPassed = false;
                     r.issues.push_back(issueMap("INTERP_ACCELERATION_LIMIT", QStringLiteral("J%1").arg(j + 1), "acceleration", a.timeSec - prevDt, b.timeSec,
@@ -341,14 +341,14 @@ TimedPreflightResult runTimedPreflight(const TimedPreflightRequest &request)
         }
         if (i > 1 && velocities.size() >= 2) {
             // 加加速度近似检验
-            const QVariantList prevRow = velocities[velocities.size() - 2].toList();
-            const QVariantList prevPrevRow = velocities[velocities.size() - 3].toList();
+            const auto prevRow = velocities[velocities.size() - 1];
+            const auto prevPrevRow = velocities[velocities.size() - 2];
             const double prevDt = request.timed.samples[i - 1].timeSec - request.timed.samples[i - 2].timeSec;
             const double prevPrevDt = request.timed.samples[i - 2].timeSec - request.timed.samples[i - 3].timeSec;
             for (int j = 0; j < kJointCount; ++j) {
                 const auto &limit = request.limits.axis[size_t(j)];
-                const double acc0 = std::abs(prevRow[j].toDouble() - prevPrevRow[j].toDouble()) / std::max(1e-9, 0.5 * (prevDt + prevPrevDt));
-                const double acc1 = std::abs(velRow[j].toDouble() - prevRow[j].toDouble()) / std::max(1e-9, 0.5 * (dt + prevDt));
+                const double acc0 = std::abs(prevRow[size_t(j)] - prevPrevRow[size_t(j)]) / std::max(1e-9, 0.5 * (prevDt + prevPrevDt));
+                const double acc1 = std::abs(velRow[size_t(j)] - prevRow[size_t(j)]) / std::max(1e-9, 0.5 * (dt + prevDt));
                 const double jerk = std::abs(acc1 - acc0) / std::max(1e-9, 0.5 * (dt + prevDt));
                 if (jerk > limit.maxJerk + 1e-3) {
                     r.interpolationPassed = false;
@@ -445,7 +445,7 @@ TimedPlayerFrame TimedTrajectoryPlayer::sampleAt(double timeSec) const
     const double t = std::max(0.0, std::min(durationSec(), finiteN(timeSec) ? timeSec : 0.0));
     f.timeSec = t;
     size_t idx = 0;
-    while (idx + 1 < m_plan.samples.size() && m_plan.samples[idx + 1].timeSec < t - 1e-12) ++idx;
+    while (idx + 1 < m_plan.samples.size() && m_plan.samples[idx + 1].timeSec <= t + 1e-12) ++idx;
     idx = std::min(idx, m_plan.samples.size() - 1);
     const auto &a = m_plan.samples[idx];
     f.segmentIndex = a.segmentIndex; f.segmentType = a.segmentType; f.targetId = a.targetId;

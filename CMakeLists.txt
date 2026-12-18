@@ -94,6 +94,9 @@ set(UI_HEADERS
     ${UI_INCLUDE_DIR}/sanding_ui/kuka_noncontact_qualification.h
     ${UI_INCLUDE_DIR}/sanding_ui/grinding_execution_loop.h
     ${UI_INCLUDE_DIR}/sanding_ui/grinding_inspection_trace.h
+    ${UI_INCLUDE_DIR}/sanding_ui/planning_ui_support.h
+    ${UI_INCLUDE_DIR}/sanding_ui/engineering_support.h
+    ${UI_INCLUDE_DIR}/sanding_ui/offline_controller.h
     ${UI_INCLUDE_DIR}/sanding_ui/planning_controller.h
     ${UI_INCLUDE_DIR}/sanding_ui/force_controller.h
     ${UI_INCLUDE_DIR}/sanding_ui/execution_controller.h
@@ -133,7 +136,12 @@ set(UI_SOURCES
     ${UI_SOURCE_DIR}/src/grinding_inspection_trace.cpp
     ${UI_SOURCE_DIR}/src/point_cloud_inspection.cpp
     ${UI_SOURCE_DIR}/src/point_cloud_io.cpp
+    ${UI_SOURCE_DIR}/src/planning_ui_support.cpp
+    ${UI_SOURCE_DIR}/src/engineering_support.cpp
+    ${UI_SOURCE_DIR}/src/offline_controller.cpp
     ${UI_SOURCE_DIR}/src/planning_controller.cpp
+    ${UI_SOURCE_DIR}/src/offline_pipeline.cpp
+    ${UI_SOURCE_DIR}/src/offline_preview_controller.cpp
     ${UI_SOURCE_DIR}/src/force_controller.cpp
     ${UI_SOURCE_DIR}/src/execution_controller.cpp
     ${UI_SOURCE_DIR}/src/safety_controller.cpp
@@ -396,6 +404,24 @@ if(BUILD_TESTING)
     add_test(NAME timed_preview COMMAND tst_timed_preview)
     set_tests_properties(timed_preview PROPERTIES TIMEOUT 120)
 
+    add_executable(tst_offline_pipeline tests/tst_offline_pipeline.cpp
+        ${UI_SOURCE_DIR}/src/joint_trajectory.cpp
+        ${UI_SOURCE_DIR}/src/grinding_target.cpp
+        ${UI_SOURCE_DIR}/src/grinding_path_planner.cpp
+        ${UI_SOURCE_DIR}/src/grinding_tool_poses.cpp
+        ${UI_SOURCE_DIR}/src/kr210_kinematics.cpp
+        ${UI_SOURCE_DIR}/src/grinding_collision_check.cpp
+        ${UI_SOURCE_DIR}/src/timed_grinding_preview.cpp
+        ${UI_SOURCE_DIR}/src/offline_pipeline.cpp)
+    target_include_directories(tst_offline_pipeline PRIVATE ${UI_INCLUDE_DIR})
+    target_link_libraries(tst_offline_pipeline PRIVATE Qt5::Core Qt5::Test)
+    if(EXISTS "${QT_RUNTIME_LIBRARY_DIR}/libstdc++.so.6")
+        target_link_libraries(tst_offline_pipeline PRIVATE "${QT_RUNTIME_LIBRARY_DIR}/libstdc++.so.6")
+        target_link_options(tst_offline_pipeline PRIVATE "-Wl,--disable-new-dtags")
+    endif()
+    add_test(NAME offline_pipeline COMMAND tst_offline_pipeline)
+    set_tests_properties(offline_pipeline PROPERTIES TIMEOUT 120)
+
     add_executable(tst_kuka_qualification tests/tst_kuka_qualification.cpp
         ${UI_SOURCE_DIR}/src/kuka_noncontact_qualification.cpp)
     target_include_directories(tst_kuka_qualification PRIVATE ${UI_INCLUDE_DIR})
@@ -428,6 +454,47 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME grinding_inspection_trace COMMAND tst_grinding_inspection_trace)
     set_tests_properties(grinding_inspection_trace PROPERTIES TIMEOUT 120)
+
+    add_executable(tst_planning_ui_support tests/tst_planning_ui_support.cpp
+        ${UI_SOURCE_DIR}/src/joint_trajectory.cpp
+        ${UI_SOURCE_DIR}/src/grinding_target.cpp
+        ${UI_SOURCE_DIR}/src/grinding_path_planner.cpp
+        ${UI_SOURCE_DIR}/src/grinding_tool_poses.cpp
+        ${UI_SOURCE_DIR}/src/kr210_kinematics.cpp
+        ${UI_SOURCE_DIR}/src/grinding_collision_check.cpp
+        ${UI_SOURCE_DIR}/src/timed_grinding_preview.cpp
+        ${UI_SOURCE_DIR}/src/offline_pipeline.cpp
+        ${UI_SOURCE_DIR}/src/planning_ui_support.cpp)
+    target_include_directories(tst_planning_ui_support PRIVATE ${UI_INCLUDE_DIR})
+    target_link_libraries(tst_planning_ui_support PRIVATE Qt5::Core Qt5::Test)
+    if(EXISTS "${QT_RUNTIME_LIBRARY_DIR}/libstdc++.so.6")
+        target_link_libraries(tst_planning_ui_support PRIVATE "${QT_RUNTIME_LIBRARY_DIR}/libstdc++.so.6")
+        target_link_options(tst_planning_ui_support PRIVATE "-Wl,--disable-new-dtags")
+    endif()
+    add_test(NAME planning_ui_support COMMAND tst_planning_ui_support)
+    set_tests_properties(planning_ui_support PROPERTIES TIMEOUT 120)
+
+    add_executable(tst_engineering_support tests/tst_engineering_support.cpp
+        ${UI_SOURCE_DIR}/src/joint_trajectory.cpp
+        ${UI_SOURCE_DIR}/src/grinding_target.cpp
+        ${UI_SOURCE_DIR}/src/grinding_path_planner.cpp
+        ${UI_SOURCE_DIR}/src/grinding_tool_poses.cpp
+        ${UI_SOURCE_DIR}/src/kr210_kinematics.cpp
+        ${UI_SOURCE_DIR}/src/grinding_collision_check.cpp
+        ${UI_SOURCE_DIR}/src/timed_grinding_preview.cpp
+        ${UI_SOURCE_DIR}/src/offline_pipeline.cpp
+        ${UI_SOURCE_DIR}/src/kuka_noncontact_qualification.cpp
+        ${UI_SOURCE_DIR}/src/grinding_execution_loop.cpp
+        ${UI_SOURCE_DIR}/src/grinding_inspection_trace.cpp
+        ${UI_SOURCE_DIR}/src/engineering_support.cpp)
+    target_include_directories(tst_engineering_support PRIVATE ${UI_INCLUDE_DIR})
+    target_link_libraries(tst_engineering_support PRIVATE Qt5::Core Qt5::Test)
+    if(EXISTS "${QT_RUNTIME_LIBRARY_DIR}/libstdc++.so.6")
+        target_link_libraries(tst_engineering_support PRIVATE "${QT_RUNTIME_LIBRARY_DIR}/libstdc++.so.6")
+        target_link_options(tst_engineering_support PRIVATE "-Wl,--disable-new-dtags")
+    endif()
+    add_test(NAME engineering_support COMMAND tst_engineering_support)
+    set_tests_properties(engineering_support PROPERTIES TIMEOUT 120)
 
     # 不依赖相机 SDK 的 RSI 离线回归测试。
     add_executable(tst_rsi tests/tst_rsi.cpp)

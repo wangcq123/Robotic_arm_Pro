@@ -27,6 +27,7 @@
 #include "sanding_ui/workflow_controller.h"
 #include "sanding_ui/calibration_controller.h"
 #include "sanding_ui/rsi_trajectory_controller.h"
+#include "sanding_ui/offline_controller.h"
 
 using namespace sanding_ui;
 
@@ -78,6 +79,7 @@ int main(int argc, char *argv[])
     machineCtrl->setSafetyController(safetyCtrl);
     // RSI 连续轨迹协调器：默认为 demo，真实运动默认关闭（无真实输入/许可）。
     auto *rsiCtrl = new RsiTrajectoryController(machineCtrl, safetyCtrl, &app);
+    auto *offlineCtrl = new OfflineController(planningCtrl, &app);
 
     perceptionCtrl->setRecipeManager(recipeMgr);
     // 标定应用/失效与相机品牌变化撤销离线坐标确认；不产生真实运动许可。
@@ -107,6 +109,7 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty("WorkflowController", workflow);
     engine.rootContext()->setContextProperty("CalibrationController", calibrationCtrl);
     engine.rootContext()->setContextProperty("RsiTrajectoryController", rsiCtrl);
+    engine.rootContext()->setContextProperty("OfflineController", offlineCtrl);
     engine.rootContext()->setContextProperty("Logger",               logger);
     engine.rootContext()->setContextProperty("Theme",                theme);
     engine.rootContext()->setContextProperty("UiMetrics",            uiMetrics);

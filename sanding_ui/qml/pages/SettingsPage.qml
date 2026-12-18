@@ -30,6 +30,7 @@ Item {
 
             TabBar {
                 id: settingsTabs
+                objectName: "settingsTabs"
                 anchors.fill: parent
                 anchors.margins: 4 * UiMetrics.uiScale
                 background: Rectangle { color: "transparent" }
@@ -37,6 +38,9 @@ Item {
                 TabButton { text: "设备" }
                 TabButton { text: "显示" }
                 TabButton { text: "日志" }
+                TabButton { text: "工程适配" }
+                TabButton { text: "驱动会话" }
+                TabButton { text: "系统验收" }
             }
         }
 
@@ -85,6 +89,9 @@ Item {
                     ParameterInput { paramLabel: "最大行数"; paramValue: Logger.maxLogLines.toString(); paramUnit: "" }
                 }
             }
+            EngineeringPanel {}
+            DriverSessionPanel {}
+            AcceptancePanel {}
         }
     }
 }

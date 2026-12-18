@@ -29,6 +29,7 @@
 #include <QRegularExpression>
 #include <QColor>
 #include "sanding_ui/workflow_controller.h"
+#include "sanding_ui/offline_controller.h"
 #include "sanding_ui/calibration_controller.h"
 #include "sanding_ui/config_loader.h"
 #include "sanding_ui/eki_simulator.h"
@@ -159,7 +160,7 @@ class WorkflowTest : public QObject {
         prepareInspection(perception);
         workflow.confirmRegion();
         QTRY_COMPARE(workflow.currentStep(), 3);
-        workflow.generateTrajectory();
+        workflow.generateDemoTrajectory();
         QCOMPARE(workflow.currentStep(), 4);
         workflow.confirmPreview();
         QCOMPARE(workflow.currentStep(), 5);
@@ -185,6 +186,13 @@ private slots:
         execution.resetEmergencyStop();
         execution.stopExecution();
         workflow.restart();
+    }
+    void offlinePreviewRejectsMissingInput() {
+        PlanningController controller;
+        QVERIFY(!controller.runOfflinePreview(QUrl::fromLocalFile(temp.filePath("missing-preview.json")).toString()));
+        QVERIFY(!controller.offlinePreviewBusy());
+        QVERIFY(!controller.offlinePreviewResult().value("ok").toBool());
+        QVERIFY(!controller.offlinePreviewStatus().isEmpty());
     }
     void navigationDoesNotCompleteSteps() {
         QSignalSpy navigation(&workflow, &WorkflowController::pageRequested);
@@ -2326,6 +2334,41 @@ alarms:
         QCOMPARE(planning.selectionTool(), QStringLiteral("browse"));
         QCOMPARE(planning.selectionPointCount(), 0);
     }
+    void workflowFormalPlanningBlockedAndExplicitDemo() {
+        loadCloud();
+        prepareInspection(perception);
+        workflow.confirmRegion();
+        QCOMPARE(workflow.currentStep(), 3);
+        workflow.generateTrajectory();
+        QCOMPARE(workflow.currentStep(), 3);
+        QVERIFY(workflow.message().contains("演示"));
+        QVERIFY(workflow.message().contains("显式"));
+        QVERIFY(!planning.pathPlanAvailable());
+        QCOMPARE(planning.trajectoryPoints(), 0);
+        // 显式演示入口独立选择，不参与正式规划交接，也不批准执行。
+        workflow.generateDemoTrajectory();
+        QCOMPARE(workflow.currentStep(), 4);
+        QCOMPARE(planning.pathPlanMode(), QStringLiteral("demo"));
+        QVERIFY(!planning.pathPlanHandoffAllowed());
+        QVERIFY(!planning.pathPlanAvailable());
+        workflow.confirmPreview();
+        QCOMPARE(workflow.currentStep(), 5);
+        QVERIFY(!execution.executionState().isEmpty());
+        QCOMPARE(execution.executionState(), QStringLiteral("IDLE"));
+        // 忙碌或任务切换时禁止回退，刷新不重复动作；任务切换丢弃旧结果。
+        workflow.startDemo();
+        QCOMPARE(execution.executionState(), QStringLiteral("RUNNING"));
+        QVERIFY(workflow.busy());
+        workflow.goBack();
+        QCOMPARE(workflow.currentStep(), 5);
+        workflow.refresh();
+        QCOMPARE(workflow.currentStep(), 5);
+        execution.stopExecution();
+        task.newTask("切换任务", "operator");
+        QCOMPARE(workflow.currentStep(), 0);
+        QVERIFY(!planning.pathPlanAvailable());
+    }
+
     void grindingPathPlanningControllerFlow() {
         BackendPointCloud surface;
         for (int y = 0; y < 100; ++y) for (int x = 0; x < 100; ++x)
@@ -2336,6 +2379,9 @@ alarms:
         CameraController camera([](const QString &) { return std::unique_ptr<ICameraBackend>(); }, {"rvc"});
         PerceptionController perception; perception.setCameraController(&camera);
         PlanningController planning; planning.setPerceptionController(&perception); planning.setCameraController(&camera);
+        ExecutionController offlineExecution;
+        auto flow = std::make_unique<WorkflowController>(&camera, &perception, &planning,
+                                                        &offlineExecution, &safety, &task);
         camera.loadPointCloud(path); QTRY_VERIFY(!camera.busy());
         QVERIFY(perception.setParameters({{"voxelMm", 0.05}, {"radiusMm", 0.3}, {"minNeighbors", 0},
                                           {"largestCluster", true}}));
@@ -2375,8 +2421,8 @@ alarms:
         QVERIFY(planning.validateTargetLineBand(lineId));
         QTRY_VERIFY_WITH_TIMEOUT(!planning.lineBandBusy(), 10000);
         QVERIFY(planning.confirmTargets());
-        QVERIFY(perception.confirmPlanningInput());
-        QVERIFY(planning.acceptPlanningInput());
+        flow->confirmRegion();
+        QCOMPARE(flow->currentStep(), 3);
         QVERIFY(planning.planningInputValid());
         planning.setPathEffectiveWidthMm(10.0);
         planning.setPathEdgeMarginMm(0.0);
@@ -2387,10 +2433,65 @@ alarms:
         QSignalSpy finished(&planning, &PlanningController::pathPlanningFinished);
         QSignalSpy generated(&planning, &PlanningController::trajectoryGenerated);
         QSignalSpy restored(&planning, &PlanningController::pathPlanRestoredForPreview);
-        planning.generateTrajectory();
+        flow->generateTrajectory();
         QTRY_VERIFY_WITH_TIMEOUT(!planning.pathPlanBusy(), 15000);
         QVERIFY2(planning.pathPlanHandoffAllowed(), qPrintable(planning.pathPlanStatus()));
         QCOMPARE(planning.pathPlanMode(), QStringLiteral("planned"));
+        QCOMPARE(flow->currentStep(), 4);
+        flow->confirmPreview();
+        QCOMPARE(flow->currentStep(), 4);
+        QVERIFY(flow->message().contains(QStringLiteral("离线预检")));
+        QVERIFY(!planning.runOfflinePreview(QString()));
+        flow->confirmPreview();
+        QCOMPARE(flow->currentStep(), 4);
+        flow->startDemo();
+        QCOMPARE(offlineExecution.executionState(), QStringLiteral("IDLE"));
+        const QString previewUrl = QUrl::fromLocalFile(QStringLiteral(SANDING_PROJECT_ROOT)
+            + QStringLiteral("/tests/fixtures/offline-preview.json")).toString();
+        QVERIFY(planning.runOfflinePreview(previewUrl));
+        QVERIFY(!planning.runOfflinePreview(previewUrl));
+        planning.cancelOfflinePreview();
+        QTRY_VERIFY_WITH_TIMEOUT(!planning.offlinePreviewBusy(), 10000);
+        QVERIFY(!planning.offlinePreviewResult().value("ok").toBool());
+        QVERIFY(planning.runOfflinePreview(previewUrl));
+        QTRY_VERIFY_WITH_TIMEOUT(!planning.offlinePreviewBusy(), 20000);
+        const auto preview = planning.offlinePreviewResult();
+        QVERIFY2(preview.value("ok").toBool(), qPrintable(planning.offlinePreviewStatus()));
+        QVERIFY(!preview.value("hardwareValidated").toBool());
+        QVERIFY(preview.value("totalDurationSec").toDouble() > 0);
+        // 离线预检未确认前不能保存为完成结果。
+        const QString offlineResultPath = temp.filePath("offline_result.json");
+        flow->saveResult(QUrl::fromLocalFile(offlineResultPath).toString());
+        QVERIFY(!QFile::exists(offlineResultPath));
+        flow->confirmPreview();
+        QCOMPARE(flow->currentStep(), 5);
+        flow->startDemo();
+        QCOMPARE(offlineExecution.executionState(), QStringLiteral("IDLE"));
+        // 保存失败不显示完成；重试成功后核对模式、版本与摘要。
+        flow->saveResult(QUrl::fromLocalFile(temp.filePath("missing/offline_result.json")).toString());
+        QVERIFY(flow->message().contains("保存失败"));
+        QVERIFY(!QFile::exists(offlineResultPath));
+        QCOMPARE(flow->currentStep(), 5);
+        flow->saveResult(QUrl::fromLocalFile(offlineResultPath).toString());
+        QVERIFY2(QFile::exists(offlineResultPath), qPrintable(flow->message()));
+        QFile offlineResultFile(offlineResultPath); QVERIFY(offlineResultFile.open(QIODevice::ReadOnly));
+        const QJsonObject offlineResult = QJsonDocument::fromJson(offlineResultFile.readAll()).object();
+        QCOMPARE(offlineResult.value("mode").toString(), QStringLiteral("offline"));
+        QVERIFY(!offlineResult.value("hardwareValidated").toBool());
+        QVERIFY(!offlineResult.value("executionAllowed").toBool());
+        QVERIFY(offlineResult.value("offlineOnly").toBool());
+        QVERIFY(!offlineResult.value("reportDigest").toString().isEmpty());
+        QVERIFY(!offlineResult.value("pathDigest").toString().isEmpty());
+        QVERIFY(!offlineResult.value("configDigest").toString().isEmpty());
+        QVERIFY(!offlineResult.value("batchDigest").toString().isEmpty());
+        QVERIFY(offlineResult.value("totalDurationSec").toDouble() > 0);
+        QCOMPARE(flow->currentStep(), 5);
+        flow->startDemo();
+        QCOMPARE(offlineExecution.executionState(), QStringLiteral("IDLE"));
+        QVERIFY(planning.setJointStartConfiguration(10,25,30,5,40,20));
+        QVERIFY(planning.offlinePreviewResult().isEmpty());
+        QCOMPARE(flow->currentStep(), 4);
+        flow.reset();
         QVERIFY(planning.pathPlanAvailable());
         QVERIFY(planning.trajectoryPoints() > 0);
         QVERIFY(planning.pathLengthM() > 0.0);
@@ -2444,6 +2545,13 @@ alarms:
         QVERIFY(!planning.pathPlanHandoffAllowed());
         QVERIFY(planning.pathPlan().value("restoredForPreviewOnly").toBool());
         QVERIFY(restored.count() >= 1);
+        // 只有恢复预览时正式规划被阻断，演示须显式选择；恢复路径保持只读预览。
+        QSignalSpy planningErrors(&planning, &PlanningController::planningError);
+        planning.generateTrajectory();
+        QVERIFY(planningErrors.count() >= 1);
+        QCOMPARE(planningErrors.last().at(0).toString(), QStringLiteral("RESTORED_PREVIEW_ONLY"));
+        QVERIFY(planning.pathPlanAvailable());
+        QCOMPARE(planning.pathPlanMode(), QStringLiteral("offline_restored"));
         // 目标编辑使恢复预览失效，旧结果不能覆盖新版本。
         const QString faceId = planning.targets().first().toMap().value("id").toString();
         QVERIFY(!faceId.isEmpty());
@@ -3374,6 +3482,520 @@ curveRefreshHz: 30
         tasks.newTask(QString(80, 'x'), "操作员");
         QCOMPARE(taskErrors.count(), before + 1);
     }
+    void offlineControllerParameterAndModelFlow() {
+        PlanningController localPlanning;
+        OfflineController offline(&localPlanning);
+        // 来源核对：手眼时间失配/四点法缺姿态必须指出缺失，禁止零旋转补齐。
+        QVariantMap src = offline.reviewParameterSources(false, false);
+        QVERIFY(!src.value("ok").toBool());
+        QVERIFY(src.value("missing").toList().contains("handEyeTime"));
+        QVERIFY(src.value("missing").toList().contains("tcpOrientation"));
+        QStringList srcReasons; for (const QVariant &rv : src.value("reasons").toList()) srcReasons << rv.toString();
+        QVERIFY(srcReasons.join(" ").contains("零旋转"));
+        QVERIFY(offline.reviewParameterSources(true, true, "hand-eye", "tool").value("ok").toBool());
+
+        auto snapshot = [](const QString &id, double a1, double cycle) {
+            QVariantList limits;
+            for (int i = 0; i < 6; ++i)
+                limits << QVariantMap{{"minPosition", -180}, {"maxPosition", 180}, {"maxVelocity", 10},
+                                      {"maxAcceleration", 10000}, {"maxJerk", 1e8}};
+            QVariantMap s{{"schemaVersion", 1}, {"snapshotId", id}, {"source", "file"}, {"unit", "mm_deg"},
+                {"values", QVariantMap{{"baseToWorkpiece", QVariantMap{{"translation", QVariantList{0, 0, 0}}}},
+                    {"tcpToFlange", QVariantMap{{"translation", QVariantList{0, 0, 50}}}},
+                    {"tool", QVariantMap{{"toolOffsetMm", 50}, {"wearOffsetMm", 0}}},
+                    {"profile", QVariantMap{{"profileId", "p1"}}},
+                    {"startJoints", QVariantList{a1, 25, 30, 5, 40, 20}},
+                    {"cycleTimeSec", cycle}, {"limits", limits}, {"scene", QVariantMap{{"sceneId", "s1"}}}}}};
+            return s;
+        };
+        const QString goodJson = QString::fromUtf8(QJsonDocument::fromVariant(snapshot("snap-1", 10, 0.01)).toJson());
+        QVERIFY(offline.importParameterJson(goodJson).value("ok").toBool());
+        QCOMPARE(offline.parameterDraft().value("snapshotId").toString(), QString("snap-1"));
+        // 单位不符/缺轴/超限拒绝并保留原快照，不混用部分参数。
+        QVariantMap bad = snapshot("snap-bad", 10, 0.01);
+        bad["unit"] = "m";
+        const QVariantMap badUnit = offline.importParameterJson(QString::fromUtf8(QJsonDocument::fromVariant(bad).toJson()));
+        QVERIFY(!badUnit.value("ok").toBool());
+        QCOMPARE(offline.parameterDraft().value("snapshotId").toString(), QString("snap-1"));
+        QVERIFY(offline.parameterImportResult().value("preservedOriginal").toBool());
+        QVariantMap badAxis = snapshot("snap-axis", 10, 0.01);
+        auto vals = badAxis.value("values").toMap();
+        vals["startJoints"] = QVariantList{1, 2, 3};
+        badAxis["values"] = vals;
+        const QVariantMap axisResult = offline.importParameterJson(QString::fromUtf8(QJsonDocument::fromVariant(badAxis).toJson()));
+        QVERIFY(!axisResult.value("ok").toBool());
+        QVERIFY(axisResult.value("issues").toList().first().toMap().value("code").toString() == "PARAM_AXIS_MISSING");
+        // 文件超限保留原快照。
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        const QString hugePath = dir.filePath("huge.json");
+        QFile huge(hugePath); QVERIFY(huge.open(QIODevice::WriteOnly)); huge.write(QByteArray(8 * 1024 * 1024 + 16, ' ')); huge.close();
+        const QVariantMap hugeResult = offline.importParameterFile(QUrl::fromLocalFile(hugePath).toString());
+        QVERIFY(!hugeResult.value("ok").toBool());
+        QCOMPARE(hugeResult.value("code").toString(), QString("PARAM_FILE_TOO_LARGE"));
+        QVERIFY(hugeResult.value("preservedOriginal").toBool());
+        QCOMPARE(offline.parameterDraft().value("snapshotId").toString(), QString("snap-1"));
+        // 应用草稿：显示差异并撤销确认/许可；取消保留原快照。
+        offline.updateParameterDraftFromFields(12, 26, 31, 6, 41, 21, 0.02, 55, 0.5);
+        const QVariantMap applied = offline.applyParameterDraft();
+        QVERIFY(applied.value("ok").toBool());
+        QVERIFY(!applied.value("confirmationCarried").toBool());
+        QVERIFY(!applied.value("permissionCarried").toBool());
+        QVERIFY(!applied.value("differences").toList().isEmpty());
+        QVERIFY(!applied.value("applied").toMap().value("confirmed").toBool());
+        QVERIFY(!applied.value("applied").toMap().value("permissionGranted").toBool());
+        offline.updateParameterDraftFromFields(1, 2, 3, 4, 5, 6, 0.01, 1, 0);
+        const QVariantMap cancelled = offline.cancelParameterEdit();
+        QVERIFY(cancelled.value("ok").toBool());
+        QCOMPARE(offline.parameterSnapshot().value("snapshotId").toString(), QString("snap-1"));
+        QCOMPARE(offline.parameterDraft().value("values").toMap().value("startJoints").toList().first().toDouble(), 12.0);
+        // 保存并恢复配置：恢复不带确认/许可，字段来源与单位可读。
+        const QString savedPath = dir.filePath("snapshot-saved.json");
+        QVERIFY(offline.saveParameterFile(QUrl::fromLocalFile(savedPath).toString()).value("ok").toBool());
+        OfflineController restored(&localPlanning);
+        const QVariantMap restoredResult = restored.restoreParameterFile(QUrl::fromLocalFile(savedPath).toString());
+        QVERIFY(restoredResult.value("ok").toBool());
+        QCOMPARE(restored.parameterDraft().value("source").toString(), QString("file"));
+        QCOMPARE(restored.parameterDraft().value("unit").toString(), QString("mm_deg"));
+        QVERIFY(!restored.parameterDraft().value("confirmed").toBool());
+        QVERIFY(!restored.parameterDraft().value("permissionGranted").toBool());
+
+        // V1.26 模型绑定：缺项列出、禁止静态标为联动成功；合法绑定显示同帧关节/法兰/TCP。
+        Kr210ModelProfile profile; profile.profileId = "kr210-ui"; profile.robotModel = "KR210-R2700-2";
+        profile.externalAxesConfig = "none"; profile.units = "mm_deg"; profile.simulated = true;
+        profile.links = {{Kr210Link{100,400,90,0}, Kr210Link{400,0,0,0}, Kr210Link{50,0,90,0},
+                          Kr210Link{0,420,-90,0}, Kr210Link{0,0,90,0}, Kr210Link{0,100,0,0}}};
+        profile.minDeg = {{-180,-120,-150,-180,-120,-180}}; profile.maxDeg = {{180,120,150,180,120,180}};
+        profile.maxJointStepDeg = 40.0; profile.softLimitMarginDeg = 1.0;
+        const RigidPose tcp = RigidPose::fromTaylorAngles(0, 0, 100, 0, 0, 0, "tcp", "flange");
+        QVariantMap binding{{"profile", profile.toVariant()}, {"tcpToFlange", tcp.toVariant()},
+                            {"baseFrame", "base"}, {"workpieceFrame", "workpiece"}, {"zeroConvention", "DH-theta0"}};
+        QVariantMap missing = binding; missing.remove("zeroConvention");
+        auto badProfile = profile.toVariant(); auto links = badProfile.value("links").toList();
+        auto badLink = links.first().toMap(); badLink["aMm"] = 0; links[0] = badLink; badProfile["links"] = links;
+        missing["profile"] = badProfile;
+        const QVariantMap badModel = offline.loadModelBinding(missing);
+        QVERIFY(!badModel.value("ok").toBool());
+        QVERIFY(offline.modelStatus().contains("缺项"));
+        QVERIFY(!badModel.value("issues").toList().isEmpty());
+        const QVariantMap goodModel = offline.loadModelBinding(binding);
+        QVERIFY2(goodModel.value("ok").toBool(), qPrintable(offline.modelStatus()));
+        QVERIFY(!goodModel.value("hardwareValidated").toBool());
+        const QVariantMap frame = offline.sampleModelAt(1.25);
+        QVERIFY(frame.value("valid").toBool());
+        QCOMPARE(frame.value("timeSec").toDouble(), 1.25);
+        QCOMPARE(frame.value("baseFrame").toString(), QString("base"));
+        QCOMPARE(frame.value("workpieceFrame").toString(), QString("workpiece"));
+        QVERIFY(frame.value("baseToFlange").toMap().contains("translation"));
+        QVERIFY(frame.value("baseToTcp").toMap().contains("translation"));
+        QVERIFY(frame.value("linkPoses").toList().size() == 6);
+        for (int joint = 0; joint < 6; ++joint) {
+            const QVariantMap h = offline.verifyModelHierarchy(joint, 5.0);
+            QVERIFY2(h.value("ok").toBool(), qPrintable(h.value("error").toString()));
+            QVERIFY(h.value("upstreamMaxErrorMm").toDouble() < 1e-6);
+            QVERIFY(h.value("downstreamMaxErrorMm").toDouble() > 1e-3);
+        }
+        // 迟到模型加载隔离与失败重试。
+        const quint64 first = offline.beginModelLoad("model-A");
+        const quint64 second = offline.beginModelLoad("model-B");
+        QVERIFY(!offline.finishModelLoad(first, "model-A", true));
+        QVERIFY(offline.finishModelLoad(second, "model-B", false));
+        QVERIFY(offline.modelStatus().contains("重试"));
+        const quint64 third = offline.beginModelLoad("model-B");
+        QVERIFY(offline.finishModelLoad(third, "model-B", true));
+    }
+
+    void offlineControllerCollisionAndSimulationFlow() {
+        OfflineController offline(nullptr);
+        // 场景缺项：未知空间不能通过。
+        QVariantMap missingScene{{"sceneId", "s"}, {"units", "mm"}, {"frame", "base"}, {"geometryVersion", "v1"}};
+        const QVariantMap missingAudit = offline.auditCollisionScene(missingScene);
+        QVERIFY(!missingAudit.value("ok").toBool());
+        QVERIFY(missingAudit.value("unknownSpace").toBool());
+        QVERIFY(!offline.collisionSceneAudit().value("missingObjects").toStringList().isEmpty());
+        // 完整场景。
+        CollisionScene scene; scene.sceneId = "scene"; scene.geometryVersion = "v1";
+        scene.linkRadiiMm = {{8,8,7,7,6,6}}; scene.baseRadiusMm = 20; scene.toolRadiusMm = 10;
+        scene.toolEffectiveLengthMm = 20; scene.spindleRadiusMm = 8; scene.spindleStartFraction = 0; scene.spindleEndFraction = 0.5;
+        CollisionObject fixture; fixture.id = "fixture-1"; fixture.category = "fixture"; fixture.shape = CollisionShapeType::Box;
+        fixture.pose = RigidPose::fromTaylorAngles(0, 0, 900, 0, 0, 0, "fixture-1", "base"); fixture.halfExtents = {{300,300,20}};
+        CollisionObject workpiece = fixture; workpiece.id = "wp-1"; workpiece.category = "workpiece";
+        workpiece.pose = RigidPose::fromTaylorAngles(0, 0, 900, 0, 0, 0, "wp-1", "base"); workpiece.halfExtents = {{100,100,10}};
+        scene.objects = {fixture, workpiece};
+        const QVariantMap sceneAudit = offline.auditCollisionScene(scene.toVariant());
+        QVERIFY2(sceneAudit.value("ok").toBool(), qPrintable(offline.collisionStatus()));
+        QVERIFY(!sceneAudit.value("unknownSpace").toBool());
+        // 载入碰撞复核结果：违规定位、接触授权差异、绕行对照与采纳。
+        CollisionCheckResult check; check.ok = true; check.sceneComplete = true; check.collisionFree = false;
+        check.status = "CHECKED"; check.sampleStepDeg = 1.0;
+        CollisionViolation violation; violation.objectA = "tool_effective"; violation.objectB = "wp-1";
+        violation.code = "UNAUTHORIZED_TOOL_CONTACT"; violation.segmentIndex = 3; violation.pathIndexStart = 10;
+        violation.pathIndexEnd = 20; violation.minimumClearanceMm = -1.2; violation.message = "越过授权";
+        check.violations.push_back(violation);
+        CollisionMotionWaypoint w0; w0.pathIndex = 5; w0.segmentIndex = 3; w0.segmentType = "transition"; w0.joints = {{1,2,3,4,5,6}};
+        CollisionMotionWaypoint w1; w1.pathIndex = 15; w1.segmentIndex = 3; w1.segmentType = "transition"; w1.joints = {{2,3,4,5,6,7}};
+        CollisionMotionWaypoint via; via.isVia = true; via.segmentIndex = 1; via.segmentType = "transition"; via.joints = {{3,3,3,3,3,3}};
+        CollisionAvoidanceResult avoidance; avoidance.ok = true; avoidance.handoffAllowed = true; avoidance.contactPreserved = true;
+        avoidance.collisionFree = true; avoidance.kinematicsRevalidated = true; avoidance.addedViaCount = 1;
+        avoidance.preCheck.ok = true; avoidance.preCheck.status = "CHECKED"; avoidance.preCheck.sampleStepDeg = 1.0;
+        avoidance.preCheck.sceneComplete = true; avoidance.preCheck.minimumClearanceMm = -1.0;
+        avoidance.postCheck.ok = true; avoidance.postCheck.status = "CHECKED"; avoidance.postCheck.sampleStepDeg = 1.0;
+        avoidance.postCheck.sceneComplete = true; avoidance.postCheck.minimumClearanceMm = 5.0; avoidance.postCheck.collisionFree = true;
+        avoidance.waypoints = {w0, via, w1};
+        QVariantMap review{{"scene", scene.toVariant()}, {"result", check.toVariant()},
+            {"waypoints", QVariantList{w0.toVariant(), w1.toVariant()}},
+            {"authorizedContacts", QVariantList{}}, {"avoidance", avoidance.toVariant()}};
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        const QString reviewPath = dir.filePath("collision-review.json");
+        QFile reviewFile(reviewPath); QVERIFY(reviewFile.open(QIODevice::WriteOnly));
+        reviewFile.write(QJsonDocument::fromVariant(review).toJson()); reviewFile.close();
+        const QVariantMap loaded = offline.loadCollisionReviewFile(QUrl::fromLocalFile(reviewPath).toString());
+        QVERIFY2(loaded.value("ok").toBool(), qPrintable(offline.collisionStatus()));
+        QCOMPARE(offline.collisionViolations().size(), 1);
+        const QVariantMap selection = offline.selectCollisionViolation(0);
+        QVERIFY(selection.value("ok").toBool());
+        QVERIFY(selection.value("hasPose").toBool());
+        QCOMPARE(selection.value("objectA").toString(), QString("tool_effective"));
+        QCOMPARE(selection.value("segmentIndex").toInt(), 3);
+        QCOMPARE(selection.value("pathIndexStart").toInt(), 10);
+        QCOMPARE(selection.value("pathIndexEnd").toInt(), 20);
+        QCOMPARE(selection.value("minimumClearanceMm").toDouble(), -1.2);
+        QVERIFY(!offline.selectCollisionViolation(9).value("ok").toBool());
+        QVERIFY(!offline.auditCurrentContacts().value("ok").toBool());
+        QVERIFY(!offline.contactAuthorizationAudit().value("authorizationDiff").toMap().value("unauthorized").toList().isEmpty());
+        const QVariantMap cmp = offline.compareCurrentAvoidance();
+        QVERIFY(cmp.value("ok").toBool());
+        QVERIFY(cmp.value("canAdopt").toBool());
+        QVERIFY(cmp.value("contactPreserved").toBool());
+        QVERIFY(cmp.value("minimumClearanceAfterMm").toDouble() > cmp.value("minimumClearanceBeforeMm").toDouble());
+        QVERIFY(!cmp.value("addedViaPoints").toList().isEmpty());
+        const QVariantMap adopted = offline.adoptCurrentAvoidance();
+        QVERIFY(adopted.value("ok").toBool());
+        QCOMPARE(adopted.value("count").toInt(), 3);
+
+        // V1.28 定时仿真：阶段分色、同时间戳联动、问题定位与关闭清空。
+        Kr210ModelProfile profile; profile.profileId = "p"; profile.robotModel = "KR210-R2700-2";
+        profile.externalAxesConfig = "none"; profile.units = "mm_deg"; profile.simulated = true;
+        profile.links = {{Kr210Link{100,400,90,0}, Kr210Link{400,0,0,0}, Kr210Link{50,0,90,0},
+                          Kr210Link{0,420,-90,0}, Kr210Link{0,0,90,0}, Kr210Link{0,100,0,0}}};
+        profile.minDeg = {{-180,-120,-150,-180,-120,-180}}; profile.maxDeg = {{180,120,150,180,120,180}};
+        const RigidPose tcp = RigidPose::fromTaylorAngles(0, 0, 100, 0, 0, 0, "tcp", "flange");
+        const QVariantMap binding{{"profile", profile.toVariant()}, {"tcpToFlange", tcp.toVariant()},
+            {"baseFrame", "base"}, {"workpieceFrame", "workpiece"}, {"zeroConvention", "DH-theta0"}};
+        TimedTrajectoryResult timed; timed.ok = true; timed.status = "PLANNED"; timed.cycleTimeSec = 0.01; timed.totalDurationSec = 1.0;
+        TimedTrajectorySample s0; s0.timeSec = 0; s0.joints = {{10,20,30,0,40,10}}; s0.segmentType = "approach"; s0.segmentIndex = 0;
+        TimedTrajectorySample s1; s1.timeSec = 0.5; s1.joints = {{11,20,30,0,40,10}}; s1.segmentType = "contact"; s1.segmentIndex = 1;
+        TimedTrajectorySample s2; s2.timeSec = 1.0; s2.joints = {{12,20,30,0,40,10}}; s2.segmentType = "transition"; s2.segmentIndex = 2;
+        timed.samples = {s0, s1, s2};
+        QVariantMap pre{{"ok", true}, {"preflightPassed", false}, {"exportAllowed", false}, {"hardwareValidated", false},
+            {"totalDurationSec", 1.0}, {"issues", QVariantList{QVariantMap{{"code", "INTERP_VELOCITY_LIMIT"}, {"axis", "J1"},
+                {"constraint", "velocity"}, {"timeStartSec", 0.5}, {"timeEndSec", 0.6}, {"message", "速度超限"}}}}};
+        const QVariantMap simLoaded = offline.loadTimedSimulation(timed.toVariant(), pre, binding);
+        QVERIFY2(simLoaded.value("ok").toBool(), qPrintable(offline.simulationStatus()));
+        QCOMPARE(offline.modelFrame().value("valid").toBool(), true);
+        QCOMPARE(offline.simulationState().value("loaded").toBool(), true);
+        QVERIFY(!offline.simulationState().value("confirmAllowed").toBool());
+        const QVariantList stages = offline.simulationState().value("stages").toList();
+        QCOMPARE(stages.size(), 3);
+        QCOMPARE(stages.at(0).toMap().value("colorToken").toString(), QString("yellow"));
+        QCOMPARE(stages.at(1).toMap().value("colorToken").toString(), QString("green"));
+        QCOMPARE(stages.at(2).toMap().value("colorToken").toString(), QString("purple"));
+        QCOMPARE(stages.at(1).toMap().value("label").toString(), QString("接触"));
+        const QString digest = offline.simulationState().value("trajectoryDigest").toString();
+        QVERIFY(!digest.isEmpty());
+        offline.simulationPlay(); offline.simulationAdvance(0.25); offline.simulationSetRate(2.0); offline.simulationAdvance(0.1);
+        QVERIFY(std::abs(offline.simulationState().value("frame").toMap().value("timeSec").toDouble() - 0.45) < 1e-9);
+        offline.simulationPause(); offline.simulationStep(0.05);
+        QVERIFY(std::abs(offline.simulationState().value("frame").toMap().value("timeSec").toDouble() - 0.5) < 1e-9);
+        QCOMPARE(offline.simulationState().value("frame").toMap().value("segmentType").toString(), QString("contact"));
+        QCOMPARE(offline.simulationState().value("trajectoryDigest").toString(), digest);
+        const QVariantMap sel = offline.simulationSelectIssue(0);
+        QVERIFY(sel.value("ok").toBool());
+        QVERIFY(std::abs(sel.value("timeSec").toDouble() - 0.5) < 1e-9);
+        QCOMPARE(sel.value("axis").toString(), QString("J1"));
+        QVERIFY(!offline.simulationState().value("confirmAllowed").toBool());
+        QVERIFY(std::abs(offline.modelFrame().value("timeSec").toDouble() - 0.5) < 1e-9);
+        // 旧报告撤销：工具/场景版本变化展示差异。
+        TimedPreflightReport report; report.reportId = "r1"; report.jobId = "j1"; report.createdAt = "now";
+        report.passed = true; report.exportAllowed = false; report.hardwareValidated = false; report.mode = "offline";
+        report.conclusion = "OFFLINE"; report.bindings = {{"trajectory", "t1"}, {"tool", "tool1"}, {"scene", "s1"},
+            {"limits", "l1"}, {"algorithm", "timed-preflight-v1"}};
+        QVariantMap core{{"reportId", report.reportId}, {"jobId", report.jobId}, {"passed", report.passed},
+            {"mode", report.mode}, {"bindings", report.bindings}};
+        report.reportDigest = QString::fromLatin1(QCryptographicHash::hash(QJsonDocument::fromVariant(core).toJson(QJsonDocument::Compact),
+            QCryptographicHash::Sha256).toHex());
+        QVariantMap ctx{{"trajectoryDigest", "t1"}, {"toolDigest", "tool1"}, {"sceneDigest", "s1"},
+                        {"limitsProfile", "l1"}, {"algorithmVersion", "timed-preflight-v1"}, {"demoMode", false}};
+        const QVariantMap valid = offline.validateSimulationReport(report.toVariant(), ctx);
+        QVERIFY(valid.value("valid").toBool());
+        QVERIFY(!valid.value("usableForRealMachine").toBool());
+        ctx["toolDigest"] = "tool2";
+        const QVariantMap stale = offline.validateSimulationReport(report.toVariant(), ctx);
+        QVERIFY(!stale.value("valid").toBool());
+        QCOMPARE(stale.value("code").toString(), QString("REPORT_STALE"));
+        QVERIFY(!stale.value("differences").toList().isEmpty());
+        const QVariantMap closed = offline.simulationClose();
+        QVERIFY(closed.value("ok").toBool());
+        QVERIFY(!offline.simulationState().value("loaded").toBool());
+    }
+
+    void offlineControllerEngineeringDriverSupervisedQualityAcceptance() {
+        OfflineController offline(nullptr);
+        // V1.30 工程档案缺项/模拟拒绝、只读核对差异且零运动、工具事务未知锁定与恢复。
+        const QVariantMap engProfile{{"robotModel", "KR210-R2700-2"}, {"controlCabinetVersion", "KSS8.7"},
+            {"authorizationId", "auth-1"}, {"backupDigest", QString(64, 'a')}, {"restoreEvidenceDigest", QString(64, 'b')},
+            {"externalAxesConfig", "none"}, {"protocolProfileId", "rsi-v1"}, {"optionList", "RSI,EKI"},
+            {"restoreVerified", true}, {"simulatedOnly", false}};
+        QVERIFY2(offline.validateEngineering(engProfile).value("ok").toBool(), qPrintable(offline.engineeringStatus()));
+        QVariantMap badEng = engProfile; badEng["controlCabinetVersion"] = ""; badEng["authorizationId"] = "";
+        badEng["restoreVerified"] = false; badEng["externalAxesConfig"] = ""; badEng["simulatedOnly"] = true;
+        const QVariantMap badEngResult = offline.validateEngineering(badEng);
+        QVERIFY(!badEngResult.value("ok").toBool());
+        QVERIFY(badEngResult.value("simulatedRejected").toBool());
+        for (const QString &field : {"controlCabinetVersion", "authorizationId", "externalAxesConfig", "simulatedOnly"})
+            QVERIFY(badEngResult.value("missingFields").toStringList().contains(field));
+        QVariantMap readOnly{{"authorized", true}, {"unitA", "mm"}, {"unitB", "mm"}, {"directionA", "base"}, {"directionB", "base"},
+            {"sourceA", "eki"}, {"sourceB", "eki"}, {"ageMsA", 20}, {"ageMsB", 30}, {"maxAgeMs", 100},
+            {"motionCommandAttempted", false}};
+        const QVariantMap roOk = offline.compareReadOnlyFeedback(readOnly);
+        QVERIFY2(roOk.value("ok").toBool(), qPrintable(offline.engineeringStatus()));
+        QCOMPARE(roOk.value("motionCommandsSent").toInt(), 0);
+        QVariantMap roDev = readOnly; roDev["unitB"] = "deg"; roDev["directionB"] = "flange";
+        roDev["sourceB"] = "rsi"; roDev["ageMsB"] = 200; roDev["motionCommandAttempted"] = true;
+        const QVariantMap roBad = offline.compareReadOnlyFeedback(roDev);
+        QVERIFY(!roBad.value("ok").toBool());
+        QVERIFY(roBad.value("deviations").toStringList().contains("unit"));
+        QVERIFY(roBad.value("deviations").toStringList().contains("direction"));
+        QVERIFY(roBad.value("deviations").toStringList().contains("source"));
+        QVERIFY(roBad.value("deviations").toStringList().contains("ageB"));
+        QCOMPARE(roBad.value("motionCommandsSent").toInt(), 0);
+        QVariantMap tool{{"writeAccepted", true}, {"readbackMatched", false}, {"explicitRecovery", false},
+                         {"rePrepared", false}, {"motionPrepRequested", true}};
+        QVERIFY(offline.evaluateToolTransaction(tool).value("toolUnknown").toBool());
+        QVERIFY(!offline.evaluateToolTransaction(tool).value("motionPrepAllowed").toBool());
+        tool["explicitRecovery"] = true; tool["readbackMatched"] = true; tool["rePrepared"] = true;
+        QVERIFY(offline.evaluateToolTransaction(tool).value("motionPrepAllowed").toBool());
+
+        // V1.31 力/主轴回放：残差、重复补偿、过期标定、伪连接、旧会话与断开不自动重启。
+        offline.beginForceSession("force-1", "replay", "N/Nm", true, 50, 1000, 100,
+                                  QVariantList{10, 2, 3, 1, 1, 1}, 1e-6);
+        const QVariantMap forceReplay{{"frame", QVariantMap{{"connected", true}, {"valid", true}, {"timestampMs", 1000},
+                {"unit", "N/Nm"}, {"wrench", QVariantList{16, 2, 3, 1, 1, 1}}}},
+            {"calibration", QVariantMap{{"zero", QVariantList{1, 0, 0, 0, 0, 0}},
+                {"gravityBase", QVariantList{5, 0, 0, 0, 0, 0}},
+                {"toolToBaseRotation", QVariantList{1,0,0, 0,1,0, 0,0,1}}, {"unit", "N/Nm"}}},
+            {"nowMs", 1050}, {"sessionIdTag", "force-1"}, {"applyCompensation", true}};
+        const QVariantMap forceOk = offline.replayForceFrame(forceReplay);
+        QVERIFY2(forceOk.value("accepted").toBool(), qPrintable(forceOk.value("reason").toString()));
+        QVERIFY(forceOk.value("available").toBool());
+        QVERIFY(std::abs(forceOk.value("residuals").toList().first().toDouble()) < 1e-9);
+        QVariantMap forceAgain = forceReplay;
+        auto frameAgain = forceAgain.value("frame").toMap(); frameAgain["timestampMs"] = 1060; frameAgain["wrench"] = QVariantList{17,2,3,1,1,1};
+        forceAgain["frame"] = frameAgain; forceAgain["nowMs"] = 1070;
+        const QVariantMap dup = offline.replayForceFrame(forceAgain);
+        QVERIFY(!dup.value("accepted").toBool());
+        QCOMPARE(dup.value("code").toString(), QString("FORCE_DOUBLE_COMPENSATION"));
+        QVERIFY(dup.value("permitRevoked").toBool());
+        OfflineController staleForce(nullptr);
+        staleForce.beginForceSession("force-2", "replay", "N/Nm", true, 2000, 1000, 100, {}, 1e-3);
+        QVariantMap forceReplay2 = forceReplay; forceReplay2["sessionIdTag"] = "force-2";
+        const QVariantMap staleCal = staleForce.replayForceFrame(forceReplay2);
+        QVERIFY(!staleCal.value("accepted").toBool());
+        QCOMPARE(staleCal.value("code").toString(), QString("FORCE_CALIBRATION_STALE"));
+        QVariantMap fakeReplay = forceReplay2; auto fakeFrame = fakeReplay.value("frame").toMap(); fakeFrame["connected"] = false; fakeReplay["frame"] = fakeFrame;
+        const QVariantMap fake = staleForce.replayForceFrame(fakeReplay);
+        QVERIFY(!fake.value("accepted").toBool() && fake.value("permitRevoked").toBool());
+        QVERIFY(!fake.contains("compensated"));
+        QVariantMap oldSession = forceReplay; oldSession["sessionIdTag"] = "force-old";
+        const QVariantMap oldS = offline.replayForceFrame(oldSession);
+        QVERIFY(!oldS.value("accepted").toBool());
+        QCOMPARE(oldS.value("code").toString(), QString("FORCE_STALE_SESSION"));
+        QVERIFY(!offline.disconnectForceSession().value("autoRestarted").toBool());
+
+        offline.beginSpindleSession("spindle-1", "replay");
+        QVERIFY(offline.requestSpindleSpeed(6000).value("accepted").toBool());
+        QVERIFY(offline.spindleStatus().value("contactBlocked").toBool());
+        QVariantMap fb{{"valid", true}, {"actualRpm", 5980}, {"timestampMs", 1000}, {"nowMs", 1020},
+                       {"maxAgeMs", 100}, {"unit", "rpm"}, {"sessionIdTag", "spindle-1"}};
+        const QVariantMap goodFb = offline.ingestSpindleFeedback(fb, 50);
+        QVERIFY(goodFb.value("contactEntryAllowed").toBool());
+        QCOMPARE(goodFb.value("requestedRpm").toDouble(), 6000.0);
+        QCOMPARE(goodFb.value("actualRpm").toDouble(), 5980.0);
+        fb["actualRpm"] = 4000; fb["timestampMs"] = 1030; fb["nowMs"] = 1040;
+        const QVariantMap low = offline.ingestSpindleFeedback(fb, 50);
+        QVERIFY(low.value("contactBlocked").toBool());
+        QCOMPARE(low.value("code").toString(), QString("SPINDLE_SPEED_NOT_REACHED"));
+        fb["actualRpm"] = 6000; fb["timestampMs"] = 1050; fb["nowMs"] = 1300;
+        const QVariantMap stale = offline.ingestSpindleFeedback(fb, 50);
+        QVERIFY(stale.value("contactBlocked").toBool());
+        QCOMPARE(stale.value("code").toString(), QString("SPINDLE_FEEDBACK_STALE"));
+        fb["timestampMs"] = 1060; fb["nowMs"] = 1070; fb["driveAlarm"] = true;
+        const QVariantMap alarm = offline.ingestSpindleFeedback(fb, 50);
+        QVERIFY(alarm.value("contactBlocked").toBool());
+        QCOMPARE(alarm.value("code").toString(), QString("SPINDLE_DRIVE_ALARM"));
+        fb["driveAlarm"] = false; fb["sessionIdTag"] = "spindle-old";
+        QVERIFY(!offline.ingestSpindleFeedback(fb, 50).value("accepted").toBool());
+        QVERIFY(!offline.disconnectSpindleSession().value("autoRestarted").toBool());
+
+        // V1.32 监督执行：启动门禁、反馈推进、异常锁定不自动重发、快照与恢复。
+        QVariantMap permitInputs;
+        for (const QString &name : {"estop", "door", "clamp", "comm", "force", "tool", "spindle"})
+            permitInputs[name] = QVariantMap{{"known", true}, {"ok", true}};
+        permitInputs["preflightPassed"] = true;
+        QVariantMap startReq{{"jobId", "job-1"}, {"taskId", "task-1"}, {"preflightDigest", QString(64, 'p')},
+            {"noncontactRecordDigest", QString(64, 'n')}, {"preflightValid", true}, {"noncontactRecordValid", true},
+            {"contactAuthorizationValid", true}, {"contactAuthorizationId", "contact-auth-1"}, {"forceFresh", true},
+            {"spindleReady", true}, {"demoMode", false}, {"permitInputs", permitInputs}};
+        const QVariantMap started = offline.startSupervisedExecution(startReq);
+        QVERIFY2(started.value("ok").toBool(), qPrintable(started.value("reasons").toStringList().join(";")));
+        QVERIFY(offline.supervisedState().value("running").toBool());
+        QVariantMap demoReq = startReq; demoReq["demoMode"] = true;
+        QVERIFY(!offline.startSupervisedExecution(demoReq).value("ok").toBool());
+        QVERIFY(offline.startSupervisedExecution(startReq).value("ok").toBool());
+        QVariantMap accept{{"jobId", "job-1"}, {"operationId", "op-1"}, {"segmentIndex", 0}, {"type", "accept"},
+                           {"hasCompletionEvidence", false}, {"processData", ""}};
+        const QVariantMap accepted = offline.applySupervisedFeedback(accept);
+        QVERIFY(accepted.value("accepted").toBool() && !accepted.value("advanced").toBool());
+        const QVariantMap dupAccept = offline.applySupervisedFeedback(accept);
+        QVERIFY(dupAccept.value("ignored").toBool());
+        QCOMPARE(dupAccept.value("code").toString(), QString("REPEAT_ACCEPT"));
+        QVariantMap wrong{{"jobId", "job-1"}, {"operationId", "op-2"}, {"segmentIndex", 5}, {"type", "complete"},
+                          {"hasCompletionEvidence", true}, {"processData", "x"}};
+        const QVariantMap wrongR = offline.applySupervisedFeedback(wrong);
+        QVERIFY(wrongR.value("ignored").toBool());
+        QCOMPARE(wrongR.value("code").toString(), QString("OUT_OF_ORDER"));
+        QVariantMap complete = accept; complete["type"] = "complete"; complete["hasCompletionEvidence"] = true; complete["processData"] = "f1=12";
+        const QVariantMap doneR = offline.applySupervisedFeedback(complete);
+        QVERIFY(doneR.value("advanced").toBool());
+        QCOMPARE(offline.supervisedState().value("lastConfirmedSegmentIndex").toInt(), 0);
+        QCOMPARE(offline.supervisedState().value("lastConfirmedOperationId").toString(), QString("op-1"));
+        QVERIFY(offline.applySupervisedFeedback(complete).value("ignored").toBool());
+        const QVariantMap anomaly = offline.superviseAnomaly("overforce",
+            QVariantMap{{"ok", false}, {"stopTriggered", true}, {"locked", true}, {"code", "OVERFORCE"}, {"reason", "超力停止"}},
+            QVariantMap{{"contactEntryAllowed", false}, {"code", "SPINDLE_OK"}, {"reason", ""}});
+        QVERIFY(anomaly.value("locked").toBool());
+        QVERIFY(anomaly.value("stopRequested").toBool());
+        QVERIFY(!anomaly.value("autoResent").toBool());
+        QVERIFY(!offline.supervisedState().value("permitActive").toBool());
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        const QString snapshotPath = dir.filePath("supervised.json");
+        QVERIFY(offline.saveSupervisedSnapshot(QUrl::fromLocalFile(snapshotPath).toString()).value("ok").toBool());
+        QVERIFY(offline.loadSupervisedSnapshot(QUrl::fromLocalFile(snapshotPath).toString()).value("ok").toBool());
+        QVERIFY(!offline.supervisedState().value("running").toBool());
+        QVERIFY(offline.supervisedState().value("locked").toBool());
+        QFile snap(snapshotPath); QVERIFY(snap.open(QIODevice::ReadOnly)); QByteArray snapData = snap.readAll(); snap.close();
+        snapData.replace("op-1", "op-X");
+        const QString tamperedPath = dir.filePath("tampered.json");
+        QFile tampered(tamperedPath); QVERIFY(tampered.open(QIODevice::WriteOnly)); tampered.write(snapData); tampered.close();
+        QVERIFY(!offline.loadSupervisedSnapshot(QUrl::fromLocalFile(tamperedPath).toString()).value("ok").toBool());
+        QVariantMap recovery{{"deviceReportedSegmentIndex", 2}, {"deviceState", "STOPPED"}, {"actualStateChecked", false},
+            {"workpieceVerified", false}, {"rePreflightPassed", false}, {"rePreflightDigest", ""}, {"newAuthorizationValid", false}};
+        const QVariantMap rec = offline.recoverSupervised(recovery);
+        QVERIFY(!rec.value("canContinue").toBool());
+        QVERIFY(!rec.value("autoResumed").toBool());
+        QVERIFY(!rec.value("differences").toList().isEmpty());
+        QVERIFY(rec.value("reason").toString().contains("重新预检"));
+        recovery["actualStateChecked"] = true; recovery["workpieceVerified"] = true; recovery["rePreflightPassed"] = true;
+        recovery["rePreflightDigest"] = QString(64, 'p'); recovery["newAuthorizationValid"] = true;
+        offline.loadSupervisedSnapshot(QUrl::fromLocalFile(snapshotPath).toString());
+        // 快照中停止未确认：即使其它核对齐备也保持锁定；显式确认停止并重存后仍不自动续跑。
+        const QVariantMap recLocked = offline.recoverSupervised(recovery);
+        QVERIFY(!recLocked.value("canContinue").toBool());
+        QVERIFY(recLocked.value("reason").toString().contains("停止未确认"));
+        QVERIFY(!offline.confirmSupervisedStop().value("locked").toBool());
+        QVERIFY(!offline.supervisedState().value("running").toBool());
+        QVERIFY(offline.saveSupervisedSnapshot(QUrl::fromLocalFile(snapshotPath).toString()).value("ok").toBool());
+        QVERIFY(offline.loadSupervisedSnapshot(QUrl::fromLocalFile(snapshotPath).toString()).value("ok").toBool());
+        const QVariantMap recOk = offline.recoverSupervised(recovery);
+        QVERIFY2(recOk.value("canContinue").toBool(), qPrintable(recOk.value("reason").toString()));
+        QVERIFY(!recOk.value("autoResumed").toBool());
+
+        // V1.33 质量：复扫失配/合格阻断、偏差图例未知单列、历史查询/损坏报告、返修草稿。
+        QVariantMap rescan{{"preWorkpieceId", "wp-1"}, {"postWorkpieceId", "wp-1"},
+            {"baselineRegistrationResidualMm", 0.1}, {"maxBaselineResidualMm", 0.5}, {"coordinateVersion", "v1"}};
+        QVariantMap deviation{{"width", 2}, {"height", 2}, {"cellMm", 1}, {"referenceHeightMm", 10},
+            {"toleranceMm", 0.2}, {"unit", "mm"}, {"normalDirection", "+Z"},
+            {"postHeightMm", QVariantList{10.5, 10.0, 8.0, QVariant()}}, {"validMask", QVariantList{1, 1, 1, 0}}};
+        const QVariantMap assoc = offline.associateRescan(rescan, deviation);
+        QVERIFY(offline.qualityState().value("rescanMatched").toBool());
+        QVERIFY(!assoc.value("qualified").toBool());
+        const QVariantMap dev = offline.qualityState().value("deviation").toMap();
+        QCOMPARE(dev.value("legendUnit").toString(), QString("mm"));
+        QVERIFY(!dev.value("positiveLabel").toString().isEmpty());
+        QVERIFY(!dev.value("negativeLabel").toString().isEmpty());
+        QVERIFY(dev.value("unknownLabel").toString().contains("缺测"));
+        rescan["postWorkpieceId"] = "wp-2";
+        QVERIFY(!offline.associateRescan(rescan, deviation).value("qualified").toBool());
+        QVERIFY(!offline.qualityState().value("rescanMatched").toBool());
+        ProductionEvidenceRecord ev; ev.evidenceId = "ev-1"; ev.createdAt = "2026-12-18T00:00:00Z";
+        ev.taskId = "task-1"; ev.workpieceId = "wp-1"; ev.recipeId = "recipe-1"; ev.recipeVersion = "v1";
+        ev.toolVersion = "tool-1"; ev.calibrationVersion = "cal-1"; ev.trajectoryDigest = QString(64, 't');
+        ev.alarmLogDigest = QString(64, 'a'); ev.actualDurationSec = 12.0; ev.inspectionConclusion = "within_tolerance";
+        QString err;
+        const QString reportPath = dir.filePath("evidence-1.json");
+        QVERIFY(saveProductionEvidenceFile(reportPath, ev, err));
+        const QVariantMap opened = offline.openQualityReportFile(QUrl::fromLocalFile(reportPath).toString(), "wp-1", "2026-12-18");
+        QVERIFY2(opened.value("ok").toBool(), qPrintable(offline.qualityStatus()));
+        const QVariantMap query = offline.queryQualityHistory("wp-1", "2026-12-18", "2026-12-18", false);
+        QCOMPARE(query.value("count").toInt(), 1);
+        const QVariantMap rec0 = offline.qualityHistory().first().toMap();
+        QCOMPARE(rec0.value("toolVersion").toString(), QString("tool-1"));
+        QCOMPARE(rec0.value("recipeVersion").toString(), QString("v1"));
+        QCOMPARE(rec0.value("calibrationVersion").toString(), QString("cal-1"));
+        const QString corruptPath = dir.filePath("corrupt.json");
+        QFile corrupt(corruptPath); QVERIFY(corrupt.open(QIODevice::WriteOnly)); corrupt.write("{bad"); corrupt.close();
+        QVERIFY(!offline.openQualityReportFile(QUrl::fromLocalFile(corruptPath).toString()).value("ok").toBool());
+        QVERIFY(offline.qualityStatus().contains("损坏"));
+        QVariantMap suggestion{{"suggestionId", "sug-1"}, {"sourceTaskId", "task-1"}, {"sourceReportDigest", QString(64, 'r')},
+            {"remainingMarginMm", 0.3}, {"minMarginMm", 0.1}, {"maxMarginMm", 0.5}, {"reviewEligible", true}};
+        const QVariantMap draft = offline.createReworkDraft(suggestion, "operator-1", QString(64, 'r'));
+        QVERIFY(draft.value("ok").toBool());
+        QVERIFY(draft.value("originalReportPreserved").toBool());
+        QVERIFY(draft.value("requiresTargetConfirmation").toBool());
+        QVERIFY(draft.value("requiresPreflight").toBool());
+        QVERIFY(!draft.value("autoExecuted").toBool());
+        QVERIFY(!offline.createReworkDraft(suggestion, "", QString(64, 'r')).value("ok").toBool());
+
+        // V1.34 验收矩阵：样本独立性、性能逐项对照、分级验收与发布范围失效。
+        QVariantMap metrics{{"featureType", "parting_line"}, {"labelsComplete", true}, {"overlapsTuningBatch", false},
+            {"truePositive", 8}, {"falsePositive", 1}, {"falseNegative", 1}, {"meanDistanceMm", 0.4},
+            {"continuity", 0.9}, {"meanCorrectionMm", 0.2}};
+        QVERIFY(offline.evaluateFeatureLineMetrics(metrics).value("acceptable").toBool());
+        metrics["overlapsTuningBatch"] = true;
+        QVERIFY(!offline.evaluateFeatureLineMetrics(metrics).value("acceptable").toBool());
+        QVERIFY(offline.acceptanceState().value("featureLine").toMap().value("blockers").toStringList().contains("SAMPLE_OVERLAPS_TUNING"));
+        QVariantMap perf{{"frozenPointCount", 1358000}, {"loadProfile", "load-approved"}, {"measurementDurationSec", 120},
+            {"approvedDurationSec", 120}, {"measuredPeakMemoryMb", 512}, {"maxPeakMemoryMb", 1024},
+            {"measuredUiLatencyMs", 40}, {"maxUiLatencyMs", 100}, {"replyP95Ms", 8}, {"maxReplyP95Ms", 10},
+            {"replyP99Ms", 12}, {"maxReplyP99Ms", 15}, {"replyMaxMs", 20}, {"maxReplyMaxMs", 25},
+            {"dropRatio", 0.001}, {"maxDropRatio", 0.01}};
+        QVERIFY2(offline.evaluateTargetPerformance(perf).value("passed").toBool(), qPrintable(offline.acceptanceStatus()));
+        perf["maxUiLatencyMs"] = 0;
+        QVERIFY(!offline.evaluateTargetPerformance(perf).value("passed").toBool());
+        QVariantMap evidence{{"softwarePassed", true}, {"readOnlyRecordPresent", true}, {"noncontactRecordPresent", true},
+            {"contactRecordPresent", false}, {"contactCurrentAuthorization", false},
+            {"metrologySampleIndependent", false}, {"metrologyRecordPresent", false}};
+        const QVariantMap staged = offline.evaluateStagedAcceptance(evidence);
+        QVERIFY(!staged.value("contactVerified").toBool());
+        QVERIFY(!staged.value("qualityVerified").toBool());
+        QVERIFY(staged.value("fieldTrialRequiresAuthorization").toBool());
+        evidence["contactRecordPresent"] = true; evidence["contactCurrentAuthorization"] = true;
+        evidence["metrologyRecordPresent"] = true; evidence["metrologySampleIndependent"] = true;
+        QVERIFY(offline.evaluateStagedAcceptance(evidence).value("contactVerified").toBool());
+        QVariantMap current{{"engineeringVersion", "eng-v2"}, {"deviceVersion", "dev-v1"}, {"toolVersion", "tool-v1"}};
+        QVariantMap signedRecord{{"recordId", "rel-1"}, {"versions", QVariantMap{{"engineeringVersion", "eng-v1"},
+            {"deviceVersion", "dev-v1"}, {"toolVersion", "tool-v1"}}}, {"capabilities", QStringList{"offline_planning", "noncontact"}}};
+        const QVariantMap review = offline.reviewReleaseScope(current, QVariantList{signedRecord},
+                                                               QStringList{"offline_planning", "noncontact", "contact"});
+        QVERIFY(!review.value("publishAllowed").toBool());
+        QVERIFY(!review.value("invalidatedItems").toStringList().isEmpty());
+        QVERIFY(!review.value("revalidationChecklist").toStringList().isEmpty());
+        QVERIFY(review.value("blockedCapabilities").toStringList().contains("offline_planning"));
+        QVERIFY(review.value("blockedCapabilities").toStringList().contains("contact"));
+        signedRecord["versions"] = current;
+        QVERIFY(offline.reviewReleaseScope(current, QVariantList{signedRecord},
+                                            QStringList{"offline_planning", "noncontact"}).value("publishAllowed").toBool());
+    }
+
     void uiLayouts() {
         BackendPointCloud surface;
         for (int y = 0; y < 40; ++y) for (int x = 0; x < 60; ++x)
@@ -3386,6 +4008,7 @@ curveRefreshHz: 30
         ForceController force; RecipeManager recipes; Logger logger;
         ThemeProvider theme; UiMetricsProvider metrics;
         RsiTrajectoryController rsi(&machine, &safety);
+        OfflineController offline(&planning);
         QQmlApplicationEngine engine;
         auto *ctx = engine.rootContext();
         ctx->setContextProperty("MachineController", &machine);
@@ -3403,6 +4026,7 @@ curveRefreshHz: 30
         ctx->setContextProperty("WorkflowController", &workflow);
         ctx->setContextProperty("CalibrationController", &calibration);
         ctx->setContextProperty("RsiTrajectoryController", &rsi);
+        ctx->setContextProperty("OfflineController", &offline);
         QStringList warnings;
         connect(&engine, &QQmlApplicationEngine::warnings, this, [&warnings](const QList<QQmlError> &errors) {
             for (const auto &error : errors) warnings.append(error.toString());
@@ -3416,6 +4040,8 @@ curveRefreshHz: 30
         auto *panel = window->findChild<QQuickItem *>("workflowPanel");
         auto *nav = window->findChild<QObject *>("sideNavigation");
         auto *tabs = window->findChild<QObject *>("calibrationTabs");
+        auto *simTabs = window->findChild<QObject *>("simulationTabs");
+        auto *settingsTabs = window->findChild<QObject *>("settingsTabs");
         auto *topBar = window->findChild<QQuickItem *>("topStatusBar");
         auto *alarmBar = window->findChild<QQuickItem *>("alarmBar");
         auto *dashboardViewport = window->findChild<QQuickItem *>("dashboardViewport");
@@ -3434,6 +4060,9 @@ curveRefreshHz: 30
         QTRY_COMPARE(stepRepeater->property("count").toInt(), 7);
         // 设备标定页固定四个独立标签：相机 / 机械臂标定 / 机械臂控制 / 参数面板。
         QCOMPARE(tabs->property("count").toInt(), 4);
+        QVERIFY(simTabs && settingsTabs);
+        QCOMPARE(simTabs->property("count").toInt(), 5);
+        QCOMPARE(settingsTabs->property("count").toInt(), 6);
         const QString shots = qEnvironmentVariable("SANDING_TEST_SCREENSHOTS");
         if (!shots.isEmpty()) QDir().mkpath(shots);
         for (const QSize size : {QSize(1024,640), QSize(1280,800), QSize(1920,1080)}) {
@@ -3963,6 +4592,20 @@ curveRefreshHz: 30
                     QVERIFY(!window->findChild<QQuickItem *>("regionParameterCard")->isVisible());
                     regionPage->setProperty("parametersOpen",true);regionPage->setProperty("selectedStage",0);
                     regionPage->setProperty("rightTab",1);QTest::qWait(30);
+                }
+                if (page == 4) {
+                    for (int tab = 0; tab < 5; ++tab) {
+                        simTabs->setProperty("currentIndex", tab);
+                        QTest::qWait(50);
+                    }
+                    simTabs->setProperty("currentIndex", 0);
+                }
+                if (page == 7) {
+                    for (int tab = 0; tab < 6; ++tab) {
+                        settingsTabs->setProperty("currentIndex", tab);
+                        QTest::qWait(50);
+                    }
+                    settingsTabs->setProperty("currentIndex", 0);
                 }
                 if (page == 3 && !shots.isEmpty()) {
                     // 额外保存“处理”标签，便于核对算子编辑布局。

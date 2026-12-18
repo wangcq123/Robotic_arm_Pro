@@ -44,6 +44,17 @@ Item {
             Layout.preferredHeight: 120 * UiMetrics.uiScale
         }
 
+        TechCard {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 180 * UiMetrics.uiScale
+            cardColorTop: Theme.bgCardTop
+            cardColorBottom: Theme.bgCardBottom
+            SupervisedExecutionPanel {
+                anchors.fill: parent
+                anchors.margins: 8 * UiMetrics.uiScale
+            }
+        }
+
         Flow {
             Layout.fillWidth: true
             spacing: 8 * UiMetrics.uiScale

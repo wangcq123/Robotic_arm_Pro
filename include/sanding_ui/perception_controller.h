@@ -48,6 +48,7 @@ public:
     Q_INVOKABLE bool loadQualityRecipe(const QString &name);
     Q_INVOKABLE void useDefaultQualityRules();
     void setTaskId(const QString &id) { m_taskId = id; }
+    QString taskId() const { return m_taskId; }
     QVariantList stages() const;
     QVariantMap inspectionParameters() const;
     QVariantMap qualityReport() const;

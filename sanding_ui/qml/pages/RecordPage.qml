@@ -6,7 +6,7 @@ import "../components"
 Item {
     FilePickerDialog {
         id: resultDialog
-        dialogTitle: "保存演示结果"
+        dialogTitle: "保存离线/演示结果"
         selectExisting: false
         nameFilters: ["*.json"]
         startFolder: (typeof AppDataDir === "string") ? AppDataDir : ""
@@ -53,14 +53,7 @@ Item {
             Layout.fillHeight: true
             currentIndex: recordTabs.currentIndex
 
-            TechCard {
-                cardColorTop: Theme.bgCardTop
-                cardColorBottom: Theme.bgCardBottom
-                Text {
-                    anchors.centerIn: parent; text: "作业记录列表"
-                    color: Theme.textDisabled; font.pixelSize: ((Theme.fontSizeNormal) * UiMetrics.uiScale)
-                }
-            }
+            QualityConsolePanel {}
             TechCard {
                 cardColorTop: Theme.bgCardTop
                 cardColorBottom: Theme.bgCardBottom
@@ -85,7 +78,13 @@ Item {
 
         RowLayout {
             spacing: 8 * UiMetrics.uiScale
-            TechButton { text: "保存演示结果"; enabled: WorkflowController.currentStep === 6 && !WorkflowController.busy; onClicked: resultDialog.open(); Layout.preferredHeight: Theme.heightControlPrimary * UiMetrics.uiScale }
+            TechButton {
+                text: "保存结果"
+                enabled: !WorkflowController.busy && ((WorkflowController.currentStep === 6 && PlanningController.pathPlanMode === "demo")
+                    || (PlanningController.pathPlanMode === "planned" && PlanningController.offlinePreviewResult.ok === true && WorkflowController.currentStep >= 5))
+                onClicked: resultDialog.open()
+                Layout.preferredHeight: Theme.heightControlPrimary * UiMetrics.uiScale
+            }
             TechButton { text: "导出YAML"; Layout.preferredHeight: Theme.heightControlPrimary * UiMetrics.uiScale }
             Item { Layout.fillWidth: true }
         }

@@ -38,6 +38,7 @@ public:
     Q_INVOKABLE void checkDevices();
     Q_INVOKABLE void confirmRegion();
     Q_INVOKABLE void generateTrajectory();
+    Q_INVOKABLE void generateDemoTrajectory();
     Q_INVOKABLE void confirmPreview();
     Q_INVOKABLE void startDemo();
     Q_INVOKABLE void finishDemo();
@@ -46,6 +47,7 @@ signals:
     void stateChanged();
     void pageRequested(int page);
 private:
+    bool demoTrajectory() const;
     bool safetyReady() const;
     bool requireStep(int step);
     void invalidateFrom(int step);

@@ -78,9 +78,18 @@ namespace sanding_ui
         if (code == "EXPORT_FAILED" || code == "EXPORT_BLOCKED" || code == "INVALID_PATH" || code == "INVALID_PARAMETER" || code == "INVALID_INSPECTION_PARAMETER") return;
         invalidateFrom(2);
         setMessage("区域处理失败，请重试。"); });
+        connect(planning, &PlanningController::offlinePreviewChanged, this, [this] {
+            if (m_updating || demoTrajectory() || !m_done[3]) {
+                emit stateChanged();
+                return;
+            }
+            // 预检重算或失效后必须重新确认，不触发执行控制。
+            for (int i = 4; i < 7; ++i) m_done[i] = false;
+            setMessage(QStringLiteral("离线预检：%1").arg(m_planning->offlinePreviewStatus()));
+        });
         connect(planning, &PlanningController::trajectoryGenerated, this, [this]
                 {
-        if (!m_trajectoryPending || currentStep() != 3) return;
+        if (!demoTrajectory() || !m_trajectoryPending || currentStep() != 3) return;
         m_trajectoryPending = false;
         m_done[3] = m_planning->trajectoryPoints() > 0;
         setMessage(m_done[3] ? "演示轨迹已生成，请进入仿真预检。" : "轨迹为空，请重新生成。"); });
@@ -157,14 +166,14 @@ namespace sanding_ui
         if (state == "ESTOP") {
             invalidateFrom(4);
             setMessage("执行已急停，请排查原因并重新确认预检。");
-        } else if (state == "IDLE" && m_done[4] && !m_done[5]) {
+        } else if (state == "IDLE" && demoTrajectory() && m_done[4] && !m_done[5]) {
             setMessage("演示已停止，执行步骤尚未完成，可重新开始。");
         } else {
             emit stateChanged();
         } });
         connect(execution, &ExecutionController::executionCompleted, this, [this]
                 {
-        if (currentStep() != 5 || !safetyReady()) return;
+        if (!demoTrajectory() || currentStep() != 5 || !safetyReady()) return;
         m_done[5] = true;
         setMessage("执行演示已结束，请保存演示结果。"); });
         connect(execution, &ExecutionController::executionError, this, [this](const QString &, const QString &)
@@ -188,11 +197,15 @@ namespace sanding_ui
                 return i;
         return 7;
     }
+    bool WorkflowController::demoTrajectory() const
+    {
+        return m_planning->pathPlanMode() == QStringLiteral("demo");
+    }
     bool WorkflowController::busy() const
     {
         const QString state = m_execution->executionState();
         const QString camera = m_camera->cameraState();
-        return state == "RUNNING" || state == "PAUSED" || state == "RETRACTING" || m_perception->busy() || m_camera->busy() || camera == "CONNECTING" || camera == "CAPTURING" || camera == "CONTINUOUS" || m_regionPending || m_trajectoryPending;
+        return state == "RUNNING" || state == "PAUSED" || state == "RETRACTING" || m_perception->busy() || m_camera->busy() || camera == "CONNECTING" || camera == "CAPTURING" || camera == "CONTINUOUS" || m_planning->offlinePreviewBusy() || m_regionPending || m_trajectoryPending;
     }
     bool WorkflowController::safetyReady() const
     {
@@ -204,13 +217,15 @@ namespace sanding_ui
         const int current = currentStep();
         for (int i = 0; i < 7; ++i)
         {
-            QString status = m_done[i] ? (i >= 2 && i <= 5 ? "演示已完成" : "已完成")
+            QString status = m_done[i] ? (i >= 3 && i <= 5 ? (demoTrajectory() ? "演示已完成" : "离线已完成") : "已完成")
                                        : (i == current ? "待操作" : "待前序完成");
             if (i == current && busy())
                 status = "进行中";
             if (i == 5 && m_execution->executionState() == "PAUSED")
                 status = "已暂停";
-            result.append(QVariantMap{{"name", kNames[i]}, {"status", status}, {"done", m_done[i]}, {"active", i == current}, {"available", i <= current}});
+            const bool blocked = i >= 5 && m_done[3] && !demoTrajectory();
+            if (blocked) status = "离线不可执行";
+            result.append(QVariantMap{{"name", kNames[i]}, {"status", status}, {"done", m_done[i]}, {"active", !blocked && i == current}, {"available", !blocked && i <= current}});
         }
         return result;
     }
@@ -275,7 +290,7 @@ namespace sanding_ui
     }
     void WorkflowController::openStep(int step)
     {
-        if (step >= 0 && step < 7 && step <= currentStep())
+        if (step >= 0 && step < 7 && step <= currentStep() && (step < 5 || demoTrajectory()))
             emit pageRequested(kPages[step]);
     }
     void WorkflowController::goBack()
@@ -360,15 +375,39 @@ namespace sanding_ui
             setMessage("请先完成六步处理并通过质量检查，再确认区域。"); return;
         }
         m_done[2] = true;
-        setMessage("离线质量结果已确认；后续轨迹与仿真仍为演示。");
+        setMessage("离线质量结果已确认；请生成工艺路径或演示轨迹。");
     }
     void WorkflowController::generateTrajectory()
     {
         if (!requireStep(3))
             return;
+        if (m_planning->pathPlanMode() == QStringLiteral("offline_restored")) {
+            setMessage(QStringLiteral("当前仅有恢复的离线预览路径，不能作为正式规划；请重新确认目标并重新生成，演示须显式选择。"));
+            return;
+        }
+        if (m_planning->targetsConfirmed()) {
+            bool hasEnabled = false;
+            for (const QVariant &v : m_planning->targets())
+                if (v.toMap().value("enabled").toBool()) { hasEnabled = true; break; }
+            if (!hasEnabled) {
+                setMessage(QStringLiteral("没有启用的打磨目标，正式规划被阻断；演示轨迹须独立显式选择。"));
+                return;
+            }
+        } else {
+            setMessage(QStringLiteral("没有已确认的打磨目标，正式规划被阻断；演示轨迹须独立显式选择。"));
+            return;
+        }
         m_trajectoryPending = true;
         emit stateChanged();
         m_planning->generateTrajectory();
+    }
+    void WorkflowController::generateDemoTrajectory()
+    {
+        if (!requireStep(3))
+            return;
+        m_trajectoryPending = true;
+        emit stateChanged();
+        m_planning->generateDemoTrajectory();
     }
     void WorkflowController::confirmPreview()
     {
@@ -378,9 +417,16 @@ namespace sanding_ui
             setMessage(QStringLiteral("恢复的离线路径仅用于预览，不能确认预检；请重新生成工艺路径。"));
             return;
         }
-        if (m_planning->pathPlanMode() != QStringLiteral("demo") &&
-            !m_planning->pathPlanHandoffAllowed()) {
-            setMessage(QStringLiteral("离线路径存在阻断项或尚未通过校验，不能确认预检。"));
+        if (!demoTrajectory()) {
+            const QVariant ok = m_planning->offlinePreviewResult().value(QStringLiteral("ok"));
+            if (m_planning->pathPlanMode() != QStringLiteral("planned") ||
+                !m_planning->pathPlanHandoffAllowed() || m_planning->offlinePreviewBusy() ||
+                ok.type() != QVariant::Bool || !ok.toBool()) {
+                setMessage(QStringLiteral("离线预检未通过，不能确认。%1").arg(m_planning->offlinePreviewStatus()));
+                return;
+            }
+            m_done[4] = true;
+            setMessage(QStringLiteral("离线预检已确认，仅供查看，不允许执行。"));
             return;
         }
         m_execution->setDemoPrepared(true);
@@ -390,7 +436,7 @@ namespace sanding_ui
     }
     void WorkflowController::startDemo()
     {
-        if (!requireStep(5))
+        if (!demoTrajectory() || !requireStep(5))
             return;
         m_execution->startExecution();
         if (m_execution->executionState() != "RUNNING") return;
@@ -398,20 +444,47 @@ namespace sanding_ui
     }
     void WorkflowController::finishDemo()
     {
-        if (currentStep() == 5 && safetyReady())
+        if (demoTrajectory() && currentStep() == 5 && safetyReady())
             m_execution->finishDemoExecution();
     }
     void WorkflowController::saveResult(const QString &fileUrl)
     {
-        if (!requireStep(6))
-            return;
+        const bool demo = demoTrajectory();
+        if (demo) {
+            if (!requireStep(6)) return;
+        } else {
+            if (!requireStep(5) || !m_done[4] || m_planning->pathPlanMode() != QStringLiteral("planned") ||
+                !m_planning->pathPlanHandoffAllowed() || !m_planning->offlinePreviewResult().value(QStringLiteral("ok")).toBool()) {
+                setMessage(QStringLiteral("离线预检尚未确认或报告已失效，不能保存为完成结果。"));
+                return;
+            }
+        }
         const QUrl url(fileUrl);
         if (!url.isLocalFile() || url.toLocalFile().isEmpty())
         {
             setMessage("请选择本地 JSON 文件保存结果。");
             return;
         }
-        QJsonObject result{{"mode", "demo"}, {"hardwareValidated", false}, {"savedAt", QDateTime::currentDateTimeUtc().toString(Qt::ISODate)}, {"taskId", m_task->taskId()}, {"pointCount", m_camera->pointCloudCount()}, {"trajectoryPoints", m_planning->trajectoryPoints()}, {"pathLengthM", m_planning->pathLengthM()}};
+        QJsonObject result{{"mode", demo ? "demo" : "offline"},
+                           {"hardwareValidated", false},
+                           {"executionAllowed", false},
+                           {"savedAt", QDateTime::currentDateTimeUtc().toString(Qt::ISODate)},
+                           {"taskId", m_task->taskId()},
+                           {"pointCount", m_camera->pointCloudCount()},
+                           {"trajectoryPoints", m_planning->trajectoryPoints()},
+                           {"pathLengthM", m_planning->pathLengthM()}};
+        if (!demo) {
+            const QVariantMap preview = m_planning->offlinePreviewResult();
+            const QVariantMap report = preview.value("report").toMap();
+            const QVariantMap plan = m_planning->pathPlan();
+            result["reportDigest"] = report.value("reportDigest").toString();
+            result["pathDigest"] = preview.value("pathDigest").toString();
+            result["configDigest"] = preview.value("configDigest").toString();
+            result["batchDigest"] = plan.value("batchDigest").toString();
+            result["totalDurationSec"] = preview.value("totalDurationSec").toDouble();
+            result["algorithmVersion"] = report.value("algorithmVersion").toString();
+            result["offlineOnly"] = true;
+        }
         const QByteArray data = QJsonDocument(result).toJson();
         QSaveFile file(url.toLocalFile());
         if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
@@ -420,6 +493,7 @@ namespace sanding_ui
             return;
         }
         m_done[6] = true;
-        setMessage("七步演示已完成，结果已保存为 JSON（不代表实际打磨报告）。");
+        setMessage(demo ? QStringLiteral("七步演示已完成，结果已保存为 JSON（不代表实际打磨报告）。")
+                        : QStringLiteral("离线预检结果已保存（模式 offline，版本与摘要已记录，不代表真实加工）。"));
     }
 }

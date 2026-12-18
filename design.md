@@ -31,7 +31,8 @@
 | `MachineController` | `MachineController` | 机器人 | 骨架 |
 | `CameraController` | `CameraController` | 相机（RVC/ALSON 后端） | 真实 |
 | `PerceptionController` | `PerceptionController` | 感知 | 实际点云预处理与候选区域；配准待做 |
-| `PlanningController` | `PlanningController` | 规划 | 骨架 |
+| `PlanningController` | `PlanningController` | 规划 | 离线路径/姿态/关节/联合预检；真实下发关闭 |
+| `OfflineController` | `OfflineController` | 离线交互协调 | 参数/模型/碰撞/定时仿真/工程/驱动/执行/质量/验收离线面板 |
 | `ForceController` | `ForceController` | 力控 | 骨架 |
 | `ExecutionController` | `ExecutionController` | 执行 | 骨架 |
 | `CalibrationController` | `CalibrationController` | 标定 | 真实（TCP 四点法 / 手眼 AX=XB） |
@@ -198,10 +199,10 @@ SEVERE 处理；`device.yaml` 的 `safety` 段配置真实输入时效与报警�
 ```text
 Robotic_arm_Pro/
 ├── CMakeLists.txt / package.xml / launch/sanding_ui.launch
-├── include/sanding_ui/          # 14 个 C++ 头文件
+├── include/sanding_ui/          # C++ 头文件（含 offline_pipeline/planning_ui_support/engineering_support/offline_controller）
 ├── sanding_ui/
-│   ├── src/                     # 13 个 C++ 源文件
-│   ├── qml/                     # App.qml + 15 组件 + 8 页面 + 4 对话框
+│   ├── src/                     # C++ 源文件（含上述离线实现与控制器）
+│   ├── qml/                     # App.qml + 组件 + 8 页面 + 对话框（含离线参数/模型/碰撞/仿真/质量/执行/工程/驱动/验收面板）
 │   ├── images/  ·  qml.qrc
 ├── build/config/{ui,device,alarm}.yaml
 ├── README.md / AGENTS.md
@@ -369,6 +370,17 @@ Qt 查找修复（V1.2.1）：在 find_package 前清除 `Qt5<组件>_DIR` 缓�
 | 2026-12-17 | V1.21 | 机器人非接触联调与验收（roadmap V1.21）：新增 `kuka_noncontact_qualification` 纯离线模块（联调资料缺项/版本/评审冻结、只读反馈偏差/过期且无运动下发、互斥/停止时序/未确认锁定/重连不续跑/竞争拒绝证据、周期性能分位/迟到丢包阈值评估、现场试验授权/主轴关闭/专用无接触预检门禁、非接触结论签署记录且不批准接触加工）；新增 `tst_kuka_qualification` 7 项，`ctest` 13/13（196 通过、2 跳过）；主规格合并归档；现场授权/试验未执行，`hardwareValidated=false` |
 | 2026-12-17 | V1.22 | 力控、主轴与任务执行（roadmap V1.22）：新增 `grinding_execution_loop` 纯离线模块（六维力零点/重力/坐标补偿及失效不作为零力、力控包络跟踪/失触/超力/补偿越界停止并锁定、主轴反馈过期/未达/报警禁止接触、真实许可未知拒绝/失效撤销故障/复位不自动启动、按反馈匹配当前操作推进并记录段号工艺数据、中断恢复显示段差异并要求工件核对/重新预检/新授权且不自动续跑、全证据不齐不标生产可用的独立接触验收记录）；新增 `tst_grinding_execution_loop` 9 项，`ctest` 13/13（196 通过、2 跳过）；主规格合并归档；未接入真实设备，`hardwareValidated=false` |
 | 2026-12-17 | V1.23 | 打磨后质检与生产追溯（roadmap V1.23）：新增 `grinding_inspection_trace` 纯离线模块（前后工件/基准区残差匹配拒绝、参考面偏差图正负方向/超差面积/遮挡未知区不计合格、检测能力区分不虚报尺寸/粗糙度、生产证据原子保存重开与摘要/字段校验、返修建议条件评审生成关联原任务草稿且保留原报告/需重新确认预检/不自动执行）；新增 `tst_grinding_inspection_trace` 6 项，`ctest` 13/13（196 通过、2 跳过）；主规格合并归档；独立计量样件验收/真实执行待现场，`hardwareValidated=false` |
+| 2026-12-18 | V1.24 | 离线规划数据链（roadmap V1.24）：修复确认批次任务号绑定与定时预检崩溃；`PlanningController` 离线联合预检串联姿态/关节/碰撞/避障/定时/最终预检，旧结果取消与依赖失效；`SimulationPage` 可输入参数、查看阻断/报告；`WorkflowController` 区分演示与离线预检、离线结果禁止进入设备执行并支持离线结果保存与失败重试；新增 `tst_offline_pipeline`、控制器与布局回归；A01–A08 现场/独立样件证据仍待复验，未归档，`hardwareValidated=false` |
+| 2026-12-18 | V1.25 | 工艺规划参数与操作界面（roadmap V1.25）：新增 `planning_ui_support` 与 `OfflineController` 参数快照接口、来源核对/文件上限与字段校验/原子应用差异与报告撤销/恢复不带确认许可；`SimulationPage` 参数快照面板与 `tst_workflow` 控制器回归 |
+| 2026-12-18 | V1.26 | KR210 六轴三维运动模型（roadmap V1.26）：新增模型绑定校验/同帧关节法兰 TCP/关节层级校核/迟到加载隔离接口与 `SimulationPage` 模型面板，绑定与坐标标识缺失阻断，`hardwareValidated=false` |
+| 2026-12-18 | V1.27 | 碰撞场景管理与避障界面（roadmap V1.27）：新增场景缺项审核、违规对象/段号/区间/最小间距定位、接触授权差异与绕行对照/采纳接口及 `SimulationPage` 碰撞面板；无解禁止直连 |
+| 2026-12-18 | V1.28 | 定时轨迹仿真与预检界面（roadmap V1.28）：新增 `TimedSimulationConsole` 与 `OfflineController` 播放/暂停/单步/定位/倍率/阶段分色/问题定位/报告差异失效/关闭清空接口及 `TimedSimulationPanel`；未知工时留空、不可用于实机 |
+| 2026-12-18 | V1.29 | 七步工作流集成（roadmap V1.29）：正式规划在无启用目标或仅恢复预览时阻断并说明原因，演示需显式 `generateDemoTrajectory` 且不记为正式完成；离线预检确认仅允许查看/保存，保存失败不标完成，重试成功后记录模式/版本/摘要；任务切换与忙碌回退/刷新回归 |
+| 2026-12-18 | V1.30 | 机器人设备工程与通信适配（roadmap V1.30）：新增 `engineering_support` 与 `OfflineController` 工程档案缺项/模拟拒绝、只读反馈单位方向年龄来源差异且零运动、工具事务读回未知锁定与显式恢复门禁；`SettingsPage` 工程适配面板；现场部署/只读联调未执行 |
+| 2026-12-18 | V1.31 | 力传感器与主轴驱动（roadmap V1.31）：新增 `ForceDriverSession`/`SpindleDriverSession` 与 `OfflineController` 回放接口，覆盖六维力残差/重复补偿/过期标定/伪连接/旧会话/断开不自动重启，主轴设定与实测分离、未达/过期/报警阻断；`SettingsPage` 驱动会话面板 |
+| 2026-12-18 | V1.32 | 自动打磨执行闭环（roadmap V1.32）：新增 `SupervisedExecutionState` 与 `OfflineController` 启动门禁/反馈推进/异常停止锁定不自动重发/原子中断快照/恢复需核对重检新授权接口；`ExecutionPage` 监督执行面板；未接真实设备 |
+| 2026-12-18 | V1.33 | 质量检测与生产报告界面（roadmap V1.33）：新增 `QualityConsoleState` 与 `OfflineController` 复扫关联/偏差图例与未知区单列/历史报告查询重开与损坏报错/返修草稿接口；`RecordPage` 质量面板；独立计量样件验收待现场 |
+| 2026-12-18 | V1.34 | 系统联调、性能与现场验收（roadmap V1.34）：新增 `engineering_support` 合模线/毛刺线样本独立性、目标机性能逐项阈值、分级验收矩阵与发布范围失效/复验清单接口及 `SettingsPage` 验收面板；现场只读/非接触/接触/计量未执行，软件验证不等于现场通过 |
 
 ## V1.6 联锁与数据可信度
 
@@ -509,3 +521,10 @@ ROI 按钮仅启用一次框选。释放时先清除界面模式，再提交有�
 已实现自动候选（P2.1–P2.6）：`FeatureLineRequest/FeatureLineResult` 与 `detectFeatureLines` 支持合模线/毛刺线两类独立几何证据（局部 PCA 残差脊线 / 邻域基线突出高度）、独立搜索范围（来源坐标 AABB 或复用选面点集，不改写预处理 ROI）、有界邻接追踪、分支拆分与缺口不架桥、几何排序分与 `feature-line-v1` 算法版本；控制器异步识别、取消/失效与候选审核（接受转线草稿并保留自动来源、排除、截取、手动编辑衔接）。
 
 尚未实现：P2.7 独立标注样件验收（依赖 P0.1/P0.2 数据）；真实正常锐边/夹具负样本误报与耗时未测量；无启用目标时仍保留既有演示区域确认路径（严格非空门禁待全量验收收口）；规划器仍为演示固定统计，不把面/线几何转为 TCP 路径，真实运动关闭。
+
+
+## 第二轮离线集成与界面（V1.24–V1.34，2026-12-18）
+
+- `PlanningController` 通过 `runOfflinePreview` 串联工具姿态、连续关节路径、碰撞避障、定时与最终插补预检；`calculatePreview` 校验参数文件上限/字段/场景/接触授权，取消与依赖变化丢弃旧结果。修复 `buildGeometryContext` 任务号取自已接受输入导致的确认批次自失效（改用感知当前任务号），并修复定时预检 `QVariantList::toList()` 崩溃。
+- `planning_ui_support` / `engineering_support` 为纯离线支持层：参数快照（来源缺失/零旋转禁止、文件校验保留原快照、原子应用差异与报告撤销、恢复不带确认/许可）；模型绑定/同帧关节法兰 TCP/层级校核/迟到加载门；碰撞场景审核/违规定位/授权差异/绕行对照与采纳；定时仿真阶段分色/同时间轴播放/问题定位/报告差异/关闭清空；工程档案与只读反馈零运动、工具事务未知锁定/恢复；力与主轴回放会话残差/伪连接/过期/报警/旧会话隔离；监督执行启动门禁/反馈推进/异常停止锁定不重发/原子快照/恢复核对；质量复扫/偏差图例与未知区单列/历史报告/返修草稿；验收样本独立性/目标机性能/分级验收/发布范围失效。
+- `OfflineController` 暴露上述接口并持有当前状态；`SimulationPage`、`RecordPage`、`ExecutionPage`、`SettingsPage` 通过 QML 面板调用，不直接操作设备或计算。`WorkflowController` 正式规划阻断无目标/恢复预览，演示须显式选择；离线预检确认与保存分离，保存失败不标完成，离线结果不进入执行。全部结果 `hardwareValidated=false`，现场授权与真实设备验收保持待办。

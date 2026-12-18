@@ -928,7 +928,7 @@ ScrollView {
             ActionButton { visible: !page.parametersOpen; text: "处理"; enabled: !PerceptionController.busy; onClicked: PerceptionController.startStage(page.selectedStage,true) }
             ActionButton { visible: !page.parametersOpen; text: "取消"; enabled: PerceptionController.busy; onClicked: PerceptionController.stopProcessing() }
             ActionButton { objectName: "regionConfirmPlanning"; text: PerceptionController.planningInputValid ? "已确认 · 离线结果" : "确认规划输入"; primary: true; enabled: PerceptionController.canConfirmPlanning && WorkflowController.currentStep===2; onClicked: WorkflowController.confirmRegion() }
-            ActionButton { objectName: "regionGenerateTrajectory"; visible: WorkflowController.currentStep>=3; text: "生成演示轨迹"; enabled: PlanningController.planningInputValid && WorkflowController.currentStep===3; onClicked: WorkflowController.generateTrajectory() }
+            ActionButton { objectName: "regionGenerateTrajectory"; visible: WorkflowController.currentStep>=3; text: "生成演示轨迹"; enabled: PlanningController.planningInputValid && WorkflowController.currentStep===3; onClicked: WorkflowController.generateDemoTrajectory() }
             ActionButton { objectName: "regionEnterSimulation"; visible: WorkflowController.currentStep>=4; text: "进入仿真"; onClicked: WorkflowController.openStep(4) }
         }
     }

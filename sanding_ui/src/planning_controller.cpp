@@ -193,7 +193,8 @@ GeometryContext PlanningController::buildGeometryContext(const BackendPointCloud
                                QStringLiteral("poseA"), QStringLiteral("poseB"), QStringLiteral("poseC")};
         for (int i = 0; i < 6; ++i) context.pose[size_t(i)] = parameters.value(keys[i]).toDouble();
     }
-    if (m_input) context.taskId = m_input->taskId;
+    if (m_perception) context.taskId = m_perception->taskId();
+    else if (m_input) context.taskId = m_input->taskId;
     return context;
 }
 
@@ -2594,6 +2595,9 @@ PlanningController::PlanningController(QObject *parent) : QObject(parent)
             this, &PlanningController::handleLineBandFinished);
     connect(&m_featureWatcher, &QFutureWatcher<std::shared_ptr<FeatureLineResult>>::finished,
             this, &PlanningController::handleFeatureRecognitionFinished);
+    connect(this, &PlanningController::pathPlanChanged, this, &PlanningController::invalidateOfflinePreview);
+    connect(this, &PlanningController::toolPoseChanged, this, &PlanningController::invalidateOfflinePreview);
+    connect(this, &PlanningController::jointPathChanged, this, &PlanningController::invalidateOfflinePreview);
     connect(&m_pathWatcher, &QFutureWatcher<GrindingPathPlan>::finished,
             this, &PlanningController::handlePathPlanningFinished);
     connect(&m_toolPoseWatcher, &QFutureWatcher<GrindingToolPosePlan>::finished,
@@ -4032,26 +4036,16 @@ void PlanningController::generateTrajectory()
     bool hasEnabledTarget = false;
     for (const auto &target : m_targets)
         if (target.enabled) { hasEnabledTarget = true; break; }
+    if (m_pathPlanMode == QStringLiteral("offline_restored"))
+    {
+        emit planningError(QStringLiteral("RESTORED_PREVIEW_ONLY"),
+                           QStringLiteral("当前仅有恢复的离线预览路径，不能作为正式规划；请重新确认目标批次并重新生成，演示须显式选择"));
+        return;
+    }
     if (!hasEnabledTarget)
     {
-        // 独立演示入口：无确认目标时仍保留旧演示数值，但不与真实路径结果混用。
-        ++m_pathRequestId;
-        if (m_pathCancel) m_pathCancel->store(true);
-        m_pathCancel.reset();
-        m_pathPlanBusy = false;
-        m_hasPathPlan = false;
-        m_pathPlan = GrindingPathPlan{};
-        m_pathPlanMode = QStringLiteral("demo");
-        m_pathPlanStatus = QStringLiteral("无确认目标：使用独立演示轨迹数值（非真实路径）");
-        m_trajectoryPoints = 1200;
-        m_pathLengthM = 12.6;
-        m_estimatedTimeSec = 522.0;
-        updatePathPreviewOverlay();
-        emit pathPlanChanged();
-        emit trajectoryPointsChanged();
-        emit pathLengthMChanged();
-        emit estimatedTimeSecChanged();
-        emit trajectoryGenerated();
+        emit planningError(QStringLiteral("TARGETS_REQUIRED"),
+                           QStringLiteral("没有启用的打磨目标，正式规划被阻断；演示轨迹须独立显式选择"));
         return;
     }
     QString reason;
@@ -4108,6 +4102,34 @@ void PlanningController::generateTrajectory()
     m_pathWatcher.setFuture(QtConcurrent::run([bundle, cloud, request, cancel]() {
         return planGrindingPath(*bundle, *cloud, request, 0, cancel);
     }));
+}
+
+void PlanningController::generateDemoTrajectory()
+{
+    if (!planningInputValid())
+    {
+        emit planningError(QStringLiteral("STALE_PLANNING_INPUT"),
+                           QStringLiteral("规划输入无效，请重新执行质量检查并确认"));
+        return;
+    }
+    // 独立演示入口：必须由调用方显式请求，结果不进入正式规划交接。
+    ++m_pathRequestId;
+    if (m_pathCancel) m_pathCancel->store(true);
+    m_pathCancel.reset();
+    m_pathPlanBusy = false;
+    m_hasPathPlan = false;
+    m_pathPlan = GrindingPathPlan{};
+    m_pathPlanMode = QStringLiteral("demo");
+    m_pathPlanStatus = QStringLiteral("独立演示轨迹数值（非真实路径，不参与正式规划）");
+    m_trajectoryPoints = 1200;
+    m_pathLengthM = 12.6;
+    m_estimatedTimeSec = 522.0;
+    updatePathPreviewOverlay();
+    emit pathPlanChanged();
+    emit trajectoryPointsChanged();
+    emit pathLengthMChanged();
+    emit estimatedTimeSecChanged();
+    emit trajectoryGenerated();
 }
 
 /** @brief 清除轨迹及离线路径结果/预览（撤销过期结果）。 */

@@ -1,0 +1,276 @@
+{
+  "baseToWorkpiece": {
+    "from": "workpiece",
+    "to": "base",
+    "rotation": [
+      1,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      1
+    ],
+    "translation": [
+      300,
+      0,
+      0
+    ],
+    "unit": "mm"
+  },
+  "tcpToFlange": {
+    "from": "tcp",
+    "to": "flange",
+    "rotation": [
+      1,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      1
+    ],
+    "translation": [
+      0,
+      0,
+      0
+    ],
+    "unit": "mm"
+  },
+  "baseVersion": "test-only",
+  "fixtureResidualMm": 0.1,
+  "maxFixtureResidualMm": 0.5,
+  "startJoints": [
+    10,
+    25,
+    30,
+    5,
+    40,
+    20
+  ],
+  "cycleTimeSec": 0.01,
+  "tool": {
+    "tiltDeg": 5,
+    "toolOffsetMm": 50,
+    "wearOffsetMm": 0,
+    "wearVersion": "test",
+    "recipeId": "test",
+    "recipeVersion": "test",
+    "maxContactErrorMm": 0.5,
+    "maxPoseJumpDeg": 180,
+    "maxRoundTripErrorDeg": 0.01,
+    "angularConvention": "KUKA_ABC_ZYX"
+  },
+  "profile": {
+    "schemaVersion": 1,
+    "profileId": "synthetic-test",
+    "robotModel": "KR210-R2700-2",
+    "externalAxesConfig": "none",
+    "units": "mm_deg",
+    "simulated": true,
+    "links": [
+      {
+        "aMm": 100,
+        "dMm": 400,
+        "alphaDeg": 90,
+        "thetaOffsetDeg": 0
+      },
+      {
+        "aMm": 400,
+        "dMm": 0,
+        "alphaDeg": 0,
+        "thetaOffsetDeg": 0
+      },
+      {
+        "aMm": 50,
+        "dMm": 0,
+        "alphaDeg": 90,
+        "thetaOffsetDeg": 0
+      },
+      {
+        "aMm": 0,
+        "dMm": 420,
+        "alphaDeg": -90,
+        "thetaOffsetDeg": 0
+      },
+      {
+        "aMm": 0,
+        "dMm": 0,
+        "alphaDeg": 90,
+        "thetaOffsetDeg": 0
+      },
+      {
+        "aMm": 0,
+        "dMm": 100,
+        "alphaDeg": 0,
+        "thetaOffsetDeg": 0
+      }
+    ],
+    "jointSign": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "minDeg": [
+      -180,
+      -120,
+      -150,
+      -180,
+      -120,
+      -180
+    ],
+    "maxDeg": [
+      180,
+      120,
+      150,
+      180,
+      120,
+      180
+    ],
+    "maxJointStepDeg": 360,
+    "maxSolutionsPerPoint": 4,
+    "maxSeedAttempts": 40,
+    "maxIterations": 150,
+    "positionToleranceMm": 0.5,
+    "rotationToleranceDeg": 0.5,
+    "wristSingularityDeg": 0,
+    "maxChecks": 3000000
+  },
+  "limits": [
+    {
+      "minPosition": -180,
+      "maxPosition": 180,
+      "maxVelocity": 10,
+      "maxAcceleration": 10000,
+      "maxJerk": 100000000.0
+    },
+    {
+      "minPosition": -180,
+      "maxPosition": 180,
+      "maxVelocity": 10,
+      "maxAcceleration": 10000,
+      "maxJerk": 100000000.0
+    },
+    {
+      "minPosition": -180,
+      "maxPosition": 180,
+      "maxVelocity": 10,
+      "maxAcceleration": 10000,
+      "maxJerk": 100000000.0
+    },
+    {
+      "minPosition": -180,
+      "maxPosition": 180,
+      "maxVelocity": 10,
+      "maxAcceleration": 10000,
+      "maxJerk": 100000000.0
+    },
+    {
+      "minPosition": -180,
+      "maxPosition": 180,
+      "maxVelocity": 10,
+      "maxAcceleration": 10000,
+      "maxJerk": 100000000.0
+    },
+    {
+      "minPosition": -180,
+      "maxPosition": 180,
+      "maxVelocity": 10,
+      "maxAcceleration": 10000,
+      "maxJerk": 100000000.0
+    }
+  ],
+  "scene": {
+    "schemaVersion": 1,
+    "sceneId": "synthetic-scene",
+    "units": "mm",
+    "frame": "base",
+    "geometryVersion": "test",
+    "linkRadiiMm": [
+      8,
+      8,
+      7,
+      7,
+      6,
+      6
+    ],
+    "baseRadiusMm": 20,
+    "toolRadiusMm": 10,
+    "toolEffectiveLengthMm": 20,
+    "spindleRadiusMm": 8,
+    "spindleStartFraction": 0,
+    "spindleEndFraction": 0.5,
+    "checkSelfCollision": true,
+    "objects": [
+      {
+        "id": "workpiece-1",
+        "category": "workpiece",
+        "shape": "box",
+        "pose": {
+          "from": "workpiece-1",
+          "to": "base",
+          "rotation": [
+            1,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1
+          ],
+          "translation": [
+            0,
+            0,
+            1200
+          ],
+          "unit": "mm"
+        },
+        "halfExtents": [
+          100,
+          100,
+          10
+        ]
+      },
+      {
+        "id": "fixture-1",
+        "category": "fixture",
+        "shape": "box",
+        "pose": {
+          "from": "fixture-1",
+          "to": "base",
+          "rotation": [
+            1,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1
+          ],
+          "translation": [
+            0,
+            0,
+            1200
+          ],
+          "unit": "mm"
+        },
+        "halfExtents": [
+          100,
+          100,
+          10
+        ]
+      }
+    ]
+  }
+}
